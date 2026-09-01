@@ -1,0 +1,110 @@
+# Schnittstelle Firmware <-> Messrig (Entwurf fuer es-ude/OnDeviceTraining#419)
+
+Dieser Entwurf ist nicht ausgedacht, sondern gegen eine laufende
+Implementierung ausgemessen: `firmware/rig_selftest.c` setzt ihn um, die
+Host-Auswertung in `measure.py` loest ihn mit 0,00 % Abweichung bei den
+Phasendauern auf. Stand 2026-09-01, DUT Raspberry Pi Pico 2 (RP2350).
+
+## 1. Marker-GPIOs
+
+| Pico Pin | GPIO | PPK2 | Semantik |
+|----------|------|------|----------|
+| 4  | GP2 | D0 | Messfenster: high, solange N Trainingsschritte laufen |
+| 5  | GP3 | D1 | Phase Forward |
+| 6  | GP4 | D2 | Phase Backward |
+| 7  | GP5 | D3 | Phase Optimizer |
+| 3  | GND | GND | |
+| 36 | 3V3 | VCC | Pegelreferenz, **zwingend** |
+
+Regeln:
+
+1. **Eine Leitung je Phase, keine Binaerkodierung.** Bei einem 2-Bit-Code
+   wechseln am Uebergang 01->10 beide Bits; die Firmware kann sie nicht in
+   derselben Instruktion setzen, und bei 10 us Sampleraster liest der PPK2
+   irgendwann den Zwischenzustand als Phantomphase.
+2. **Marker setzen, bevor die Phase beginnt; loeschen, nachdem sie endet.**
+   Der gemessene Versatz zwischen Marker-Flanke und Stromsprung betraegt
+   30 us, also drei Samples.
+3. **Kuerzeste sinnvolle Phase: rund 500 us.** Das sind 50 Samples und ist
+   validiert. Darunter wird die Energie je Phase unzuverlaessig.
+4. **N identische Schritte je Fenster.** Marker-Jitter und Sample-Verluste
+   amortisieren sich ueber N. Der Host teilt durch das N aus der UART-Zeile.
+
+## 2. Nicht verhandelbar: Ruhe auf der Schiene
+
+Jeder Verbraucher, der unabhaengig von den Messfenstern schaltet, verfaelscht
+die mJ/Step. Gemessen am Pico 1: die Onboard-LED zieht 2,63 mA und verschiebt
+die Energie je Fenster um 10,5 %. Im Trace sieht das aus wie Streuung, ist
+aber eine bimodale Verteilung -- wer nur Mittelwert und Standardabweichung
+anschaut, haelt es faelschlich fuer Rauschen.
+
+* LED waehrend der Messung aus.
+* **UART erst NACH dem Fenster senden**, nie waehrend. Die Uebertragung
+  kostet Strom und faellt sonst in das gemessene Integral.
+* Peripherie, die an bleiben muss, konstant halten statt takten.
+
+## 3. UART-Protokoll
+
+115200 8N1 auf uart0 (GP0 = TX, GP1 = RX), zeilenweise, `\r\n`.
+Kommaseparierte Records mit einem Key als erstem Feld. Der Host-Parser ist
+tolerant: unbekannte Keys werden geloggt statt verworfen, Steuerzeichen
+gefiltert.
+
+    boot,<name>,chip=<rp2040|rp2350>,sys_clk_khz=<n>,dwt_cyccnt=<yes|no>
+    spec,steps_per_window=<N>,<phasenparameter...>,markers=D0:...|D1:...
+    win,<nr>,<steps>,<us>,<cyc>
+
+`win` wird je Messfenster genau einmal gesendet, in der Idle-Phase danach.
+`<us>` ist die Fensterdauer aus der Firmware-Zeitbasis, `<cyc>` die Zyklen aus
+DWT-CYCCNT.
+
+Fuer den echten Benchmark kommen Felder je Phase dazu (Zyklen fuer Forward,
+Backward, Optimizer getrennt) sowie der Datentyp des Messpunkts. Das Format
+legt #419 fest; der Host-Parser kommt mit zusaetzlichen Feldern zurecht.
+
+## 4. DWT-Zyklenzaehler
+
+Auf dem **RP2350 verfuegbar und verlaesslich**, direkt aus dem laufenden Chip
+gelesen:
+
+    DWT_CTRL = 0x40000001   NOCYCCNT (Bit 25) = 0, CYCCNTENA (Bit 0) = 1
+
+Quervergleich gegen die PPK2-Marker: 7502524 Zyklen auf 50017 us ergeben
+150,00 MHz, exakt den gemeldeten Systemtakt. Marker-Dauer und DWT-Dauer
+weichen um **0,0060 %** voneinander ab -- zwei unabhaengige Zeitbasen, die
+sich bestaetigen.
+
+Aktivierung:
+
+    DEMCR    |= (1 << 24);   /* TRCENA    */
+    DWT_CTRL |= (1 << 0);    /* CYCCNTENA */
+    DWT_CYCCNT = 0;
+
+Adressen statt CMSIS-Struktur verwenden (0xE000EDFC, 0xE0001000, 0xE0001004):
+die DWT-Definitionen unterscheiden sich zwischen ARMv6-M und ARMv8-M, die
+Adressen nicht.
+
+**Offen: der RP2040.** ARMv6-M sieht architektonisch keinen Zyklenzaehler vor,
+gemessen ist das hier aber nicht. Die Selbsttest-Firmware meldet den Befund
+als `dwt_cyccnt=` im Boot-Banner; sobald ein Pico 1 am Rig haengt, steht die
+Antwort da. Faellt sie negativ aus, braucht der Zyklen-Benchmark auf RP2040
+eine andere Quelle -- SysTick oder den Systemtimer.
+
+## 5. Was der Host daraus macht
+
+Je Messfenster:
+
+    E_fenster = 3,3 V * integral(I dt) zwischen den D0-Flanken
+    E_step    = E_fenster / N
+    E_phase   = dasselbe zwischen den Flanken von D1/D2/D3
+
+Validiert am 2026-09-01: Energiebilanz je Fenster 3,0874 mJ gesamt gegen
+3,0870 mJ Summe der Phasen, also 0,01 % nicht zugeordnet.
+
+Angeschnittene Intervalle am Fensterrand werden verworfen -- die erste
+Forward- und die letzte Optimizer-Phase haben kein vollstaendiges Flankenpaar
+im Fenster. Deshalb liefert `phase_energies()` `e_each_mJ` mit `n` zusaetzlich
+zu `e_total_mJ`; fuer mJ/Step ist der Median je Vorkommen die richtige Groesse.
+
+Entscheidungen fallen **nur auf dem Aggregat** ueber mindestens 10
+Wiederholungen je Messpunkt, nie auf einer einzelnen Wiederholung.

@@ -19,10 +19,38 @@ from rig.logging_setup import setup
 DEFAULT_BAUD = 115200
 
 
-def read_lines(port: str, baud: int, seconds: float, log) -> list[str]:
+def drain(ser: serial.Serial, seconds: float = 0.3) -> int:
+    """Verwirft alles, was noch im Puffer liegt oder unterwegs ist.
+
+    Nach einem Flash-Vorgang resettet openocd das Target; es bootet und sendet
+    sein Banner, das niemand liest. Diese Bytes liegen dann im CDC-Puffer der
+    Debug Probe und tauchen beim naechsten Oeffnen als Bruchstueck vor der
+    eigentlichen Aufzeichnung auf. reset_input_buffer() allein reicht nicht --
+    es leert nur die Host-Seite in diesem Moment, nicht was noch kommt.
+
+    Wird bei stromlosem DUT aufgerufen: alles Ankommende ist dann Altlast.
+    """
+    dropped = 0
+    t_end = time.monotonic() + seconds
+    while time.monotonic() < t_end:
+        dropped += len(ser.read(4096))
+    ser.reset_input_buffer()
+    return dropped
+
+
+def read_lines(port: str, baud: int, seconds: float, log,
+               on_ready=None) -> list[str]:
+    """Sammelt Zeilen. `on_ready` wird aufgerufen, nachdem der Puffer leer ist
+    -- dort gehoert das Einschalten der Versorgung hin, damit das Boot-Banner
+    vollstaendig und ohne Altlast davor ankommt.
+    """
     lines: list[str] = []
     with serial.Serial(port, baud, timeout=0.2) as ser:
-        ser.reset_input_buffer()
+        dropped = drain(ser)
+        if dropped:
+            log.info("%d Byte Altlast aus dem Puffer verworfen", dropped)
+        if on_ready is not None:
+            on_ready()
         t_end = time.monotonic() + seconds
         buf = b""
         while time.monotonic() < t_end:
@@ -39,11 +67,24 @@ def read_lines(port: str, baud: int, seconds: float, log) -> list[str]:
     return lines
 
 
+def _clean(line: str) -> str:
+    """Steuerzeichen entfernen.
+
+    Beim Einschalten des DUT schwingt die UART-Leitung ein und das erste Byte
+    kippt -- beobachtet als '\x00boot' statt 'boot'. Das darf den Parser weder
+    zum Absturz bringen noch einen Phantom-Key erzeugen.
+    """
+    return "".join(c for c in line if c.isprintable()).strip()
+
+
 def parse_tolerant(lines: list[str]) -> tuple[list[dict], list[str]]:
     """Zerlegt 'key,v1,v2,...'-Zeilen. Unpassendes landet in `rest`."""
     parsed: list[dict] = []
     rest: list[str] = []
     for line in lines:
+        line = _clean(line)
+        if not line:
+            continue
         parts = [p.strip() for p in line.split(",")]
         if len(parts) < 2 or not parts[0]:
             rest.append(line)
@@ -69,11 +110,15 @@ def main() -> int:
 
     rig = None
     try:
+        on_ready = None
         if args.power:
             rig = ppk2.Ppk2Rig(vdd_mv=3300).open()   # startet mit Ausgang aus
-            log.warning("Schalte 3,3 V EIN")
-            rig.power_on()
-        lines = read_lines(port, args.baud, args.seconds, log)
+
+            def on_ready():                          # erst leerraeumen, dann an
+                log.warning("Schalte 3,3 V EIN")
+                rig.power_on()
+
+        lines = read_lines(port, args.baud, args.seconds, log, on_ready)
     finally:
         if rig is not None:
             log.warning("Schalte 3,3 V wieder AUS")

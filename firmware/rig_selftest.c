@@ -22,6 +22,7 @@
  * ausschliesslich darum, den Host-Pfad gegen bekannte Sollwerte auszumessen.
  */
 
+#include <stdarg.h>
 #include <stdio.h>
 
 #include "pico/stdlib.h"
@@ -65,6 +66,27 @@
 #define DWT_CTRL_CYCCNTENA (1u << 0)
 
 static bool dwt_available;
+
+/* Formatiert und sendet eine UART-Zeile.
+ *
+ * Wichtig: snprintf liefert die Laenge zurueck, die noetig GEWESEN waere,
+ * nicht die tatsaechlich geschriebene. Wird dieser Wert ungeprueft an
+ * uart_write_blocking gegeben, liest die Uebertragung ueber den Puffer hinaus
+ * und schiebt Speichermuell in den Messlog. Deshalb wird hier geklemmt. */
+static void uart_emit(const char *fmt, ...) {
+    char buf[192];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (n < 0) {
+        return;
+    }
+    if (n > (int)sizeof buf - 1) {
+        n = (int)sizeof buf - 1;        /* abgeschnitten, aber nie ueberlesen */
+    }
+    uart_write_blocking(UART_ID, (const uint8_t *)buf, (size_t)n);
+}
 
 static void dwt_probe(void) {
     DEMCR |= DEMCR_TRCENA;
@@ -137,20 +159,19 @@ int main(void) {
 
     dwt_probe();
 
-    char line[192];
-    int n = snprintf(line, sizeof line,
-        "boot,rig_selftest,chip=%s,sys_clk_khz=%u,dwt_cyccnt=%s\r\n"
-        "spec,steps_per_window=%d,forward_us=%d,backward_us=%d,"
-        "optim_us=%d,idle_ms=%d,markers=D0:window|D1:forward|D2:backward|D3:optim\r\n",
+    /* Zwei getrennte Zeilen -- zusammen passten sie nicht in einen Puffer. */
+    uart_emit("boot,rig_selftest,chip=%s,sys_clk_khz=%u,dwt_cyccnt=%s\r\n",
 #if PICO_RP2350
-        "rp2350",
+              "rp2350",
 #else
-        "rp2040",
+              "rp2040",
 #endif
-        (unsigned)(clock_get_hz(clk_sys) / 1000u),
-        dwt_available ? "yes" : "no",
-        STEPS_PER_WINDOW, FORWARD_US, BACKWARD_US, OPTIM_US, IDLE_MS);
-    uart_write_blocking(UART_ID, (const uint8_t *)line, (size_t)n);
+              (unsigned)(clock_get_hz(clk_sys) / 1000u),
+              dwt_available ? "yes" : "no");
+    uart_emit("spec,steps_per_window=%d,forward_us=%d,backward_us=%d,"
+              "optim_us=%d,idle_ms=%d,"
+              "markers=D0:window|D1:forward|D2:backward|D3:optim\r\n",
+              STEPS_PER_WINDOW, FORWARD_US, BACKWARD_US, OPTIM_US, IDLE_MS);
 
     uint32_t window = 0;
 
@@ -171,10 +192,9 @@ int main(void) {
 
         /* UART erst NACH dem Fenster senden. Die Uebertragung kostet Strom
          * und wuerde sonst in das gemessene Fenster fallen. */
-        n = snprintf(line, sizeof line, "win,%lu,%d,%lld,%lu\r\n",
-                     (unsigned long)window++, STEPS_PER_WINDOW,
-                     (long long)us, (unsigned long)cyc);
-        uart_write_blocking(UART_ID, (const uint8_t *)line, (size_t)n);
+        uart_emit("win,%lu,%d,%lld,%lu\r\n",
+                  (unsigned long)window++, STEPS_PER_WINDOW,
+                  (long long)us, (unsigned long)cyc);
 
         sleep_ms(IDLE_MS);
     }
