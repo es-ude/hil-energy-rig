@@ -17,6 +17,22 @@ SAMPLE_RATE_HZ = 100_000  # PPK2 misst fest mit 100 kSa/s -> 10 us pro Sample
 DT_S = 1.0 / SAMPLE_RATE_HZ
 
 
+class _PPK2(PPK2_MP):
+    """PPK2_MP ohne Destruktor.
+
+    PPK2_MP.__del__ ruft stop_measuring() auf, was auf den seriellen Port
+    schreibt. Laeuft der Destruktor nach unserem close(), schreibt er auf einen
+    geschlossenen Port und die Bibliothek loggt einen Fehler auf den
+    root-Logger. In einem Messrig ist so eine Meldung schaedlich: sie sieht aus
+    wie ein echter Fehler und kann einen verdecken. Der Abbau gehoert
+    vollstaendig in Ppk2Rig.close(), das ihn deterministisch und in der
+    richtigen Reihenfolge macht.
+    """
+
+    def __del__(self):
+        pass
+
+
 class Ppk2Rig:
     """Source-Meter-Betrieb mit garantiert abgeschaltetem Ausgang beim Start."""
 
@@ -29,7 +45,7 @@ class Ppk2Rig:
     # -- Lebenszyklus ----------------------------------------------------
 
     def open(self) -> "Ppk2Rig":
-        self.dev = PPK2_MP(self.port, timeout=1, write_timeout=1, exclusive=True)
+        self.dev = _PPK2(self.port, timeout=1, write_timeout=1, exclusive=True)
         self.dev.get_modifiers()          # Kalibrierdaten aus dem Geraet holen
         self.dev.use_source_meter()       # Topologie-Entscheidung: Source Meter
         self.dev.toggle_DUT_power("OFF")  # Regel 1: Ausgang aus
@@ -40,10 +56,12 @@ class Ppk2Rig:
     def close(self) -> None:
         if self.dev is None:
             return
-        with contextlib.suppress(Exception):
-            self.dev.toggle_DUT_power("OFF")
+        # Reihenfolge zaehlt: erst das Sampling anhalten (beendet den
+        # Hintergrund-Thread), dann den Ausgang abschalten, dann den Port zu.
         with contextlib.suppress(Exception):
             self.dev.stop_measuring()
+        with contextlib.suppress(Exception):
+            self.dev.toggle_DUT_power("OFF")
         with contextlib.suppress(Exception):
             self.dev.ser.close()
         self.dev = None

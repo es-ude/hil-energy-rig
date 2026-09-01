@@ -74,21 +74,50 @@ def _match(vid: int, pid: int) -> list[Port]:
     return [p for p in _all_ports() if p.vid == vid and p.pid == pid]
 
 
-def find_ppk2() -> str:
-    """Serieller Port des PPK2."""
+def _interface_num(p: Port) -> int:
+    """USB-bInterfaceNumber aus dem pyserial-location-String ("1-6.1:1.1").
+
+    Rueckgabe 99, wenn nicht ermittelbar -- solche Ports sortieren nach hinten.
+    """
+    if not p.location or ":" not in p.location:
+        return 99
+    try:
+        return int(p.location.split(":", 1)[1].split(".")[1])
+    except (IndexError, ValueError):
+        return 99
+
+
+def find_ppk2(serial_number: str | None = None) -> str:
+    """Mess-Port des PPK2.
+
+    Der PPK2 meldet fuenf USB-Interfaces, darunter ZWEI vollstaendige
+    CDC-ACM-Funktionen -- es entstehen also zwei ttyACM-Knoten mit derselben
+    Seriennummer. Nur der mit der niedrigeren bInterfaceNumber ist der
+    Mess-Port; der zweite antwortet nicht auf GET_META_DATA.
+
+    Empirisch bestaetigt am 2026-09-01 (Seriennummer E0BC5A859854):
+        ttyACM1 (Interface 1) -> get_modifiers() liefert den Kalibriersatz
+        ttyACM2 (Interface 3) -> get_modifiers() liefert None
+    """
     hits = _match(PPK2_VID, PPK2_PID)
+    if serial_number:
+        hits = [p for p in hits if p.serial_number == serial_number]
     if not hits:
         raise DeviceNotFound(
-            f"Kein PPK2 (VID:PID {PPK2_VID:04x}:{PPK2_PID:04x}) gefunden. "
-            "Haengt er am USB? Sichtbare Ports:\n  "
+            f"Kein PPK2 (VID:PID {PPK2_VID:04x}:{PPK2_PID:04x}"
+            + (f", Seriennummer {serial_number}" if serial_number else "")
+            + ") gefunden. Haengt er am USB, ist der Schalter an, und steckt "
+            "das Kabel in der Daten-Buchse? Sichtbare Ports:\n  "
             + "\n  ".join(str(p) for p in _all_ports())
         )
-    if len(hits) > 1:
+
+    serials = {p.serial_number for p in hits}
+    if len(serials) > 1:
         raise DeviceNotFound(
-            "Mehr als ein PPK2 gefunden -- bitte per Seriennummer waehlen:\n  "
+            "Mehrere verschiedene PPK2 am Bus -- bitte serial_number angeben:\n  "
             + "\n  ".join(str(p) for p in hits)
         )
-    return hits[0].device
+    return min(hits, key=_interface_num).device
 
 
 def find_probe_uart() -> str:
