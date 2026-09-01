@@ -44,3 +44,23 @@ Logs und CSVs landen mit Zeitstempel in `logs/`.
     cmake -S . -B build -G Ninja -DPICO_SDK_PATH=/home/leo/work/pico-sdk
     cmake --build build
     # -> build/rig_selftest.elf
+
+## Toolchain auf diesem Host
+
+| Werkzeug | Version / Ort |
+|----------|---------------|
+| openocd  | 0.12.0+dev-gacff23f (Fork raspberrypi/openocd, Branch `rpi-common`), gebaut nach `~/.local/opt/openocd`, Symlink in `~/.local/bin` |
+| arm-none-eabi-gcc | 10.3.1 (Ubuntu-Paket) -- reicht fuer Cortex-M33 / FPv5-SP-D16 |
+| pico-sdk | 2.3.0 unter `~/work/pico-sdk` |
+| uv       | 0.5.20 |
+| nRF Connect for Desktop | 5.4.0 AppImage unter `~/.local/opt`, Start via `nrfconnect` |
+
+Ubuntus openocd-Paket (0.11) bringt **kein** `target/rp2350.cfg` mit, das
+Upstream-0.12.0 ebenfalls nicht -- deshalb der Raspberry-Pi-Fork. Der Build
+brauchte `--enable-internal-jimtcl` (jimtcl kommt als Submodul mit) und
+`git submodule update --init --recursive`.
+
+Gegenprobe, dass die Configs gefunden werden:
+
+    $ openocd -c "puts [find target/rp2350.cfg]; shutdown"
+    /home/leo/.local/opt/openocd/bin/../share/openocd/scripts/target/rp2350.cfg
