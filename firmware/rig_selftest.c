@@ -108,7 +108,20 @@ int main(void) {
 
         halves++;
 #ifdef PICO_DEFAULT_LED_PIN
-        /* LED bei 1 Hz: 10 Halbperioden = 1 s */
+        /* LED bei 1 Hz: 10 Halbperioden = 1 s.
+         *
+         * ACHTUNG, am 2026-09-01 auf dem Pico 1 ausgemessen: die Onboard-LED
+         * zieht 2,63 mA und schlaegt damit voll auf die Energie je
+         * Marker-Fenster durch -- 4,52 mJ mit LED gegen 4,09 mJ ohne, also
+         * 10,5 %. Im Trace erscheint das als sauber bimodale Verteilung in
+         * Bloecken von 10 Fenstern, nicht als Streuung.
+         *
+         * Fuer diesen Selbsttest ist die LED erwuenscht (Sichtkontrolle) und
+         * der Effekt ein gutes Beispiel dafuer, dass das Rig so etwas
+         * ueberhaupt aufloest. Fuer die Benchmark-Firmware aus #419 gilt das
+         * Gegenteil: jeder Verbraucher, der unabhaengig von den
+         * Trainingsphasen schaltet, verfaelscht die mJ/Step. LED und andere
+         * Peripherie dort waehrend der Messfenster konstant halten. */
         gpio_put(PICO_DEFAULT_LED_PIN, (halves / 10u) & 1u);
 #endif
         if (halves % 10u == 0u) {

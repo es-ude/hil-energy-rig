@@ -64,3 +64,31 @@ Gegenprobe, dass die Configs gefunden werden:
 
     $ openocd -c "puts [find target/rp2350.cfg]; shutdown"
     /home/leo/.local/opt/openocd/bin/../share/openocd/scripts/target/rp2350.cfg
+
+## Validierung des Rigs (2026-09-01, DUT: Pico 1 / RP2040)
+
+Alle Gates aus der Inbetriebnahme sind durchlaufen. Kernzahlen:
+
+| Groesse | Wert |
+|---------|------|
+| Samplerate | 100 kSa/s (10 us), Ausbeute 96,7 % im Sammelfenster |
+| Marker D0 | 50,3 % High-Anteil, 10 Hz, 30 vollstaendige Fenster in 3 s |
+| Fensterdauer | median 50,34 ms, Streuung 0,000 ms |
+| **Marker-zu-Strom-Versatz** | **+30 us** (3 Samples) -- Halbwert des Stromanstiegs relativ zur D0-Flanke |
+| Strom D0 high / low | 26302 uA / 23925 uA |
+| Energie je Fenster | median 4,52 mJ |
+
+Zwei Befunde, die das Messdesign betreffen:
+
+**1. Stromschwellen taugen nicht zur Phasentrennung.** Der Kontrast zwischen
+Rechnen und Warten betraegt auf dem RP2040 nur rund 10 %, weil bei `sleep_ms()`
+zwar der Kern haelt, aber alle Takte weiterlaufen. Ein ungeglaetteter
+Schwellwert auf dem Rohstrom findet 6953 Hz -- reines Rauschen. Die
+Phasenzuordnung MUSS ueber die Marker-GPIOs laufen.
+
+**2. Fremdverbraucher erscheinen als bimodale Energie, nicht als Streuung.**
+Die Onboard-LED des Selbsttests zieht 2,63 mA und verschiebt die Energie je
+Fenster um 10,5 % (4,52 mJ gegen 4,09 mJ), in Bloecken von 10 Fenstern
+entsprechend ihrem 1-Hz-Takt. Wer nur Mittelwert und Standardabweichung
+anschaut, haelt das faelschlich fuer Rauschen. Fuer #419: Peripherie waehrend
+der Messfenster konstant halten.

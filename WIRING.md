@@ -75,21 +75,27 @@ Zwei Anmerkungen dazu:
 
 ## 4. Marker -- GP2 an PPK2 Logic Port
 
-| Pico 2        | PPK2 Logic Port |
+| Pico          | PPK2 Logic Port |
 |---------------|-----------------|
 | Pin 4  = GP2  | D0              |
 | Pin 3  = GND  | GND             |
+| Pin 36 = 3V3  | VCC             |
 
 Die Pin-Reihenfolge am Logic-Port steht im Siebdruck direkt neben dem
 Stecker auf dem PPK2 -- vor dem Stecken ablesen.
 
-Offener Punkt: Der Logic-Port hat neben D0..D7 und GND auch einen VCC-Pin.
-Nordics Doku sagt, VCC des DUT solle dort angeschlossen werden (setzt den
-Logikpegel-Bezug). Ob wir den brauchen, klaeren wir empirisch in Gate 6e:
-erst ohne VCC-Bruecke testen; kommen keine sauberen Flanken an, VCC des
-Logic-Ports auf Pico Pin 36 (3V3) legen und erneut messen. Diese Bruecke
-wuerde dann als kleiner Zusatzstrom in der Messung auftauchen -- deshalb
-nur, wenn noetig, und in der Auswertung als Offset vermerken.
+**Die VCC-Bruecke ist zwingend**, nicht optional. Am 2026-09-01 gemessen:
+ohne sie liest D0 eine feste 1, und zwar auch dann, wenn das DUT komplett
+spannungslos ist und GP2 garantiert auf 0 V liegt. Der VCC-Pin setzt die
+Pegelreferenz der Eingangsstufe; ohne ihn folgt der Kanal dem Pin nicht.
+Mit Bruecke: 50,3 % High-Anteil bei 10 Hz, wie von der Firmware ausgegeben.
+
+VCC des Logic-Ports und VOUT des Source Meters liegen beide auf Pin 36 --
+das ist kein Konflikt, sondern derselbe elektrische Knoten. VCC ist ein
+Referenz-Eingang, kein zweiter Versorgungsausgang. Anzapfen laesst sich der
+Knoten an Pin 36, an der VOUT-Klemme des PPK2 oder mitten auf dem Draht.
+NICHT geeignet: Pin 35 (ADC_VREF) -- der haengt ueber 201 Ohm an derselben
+Schiene, sobald Strom fliesst stimmt die Referenz nicht mehr.
 
 ## 5. Gemeinsame Masse
 
