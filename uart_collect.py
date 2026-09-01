@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Sammelt Zeilen von der UART-Bruecke der Debug Probe (DUT GP0/GP1).
+
+Der Parser bleibt bewusst tolerant: unbekannte Zeilen werden geloggt statt
+verworfen oder als Fehler behandelt.  Das endgueltige CSV-Format legt erst die
+Firmware aus es-ude/OnDeviceTraining#419 fest.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+
+import serial
+
+from rig import devices
+from rig.logging_setup import setup
+
+DEFAULT_BAUD = 115200
+
+
+def read_lines(port: str, baud: int, seconds: float, log) -> list[str]:
+    lines: list[str] = []
+    with serial.Serial(port, baud, timeout=0.2) as ser:
+        ser.reset_input_buffer()
+        t_end = time.monotonic() + seconds
+        buf = b""
+        while time.monotonic() < t_end:
+            chunk = ser.read(4096)
+            if not chunk:
+                continue
+            buf += chunk
+            while b"\n" in buf:
+                raw, buf = buf.split(b"\n", 1)
+                line = raw.decode("utf-8", errors="replace").strip()
+                if line:
+                    lines.append(line)
+                    log.info("uart| %s", line)
+    return lines
+
+
+def parse_tolerant(lines: list[str]) -> tuple[list[dict], list[str]]:
+    """Zerlegt 'key,v1,v2,...'-Zeilen. Unpassendes landet in `rest`."""
+    parsed: list[dict] = []
+    rest: list[str] = []
+    for line in lines:
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 2 or not parts[0]:
+            rest.append(line)
+            continue
+        parsed.append({"key": parts[0], "fields": parts[1:], "raw": line})
+    return parsed, rest
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", default=None, help="Default: Auto per VID/PID")
+    ap.add_argument("--baud", type=int, default=DEFAULT_BAUD)
+    ap.add_argument("--seconds", type=float, default=5.0)
+    args = ap.parse_args()
+
+    log, _ = setup("uart_collect")
+
+    port = args.port or devices.find_probe_uart()
+    log.info("UART: %s @ %d Bd, %.1f s", port, args.baud, args.seconds)
+
+    lines = read_lines(port, args.baud, args.seconds, log)
+    parsed, rest = parse_tolerant(lines)
+
+    log.info("Zeilen gesamt: %d, davon strukturiert: %d, unverstanden: %d",
+             len(lines), len(parsed), len(rest))
+    keys = sorted({p["key"] for p in parsed})
+    log.info("Gesehene Keys: %s", keys)
+    for r in rest[:10]:
+        log.info("unverstanden| %s", r)
+
+    if not lines:
+        log.error("Keine UART-Daten. Pruefen: Versorgung an, GP0->Probe RX, "
+                  "GP1<-Probe TX, gemeinsame Masse, Baudrate.")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except devices.DeviceNotFound as e:
+        print(f"\nGeraet nicht gefunden:\n{e}\n", file=sys.stderr)
+        sys.exit(3)
+    except KeyboardInterrupt:
+        print("\nAbgebrochen.", file=sys.stderr)
+        sys.exit(130)

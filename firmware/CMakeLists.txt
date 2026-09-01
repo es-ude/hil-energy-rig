@@ -1,0 +1,26 @@
+cmake_minimum_required(VERSION 3.13)
+
+set(PICO_BOARD pico2 CACHE STRING "Board type")
+set(PICO_PLATFORM rp2350 CACHE STRING "Platform")
+
+include(${PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+
+project(rig_selftest C CXX ASM)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+
+pico_sdk_init()
+
+add_executable(rig_selftest rig_selftest.c)
+
+target_link_libraries(rig_selftest
+    pico_stdlib
+    hardware_gpio
+    hardware_uart
+    hardware_clocks
+)
+
+# Wir flashen die .elf per openocd/SWD -- kein UF2, kein picotool noetig.
+# stdio ueber USB waere hier ein Rig-Fehler: die USB-Buchse des Pico bleibt leer.
+pico_enable_stdio_usb(rig_selftest 0)
+pico_enable_stdio_uart(rig_selftest 0)
