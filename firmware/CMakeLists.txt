@@ -23,5 +23,9 @@ target_link_libraries(rig_selftest
 
 # Wir flashen die .elf per openocd/SWD -- kein UF2, kein picotool noetig.
 # stdio ueber USB waere hier ein Rig-Fehler: die USB-Buchse des Pico bleibt leer.
+# Rechentyp des Messpunkts: -DRIG_WORK_INT=1 baut die Integer-Variante.
+set(RIG_WORK_INT 0 CACHE STRING "1 = Integer-Arbeit statt Float")
+target_compile_definitions(rig_selftest PRIVATE RIG_WORK_INT=${RIG_WORK_INT})
+
 pico_enable_stdio_usb(rig_selftest 0)
 pico_enable_stdio_uart(rig_selftest 0)

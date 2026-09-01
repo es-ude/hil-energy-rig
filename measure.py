@@ -32,6 +32,7 @@ import pathlib
 import statistics
 import sys
 import threading
+import time
 
 import numpy as np
 
@@ -80,6 +81,26 @@ class Rep:
     sample_yield: float
     uart_keys: str
     note: str
+    # Energie und Dauer je Trainingsphase; wird beim Schreiben flachgeklopft.
+    phases: dict = dataclasses.field(default_factory=dict, repr=False)
+
+
+def csv_fieldnames() -> list[str]:
+    base = [f.name for f in dataclasses.fields(Rep) if f.name != "phases"]
+    for ph in MARKER_PHASE_CHS:
+        base += [f"{ph}_n", f"{ph}_t_us", f"{ph}_e_uJ", f"{ph}_i_uA"]
+    return base
+
+
+def csv_row(r: "Rep") -> dict:
+    row = {k: v for k, v in dataclasses.asdict(r).items() if k != "phases"}
+    for ph in MARKER_PHASE_CHS:
+        d = r.phases.get(ph, {})
+        row[f"{ph}_n"]    = d.get("n", 0)
+        row[f"{ph}_t_us"] = round(d.get("t_each_s", float("nan")) * 1e6, 2)
+        row[f"{ph}_e_uJ"] = round(d.get("e_each_mJ", float("nan")) * 1e3, 4)
+        row[f"{ph}_i_uA"] = round(d.get("i_mean_uA", float("nan")), 1)
+    return row
 
 
 def find_windows(bits: np.ndarray, ch: int) -> list[tuple[int, int]]:
@@ -148,6 +169,8 @@ def measure_rep(rig: ppk2.Ppk2Rig, uart_port: str, baud: int, seconds: float,
 
     def _uart() -> None:
         try:
+            # on_ready leer: die Versorgung laeuft in dieser Phase schon,
+            # der Aufruf raeumt aber die Altlast aus dem CDC-Puffer der Probe.
             uart_lines.extend(
                 uart_collect.read_lines(uart_port, baud, seconds, log))
         except Exception as e:                     # UART darf die Messung nicht killen
@@ -182,6 +205,23 @@ def measure_rep(rig: ppk2.Ppk2Rig, uart_port: str, baud: int, seconds: float,
     e_windows = [ppk2.energy_mJ(cur[a:b], VDD_V) for a, b in wins]
     t_windows = [(b - a) * ppk2.DT_S for a, b in wins]
     e_win = float(statistics.median(e_windows))
+
+    # Phasen ueber alle Fenster der Wiederholung: Median je Vorkommen, nicht
+    # Summe -- am Fensterrand angeschnittene Vorkommen fehlen sonst.
+    per_phase: dict[str, dict] = {}
+    for ph in MARKER_PHASE_CHS:
+        acc = [phase_energies(cur, bits, w)[ph] for w in wins]
+        good = [a for a in acc if a["n"]]
+        per_phase[ph] = {
+            "n": int(statistics.median([a["n"] for a in acc])) if acc else 0,
+            "t_each_s": float(statistics.median([a["t_each_s"] for a in good]))
+                        if good else float("nan"),
+            "e_each_mJ": float(statistics.median([a["e_each_mJ"] for a in good]))
+                         if good else float("nan"),
+            "i_mean_uA": float(statistics.median([a["i_mean_uA"] for a in good]))
+                         if good else float("nan"),
+        }
+
     return Rep(
         point=point.name, rep=rep, windows=len(wins),
         steps_per_window=point.steps_per_window,
@@ -190,7 +230,7 @@ def measure_rep(rig: ppk2.Ppk2Rig, uart_port: str, baud: int, seconds: float,
         t_window_s=float(statistics.median(t_windows)),
         i_mean_uA=float(np.mean(cur)),
         samples=len(cur), sample_yield=yield_pct,
-        uart_keys=keys, note="",
+        uart_keys=keys, note="", phases=per_phase,
     )
 
 
@@ -206,6 +246,9 @@ def main() -> int:
     ap.add_argument("--seconds", type=float, default=3.0,
                     help="Messfensterlaenge je Wiederholung")
     ap.add_argument("--baud", type=int, default=uart_collect.DEFAULT_BAUD)
+    ap.add_argument("--settle", type=float, default=1.0,
+                    help="Anlaufzeit des DUT nach dem Einschalten, bevor "
+                         "openocd verbindet")
     ap.add_argument("--no-flash", action="store_true",
                     help="Firmware nicht neu flashen (Debug)")
     ap.add_argument("--yes-power-on", action="store_true", required=True,
@@ -234,7 +277,7 @@ def main() -> int:
     # PROVISORISCHES Schema.  Das endgueltige CSV-Layout legt die #419-Firmware
     # fest (Phasen-Split, CYCCNT-Spalten).  Hier stehen nur die Groessen, die
     # heute schon eindeutig definiert sind.
-    fields = [f.name for f in dataclasses.fields(Rep)]
+    fields = csv_fieldnames()
 
     with ppk2.Ppk2Rig(vdd_mv=int(VDD_V * 1000)) as rig, \
             out.open("w", newline="") as fh:
@@ -248,6 +291,7 @@ def main() -> int:
 
             if not args.no_flash:
                 rig.power_on()          # SWD braucht Versorgung
+                time.sleep(args.settle) # ohne Anlaufzeit: "multidrop"-Fehler
                 rc = flash_mod.subprocess.run(
                     flash_mod.build_cmd(pt.elf.resolve(),
                                         flash_mod.DEFAULT_ADAPTER_KHZ, True, True,
@@ -267,7 +311,7 @@ def main() -> int:
                 r = measure_rep(rig, uart_port, args.baud, args.seconds,
                                 pt, rep, log)
                 rows.append(r)
-                w.writerow(dataclasses.asdict(r))
+                w.writerow(csv_row(r))
                 fh.flush()
                 log.info("rep %2d: %d Fenster, E_step=%.4f mJ, "
                          "I_mean=%.1f uA, Ausbeute %.1f %%",
@@ -285,8 +329,22 @@ def main() -> int:
                 log.warning("%-12s keine gueltigen Wiederholungen", pt.name)
                 continue
             q1, q3 = np.percentile(vals, [25, 75])
-            log.info("%-12s n=%2d  E_step median=%.4f mJ  IQR=[%.4f, %.4f]",
-                     pt.name, len(vals), statistics.median(vals), q1, q3)
+            med = statistics.median(vals)
+            log.info("%-12s n=%2d  E_step median=%.4f mJ  IQR=[%.4f, %.4f]  "
+                     "Streuung %.2f %%", pt.name, len(vals), med, q1, q3,
+                     100.0 * float(np.std(vals)) / med if med else float("nan"))
+            for ph in MARKER_PHASE_CHS:
+                ev = [r.phases.get(ph, {}).get("e_each_mJ", float("nan"))
+                      for r in rows if r.point == pt.name]
+                ev = [v for v in ev if np.isfinite(v)]
+                tv = [r.phases.get(ph, {}).get("t_each_s", float("nan"))
+                      for r in rows if r.point == pt.name]
+                tv = [v for v in tv if np.isfinite(v)]
+                if ev:
+                    log.info("    %-10s %8.3f uJ  +-%.2f %%   %7.1f us",
+                             ph, statistics.median(ev) * 1e3,
+                             100.0 * float(np.std(ev)) / statistics.median(ev),
+                             statistics.median(tv) * 1e6 if tv else float("nan"))
 
     log.info("CSV: %s", out)
     return 0

@@ -13,3 +13,4 @@ logs/*.csv
 firmware/build*/
 __pycache__/
 __pycache__/
+firmware/rig_*.elf

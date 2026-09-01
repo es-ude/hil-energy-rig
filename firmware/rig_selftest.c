@@ -115,6 +115,21 @@ static void work_int(void) {         /* Integer -- deutlich guenstiger */
     i_sink = x;
 }
 
+/* Rechentyp zur Uebersetzungszeit waehlbar: -DRIG_WORK_INT=1 fuer Integer.
+ * Damit lassen sich zwei Messpunkte bauen, die sich NUR in der Art der Arbeit
+ * unterscheiden -- gleiche Phasendauern, anderer Strom. Das ist die Struktur,
+ * die der spaetere Vergleich FLOAT32 gegen SYM_INT32 haben wird. */
+#ifndef RIG_WORK_INT
+#define RIG_WORK_INT 0
+#endif
+#if RIG_WORK_INT
+#define WORK_FN   work_int
+#define WORK_NAME "int32"
+#else
+#define WORK_FN   work_fp
+#define WORK_NAME "float32"
+#endif
+
 /* Marker setzen, bis zum Ablauf der Zeit arbeiten, Marker loeschen.
  * Zeitgebunden, nicht iterationsgebunden -- damit die Phasendauern auf
  * RP2040 und RP2350 identisch sind, obwohl nur einer eine FPU hat. */
@@ -160,7 +175,8 @@ int main(void) {
     dwt_probe();
 
     /* Zwei getrennte Zeilen -- zusammen passten sie nicht in einen Puffer. */
-    uart_emit("boot,rig_selftest,chip=%s,sys_clk_khz=%u,dwt_cyccnt=%s\r\n",
+    uart_emit("boot,rig_selftest,chip=%s,work=" WORK_NAME
+              ",sys_clk_khz=%u,dwt_cyccnt=%s\r\n",
 #if PICO_RP2350
               "rp2350",
 #else
@@ -181,9 +197,9 @@ int main(void) {
 
         gpio_put(PIN_WINDOW, 1);
         for (int s = 0; s < STEPS_PER_WINDOW; s++) {
-            phase(PIN_FORWARD,  FORWARD_US,  work_fp);
-            phase(PIN_BACKWARD, BACKWARD_US, work_fp);
-            phase(PIN_OPTIM,    OPTIM_US,    work_int);
+            phase(PIN_FORWARD,  FORWARD_US,  WORK_FN);
+            phase(PIN_BACKWARD, BACKWARD_US, WORK_FN);
+            phase(PIN_OPTIM,    OPTIM_US,    WORK_FN);
         }
         gpio_put(PIN_WINDOW, 0);
 
