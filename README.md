@@ -170,3 +170,38 @@ ueber ein ganzes Sammelfenster waere er ein systematischer Fehlbetrag von
 | `measure.py` | Messkampagne: Flash -> Fenster -> Phasen -> CSV -> Aggregat |
 | `drift.py` | Langzeitstabilitaet ueber Minuten, lineare Regression |
 | `rig/` | Geraetesuche (VID/PID), PPK2-Wrapper, Logging |
+
+## Langzeitstabilitaet (10 Minuten, 44 Stichproben)
+
+Gemessen mit `drift.py`: DUT durchgehend versorgt, alle 15 s ein 2-Sekunden-
+Fenster.
+
+| Kennzahl | Drift ueber 10 min |
+|----------|--------------------|
+| Mittelstrom  | **-0,016 %** |
+| Energie/Step | **-0,016 %** |
+
+Keine messbare thermische Drift. Eine Kampagne mit vielen Messpunkten
+hintereinander bekommt also keinen systematischen Fehler durch die
+Reihenfolge der Messungen.
+
+**Aber:** die erste Stichprobe nach dem Einschalten faellt heraus. Sie
+enthaelt noch den Bootvorgang, liefert 18 statt 19-20 Marker-Fenster und einen
+Mittelstrom von 14289 statt 16965 uA. Wer sie mitrechnet, bekommt eine
+Regressionssteigung von +35 uA/min und haelt das fuer Erwaermung -- es ist
+eine einzige Stichprobe. `drift.py` und `measure.py` verwerfen deshalb ein
+Einschwing-Fenster, bevor sie zu zaehlen anfangen.
+
+Bemerkenswert daran: `e_step_uJ` war gegen den Effekt weitgehend immun
+(310,85 gegen 311,34 uJ, also 0,16 %), weil es nur ueber vollstaendige
+Marker-Fenster integriert. Der Mittelstrom ueber das ganze Sammelfenster
+zeigte 18 % Abweichung. Das ist das Argument fuer markergestuetzte Integrale
+in einem Satz.
+
+## Aufloesungsvermoegen
+
+Wiederholstreuung ueber 10 Wiederholungen: **0,02 bis 0,03 %** bei E_step,
+0,02 bis 0,03 % je Phase. Zwei Messpunkte, die sich um 1,21 % unterschieden,
+wurden mit rund vierzigfachem Abstand zum Rauschen getrennt.
+
+Praktisch heisst das: Unterschiede ab etwa **0,1 %** sind belastbar messbar.

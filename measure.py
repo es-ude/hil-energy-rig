@@ -307,6 +307,12 @@ def main() -> int:
             else:
                 rig.power_on()
 
+            # Einschwingen: das erste Fenster nach dem Einschalten enthaelt
+            # noch den Bootvorgang und hat dadurch weniger Marker-Fenster.
+            rig.start()
+            rig.collect(min(1.0, args.seconds))
+            rig.stop()
+
             for rep in range(args.repeats):
                 r = measure_rep(rig, uart_port, args.baud, args.seconds,
                                 pt, rep, log)

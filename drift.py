@@ -51,6 +51,11 @@ def main() -> int:
         log.warning("Schalte 3,3 V EIN fuer %.0f Minuten", args.minutes)
         rig.power_on()
         rig.start()
+        # Erstes Fenster verwerfen: es enthaelt noch den Bootvorgang des DUT
+        # und liefert dadurch weniger Marker-Fenster und einen zu niedrigen
+        # Mittelstrom. Ohne dieses Verwerfen taeuscht die Regression eine
+        # Drift von +2 % vor, die in Wirklichkeit eine einzige Stichprobe ist.
+        rig.collect(args.window)
         t0 = time.monotonic()
         t_end = t0 + args.minutes * 60
 
