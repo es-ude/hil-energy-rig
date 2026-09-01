@@ -46,12 +46,49 @@ class Ppk2Rig:
 
     def open(self) -> "Ppk2Rig":
         self.dev = _PPK2(self.port, timeout=1, write_timeout=1, exclusive=True)
-        self.dev.get_modifiers()          # Kalibrierdaten aus dem Geraet holen
+        self._drain()
+        self._read_modifiers()            # Kalibrierdaten aus dem Geraet holen
         self.dev.use_source_meter()       # Topologie-Entscheidung: Source Meter
         self.dev.toggle_DUT_power("OFF")  # Regel 1: Ausgang aus
         self._output_on = False
         self.dev.set_source_voltage(self.vdd_mv)
         return self
+
+    def _drain(self) -> None:
+        """Geraet anhalten und den seriellen Puffer leerraeumen.
+
+        Bricht eine Sitzung ab, ohne stop_measuring() erreicht zu haben,
+        streamt der PPK2 weiter Messwerte. Die naechste Sitzung liest diese
+        Binaerbytes dann als Metadaten und stirbt an einem UnicodeDecodeError.
+        Deshalb: erst stoppen, dann alles wegwerfen, was noch unterwegs ist.
+        """
+        with contextlib.suppress(Exception):
+            PPK2_MP.stop_measuring(self.dev)
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            n = self.dev.ser.in_waiting
+            if not n:
+                break
+            self.dev.ser.read(n)
+            time.sleep(0.05)
+        with contextlib.suppress(Exception):
+            self.dev.ser.reset_input_buffer()
+
+    def _read_modifiers(self, attempts: int = 3) -> None:
+        """Kalibrierdaten lesen, mit erneutem Leerraeumen bei Muell im Puffer."""
+        last = None
+        for i in range(attempts):
+            try:
+                if self.dev.get_modifiers():
+                    return
+                last = RuntimeError("get_modifiers() lieferte nichts")
+            except (UnicodeDecodeError, ValueError) as e:
+                last = e
+            self._drain()
+            time.sleep(0.2)
+        raise RuntimeError(
+            f"Kalibrierdaten des PPK2 auf {self.port} nicht lesbar "
+            f"(nach {attempts} Versuchen): {last}")
 
     def close(self) -> None:
         if self.dev is None:

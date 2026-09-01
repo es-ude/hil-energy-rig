@@ -92,3 +92,55 @@ Fenster um 10,5 % (4,52 mJ gegen 4,09 mJ), in Bloecken von 10 Fenstern
 entsprechend ihrem 1-Hz-Takt. Wer nur Mittelwert und Standardabweichung
 anschaut, haelt das faelschlich fuer Rauschen. Fuer #419: Peripherie waehrend
 der Messfenster konstant halten.
+
+## Phasen-Split, validiert gegen Referenzwahrheit (2026-09-01, DUT: Pico 2 / RP2350)
+
+Die Selbsttest-Firmware gibt vier Marker aus, deren Zeiten sie selbst
+festlegt -- damit ist die Host-Auswertung gegen bekannte Sollwerte pruefbar,
+ohne auf #419 zu warten.
+
+| Pico Pin | GPIO | PPK2 | Bedeutung |
+|----------|------|------|-----------|
+| 4  | GP2 | D0 | Messfenster, umschliesst N Steps |
+| 5  | GP3 | D1 | Forward |
+| 6  | GP4 | D2 | Backward |
+| 7  | GP5 | D3 | Optimizer |
+| 3  | GND | GND | |
+| 36 | 3V3 | VCC | Pegelreferenz, zwingend |
+
+Eine Leitung je Phase, bewusst keine Binaerkodierung: bei einem 2-Bit-Code
+wechseln am Uebergang 01->10 beide Bits, die Firmware kann sie nicht in
+derselben Instruktion setzen, und bei 10 us Raster liest der PPK2 dann
+irgendwann den Zwischenzustand als Phantomphase.
+
+Messergebnis gegen die Firmware-Sollwerte:
+
+| Phase | N/Fenster | t gemessen | t Soll | Abweichung | E/Step |
+|-------|-----------|------------|--------|------------|--------|
+| forward   | 9  | 2000,0 us | 2000 us | **0,00 %** | 122,458 uJ |
+| backward  | 10 | 2500,0 us | 2500 us | **0,00 %** | 155,388 uJ |
+| optimizer | 9  |  500,0 us |  500 us | **0,00 %** |  30,859 uJ |
+
+Energiebilanz je Fenster: 3,0874 mJ gesamt gegen 3,0870 mJ Summe der Phasen,
+also 0,01 % nicht zugeordnet.
+
+N/Fenster ist fuer forward und optimizer 9 statt 10: die erste Forward-Phase
+beginnt exakt auf der Fensterflanke, die letzte Optimizer-Phase endet darauf.
+Beide haben kein vollstaendiges Flankenpaar im Fenster und werden verworfen.
+Deshalb liefert `phase_energies()` sowohl `e_total_mJ` als auch `e_each_mJ`
+mit `n` -- fuer mJ/Step ist der Median je Vorkommen die richtige Groesse,
+nicht die Summe.
+
+### DWT-Zyklenzaehler
+
+Ueber SWD direkt aus dem laufenden RP2350 gelesen:
+
+    DWT_CTRL = 0x40000001   NOCYCCNT (Bit 25) = 0 -> vorhanden
+                            CYCCNTENA (Bit 0) = 1 -> laeuft
+    CYCCNT   = 0x07a95e8d = 128.458.381 Zyklen
+
+Auf dem RP2350 ist DWT-CYCCNT also nutzbar. Fuer den RP2040 steht der
+Nachweis aus: ARMv6-M sieht architektonisch keinen Zyklenzaehler vor, das ist
+hier aber Erwartung und nicht Messung. Die Selbsttest-Firmware meldet den
+Befund als `dwt_cyccnt=yes|no` im Boot-Banner ueber UART -- auf dem Pico 1
+nachpruefbar, sobald das Board wieder dranhaengt.

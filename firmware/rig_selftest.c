@@ -1,17 +1,25 @@
 /*
- * rig_selftest -- validiert alle vier Kanaele des Energie-Messrigs auf einmal:
+ * rig_selftest -- validiert das Energie-Messrig gegen bekannte Referenzwerte.
  *
- *   1. Flash-Pfad   : laeuft ueberhaupt nach openocd-program/reset an
- *   2. Stromtrace   : Last-/Idle-Wechsel muss im PPK2-Stromverlauf sichtbar sein
- *   3. Logic-Port   : GP2 toggelt ~10 Hz -> PPK2 D0
- *   4. UART         : eine Zeile "tick,<n>" pro Sekunde auf GP0/GP1 -> Probe
+ * Vier Kanaele auf den PPK2-Logic-Port:
  *
- * Der Clou fuer die Rig-Validierung: die Last liegt *innerhalb* der GP2-High-
- * Phase.  Damit muss der Stromtrace eine Stufe zeigen, die zeitlich exakt auf
- * die D0-Flanken faellt.  Genau diese Marker-zu-Strom-Ausrichtung braucht das
- * spaetere Messskript -- ein blanker Blinky wuerde sie nicht pruefen.
+ *   GP2 -> D0   Messfenster: umschliesst N identische "Trainingsschritte"
+ *   GP3 -> D1   Phase Forward
+ *   GP4 -> D2   Phase Backward
+ *   GP5 -> D3   Phase Optimizer
+ *
+ * Zeitstruktur (die Zahlen sind die Referenzwahrheit, gegen die der Host
+ * seine Auswertung prueft):
+ *
+ *   |<---------------- Fenster 50 ms, GP2 high ---------------->|<- 50 ms ->|
+ *   [ Step 0 ][ Step 1 ] ...  [ Step 9 ]                           idle
+ *     Step = Forward 2000 us + Backward 2500 us + Optimizer 500 us = 5 ms
+ *
+ * Ergibt 10 Hz Fensterrate und 10 Steps je Fenster.
  *
  * Dies ist NICHT die Benchmark-Firmware aus es-ude/OnDeviceTraining#419.
+ * Sie liefert dieser Firmware gegenueber ein anderes Protokoll; hier geht es
+ * ausschliesslich darum, den Host-Pfad gegen bekannte Sollwerte auszumessen.
  */
 
 #include <stdio.h>
@@ -21,48 +29,78 @@
 #include "hardware/gpio.h"
 #include "hardware/uart.h"
 
-#define MARKER_PIN   2         /* GP2 -> PPK2 Logic D0 */
+/* --- Marker ------------------------------------------------------------- */
+#define PIN_WINDOW   2         /* GP2 -> D0 */
+#define PIN_FORWARD  3         /* GP3 -> D1 */
+#define PIN_BACKWARD 4         /* GP4 -> D2 */
+#define PIN_OPTIM    5         /* GP5 -> D3 */
+
+/* --- Referenzwahrheit ---------------------------------------------------- */
+#define STEPS_PER_WINDOW  10
+#define FORWARD_US      2000
+#define BACKWARD_US     2500
+#define OPTIM_US         500
+#define IDLE_MS           50   /* Pause zwischen den Fenstern */
+
+/* --- UART --------------------------------------------------------------- */
 #define UART_ID      uart0
-#define UART_TX_PIN  0         /* GP0 */
-#define UART_RX_PIN  1         /* GP1 */
+#define UART_TX_PIN  0
+#define UART_RX_PIN  1
 #define UART_BAUD    115200
 
-/* Fester Systemtakt. RP2040 laeuft nominal auf 125 MHz, RP2350 auf 150 MHz --
- * beides der jeweilige Standardtakt, kein Uebertakten. */
 #if PICO_RP2350
 #define RIG_SYS_CLK_KHZ 150000
 #else
 #define RIG_SYS_CLK_KHZ 125000
 #endif
 
-#define HALF_PERIOD_MS 50      /* 50 ms high + 50 ms low = 10 Hz auf GP2 */
+/* --- DWT-Zyklenzaehler --------------------------------------------------- */
+/* Absolute Adressen statt CMSIS-Struktur: die DWT-Definitionen unterscheiden
+ * sich zwischen ARMv6-M und ARMv8-M, die Adressen nicht. */
+#define DEMCR       (*(volatile uint32_t *)0xE000EDFCu)
+#define DWT_CTRL    (*(volatile uint32_t *)0xE0001000u)
+#define DWT_CYCCNT  (*(volatile uint32_t *)0xE0001004u)
+#define DEMCR_TRCENA      (1u << 24)
+#define DWT_CTRL_NOCYCCNT (1u << 25)   /* 1 = kein Zyklenzaehler vorhanden */
+#define DWT_CTRL_CYCCNTENA (1u << 0)
 
-/* Busy-Work waehrend der High-Phase; volatile verhindert Wegoptimieren. */
-static volatile float sink;
+static bool dwt_available;
 
-static void burn_fp(uint32_t iters) {
-    float a = 1.000001f, b = 0.999999f, acc = 1.0f;
-    for (uint32_t i = 0; i < iters; i++) {
-        acc = acc * a + b;
-        acc = acc * b + a;
-    }
-    sink = acc;
+static void dwt_probe(void) {
+    DEMCR |= DEMCR_TRCENA;
+    DWT_CTRL |= DWT_CTRL_CYCCNTENA;
+    DWT_CYCCNT = 0;
+    /* Zwei Kriterien: das NOCYCCNT-Bit UND ob der Zaehler wirklich laeuft. */
+    uint32_t a = DWT_CYCCNT;
+    busy_wait_us(100);
+    uint32_t b = DWT_CYCCNT;
+    dwt_available = !(DWT_CTRL & DWT_CTRL_NOCYCCNT) && (b != a);
 }
 
-/* Last fuer eine feste Zeitspanne, NICHT fuer eine feste Iterationszahl.
- *
- * Der RP2040 (Cortex-M0+) hat keine FPU und rechnet Float in Software, der
- * RP2350 (Cortex-M33) hat eine. Bei fester Iterationszahl waere die
- * High-Phase auf den beiden Boards um etwa eine Groessenordnung
- * verschieden und der 10-Hz-Marker damit auf einem von beiden kaputt.
- * Zeitgebunden liefert beides sauber 50 ms High -- was dieser Selbsttest
- * braucht, denn er prueft die Marker-zu-Strom-Ausrichtung, nicht den
- * Rechendurchsatz. */
-static void burn_for_ms(uint32_t ms) {
-    absolute_time_t end = make_timeout_time_ms(ms);
-    do {
-        burn_fp(200);
-    } while (!time_reached(end));
+/* --- Last ---------------------------------------------------------------- */
+static volatile float f_sink;
+static volatile uint32_t i_sink;
+
+static void work_fp(void) {          /* Float -- auf M0+ Software-Emulation */
+    float a = 1.000001f, b = 0.999999f, acc = 1.0f;
+    for (int i = 0; i < 50; i++) { acc = acc * a + b; acc = acc * b + a; }
+    f_sink = acc;
+}
+
+static void work_int(void) {         /* Integer -- deutlich guenstiger */
+    uint32_t x = i_sink | 1u;
+    for (int i = 0; i < 50; i++) { x = x * 1664525u + 1013904223u; }
+    i_sink = x;
+}
+
+/* Marker setzen, bis zum Ablauf der Zeit arbeiten, Marker loeschen.
+ * Zeitgebunden, nicht iterationsgebunden -- damit die Phasendauern auf
+ * RP2040 und RP2350 identisch sind, obwohl nur einer eine FPU hat. */
+static void phase(uint pin, uint32_t us, void (*work)(void)) {
+    absolute_time_t end = delayed_by_us(get_absolute_time(), us);
+    gpio_put(pin, 1);
+    do { work(); } while (!time_reached(end));
+    gpio_put(pin, 0);
 }
 
 int main(void) {
@@ -74,61 +112,70 @@ int main(void) {
     uart_set_format(UART_ID, 8, 1, UART_PARITY_NONE);
     uart_set_hw_flow(UART_ID, false, false);
 
-    gpio_init(MARKER_PIN);
-    gpio_set_dir(MARKER_PIN, GPIO_OUT);
-    gpio_put(MARKER_PIN, 0);
+    const uint pins[] = { PIN_WINDOW, PIN_FORWARD, PIN_BACKWARD, PIN_OPTIM };
+    for (unsigned i = 0; i < count_of(pins); i++) {
+        gpio_init(pins[i]);
+        gpio_set_dir(pins[i], GPIO_OUT);
+        gpio_put(pins[i], 0);
+    }
 
 #ifdef PICO_DEFAULT_LED_PIN
+    /* Kurzer Lebenszeichen-Blitz beim Start, danach bleibt die LED AUS.
+     *
+     * Am 2026-09-01 auf dem Pico 1 ausgemessen: die Onboard-LED zieht 2,63 mA
+     * und verschiebt die Energie je Marker-Fenster um 10,5 %. Im Trace sieht
+     * das aus wie Streuung, ist aber eine bimodale Verteilung. Jeder
+     * Verbraucher, der unabhaengig von den Messfenstern schaltet, verfaelscht
+     * die mJ/Step -- deshalb hier nur einmal beim Boot. Gleiches gilt fuer
+     * die Benchmark-Firmware aus #419. */
     gpio_init(PICO_DEFAULT_LED_PIN);
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
+    gpio_put(PICO_DEFAULT_LED_PIN, 1);
+    sleep_ms(200);
+    gpio_put(PICO_DEFAULT_LED_PIN, 0);
 #endif
 
-    char banner[96];
-    int n = snprintf(banner, sizeof banner,
-                     "boot,rig_selftest,chip=%s,sys_clk_khz=%u\r\n",
+    dwt_probe();
+
+    char line[192];
+    int n = snprintf(line, sizeof line,
+        "boot,rig_selftest,chip=%s,sys_clk_khz=%u,dwt_cyccnt=%s\r\n"
+        "spec,steps_per_window=%d,forward_us=%d,backward_us=%d,"
+        "optim_us=%d,idle_ms=%d,markers=D0:window|D1:forward|D2:backward|D3:optim\r\n",
 #if PICO_RP2350
-                     "rp2350",
+        "rp2350",
 #else
-                     "rp2040",
+        "rp2040",
 #endif
-                     (unsigned)(clock_get_hz(clk_sys) / 1000u));
-    uart_write_blocking(UART_ID, (const uint8_t *)banner, (size_t)n);
+        (unsigned)(clock_get_hz(clk_sys) / 1000u),
+        dwt_available ? "yes" : "no",
+        STEPS_PER_WINDOW, FORWARD_US, BACKWARD_US, OPTIM_US, IDLE_MS);
+    uart_write_blocking(UART_ID, (const uint8_t *)line, (size_t)n);
 
-    uint32_t tick = 0;      /* Sekundenzaehler fuer die UART-Zeile */
-    uint32_t halves = 0;    /* gezaehlte 50-ms-Halbperioden          */
+    uint32_t window = 0;
 
     while (true) {
-        /* --- High-Phase: Marker an, Last an ------------------------------ */
-        gpio_put(MARKER_PIN, 1);
-        burn_for_ms(HALF_PERIOD_MS);
-        gpio_put(MARKER_PIN, 0);
+        uint32_t c0 = dwt_available ? DWT_CYCCNT : 0u;
+        absolute_time_t t0 = get_absolute_time();
 
-        /* --- Low-Phase: Marker aus, moeglichst wenig Strom --------------- */
-        sleep_ms(HALF_PERIOD_MS);
-
-        halves++;
-#ifdef PICO_DEFAULT_LED_PIN
-        /* LED bei 1 Hz: 10 Halbperioden = 1 s.
-         *
-         * ACHTUNG, am 2026-09-01 auf dem Pico 1 ausgemessen: die Onboard-LED
-         * zieht 2,63 mA und schlaegt damit voll auf die Energie je
-         * Marker-Fenster durch -- 4,52 mJ mit LED gegen 4,09 mJ ohne, also
-         * 10,5 %. Im Trace erscheint das als sauber bimodale Verteilung in
-         * Bloecken von 10 Fenstern, nicht als Streuung.
-         *
-         * Fuer diesen Selbsttest ist die LED erwuenscht (Sichtkontrolle) und
-         * der Effekt ein gutes Beispiel dafuer, dass das Rig so etwas
-         * ueberhaupt aufloest. Fuer die Benchmark-Firmware aus #419 gilt das
-         * Gegenteil: jeder Verbraucher, der unabhaengig von den
-         * Trainingsphasen schaltet, verfaelscht die mJ/Step. LED und andere
-         * Peripherie dort waehrend der Messfenster konstant halten. */
-        gpio_put(PICO_DEFAULT_LED_PIN, (halves / 10u) & 1u);
-#endif
-        if (halves % 10u == 0u) {
-            char line[32];
-            int m = snprintf(line, sizeof line, "tick,%lu\r\n",
-                             (unsigned long)tick++);
-            uart_write_blocking(UART_ID, (const uint8_t *)line, (size_t)m);
+        gpio_put(PIN_WINDOW, 1);
+        for (int s = 0; s < STEPS_PER_WINDOW; s++) {
+            phase(PIN_FORWARD,  FORWARD_US,  work_fp);
+            phase(PIN_BACKWARD, BACKWARD_US, work_fp);
+            phase(PIN_OPTIM,    OPTIM_US,    work_int);
         }
+        gpio_put(PIN_WINDOW, 0);
+
+        uint32_t cyc = dwt_available ? (DWT_CYCCNT - c0) : 0u;
+        int64_t us = absolute_time_diff_us(t0, get_absolute_time());
+
+        /* UART erst NACH dem Fenster senden. Die Uebertragung kostet Strom
+         * und wuerde sonst in das gemessene Fenster fallen. */
+        n = snprintf(line, sizeof line, "win,%lu,%d,%lld,%lu\r\n",
+                     (unsigned long)window++, STEPS_PER_WINDOW,
+                     (long long)us, (unsigned long)cyc);
+        uart_write_blocking(UART_ID, (const uint8_t *)line, (size_t)n);
+
+        sleep_ms(IDLE_MS);
     }
 }

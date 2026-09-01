@@ -1,0 +1,6 @@
+/home/leo/work/odt-energy-rig/firmware/build2/_deps/picotool/picotool
+/home/leo/work/odt-energy-rig/firmware/build2/_deps/picotool/picotoolTargets.cmake
+/home/leo/work/odt-energy-rig/firmware/build2/_deps/picotool/picotoolTargets-release.cmake
+/home/leo/work/odt-energy-rig/firmware/build2/_deps/picotool/picotoolConfig.cmake
+/home/leo/work/odt-energy-rig/firmware/build2/_deps/picotool/picotoolConfigVersion.cmake
+/home/leo/work/odt-energy-rig/firmware/build2/_deps/picotool/enc_bootloader.elf

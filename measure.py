@@ -48,7 +48,13 @@ VDD_V = 3.3
 # Marker die #419-Firmware fuer den Phasen-Split (Forward/Backward/Optimizer)
 # ausgibt und ob sie als Pegel oder als Pulsfolge kodiert werden, ist offen.
 MARKER_WINDOW_CH = 0          # D0 <- GP2
-# TODO(#419): MARKER_PHASE_CHS = {"forward": 1, "backward": 2, "optimizer": 3}
+# Eine Leitung je Phase, bewusst keine Binaerkodierung: bei einem 2-Bit-Code
+# wechseln am Uebergang 01->10 beide Bits, und die Firmware kann sie nicht in
+# derselben Instruktion setzen. Bei 10 us Raster liest der PPK2 dann
+# irgendwann den Zwischenzustand als Phantomphase.
+MARKER_PHASE_CHS = {"forward": 1, "backward": 2, "optimizer": 3}
+# TODO(#419): Diese Zuordnung gegen die Benchmark-Firmware abgleichen. Der
+# Selbsttest belegt, dass der Host-Pfad sie korrekt aufloest.
 
 
 @dataclasses.dataclass
@@ -89,6 +95,49 @@ def find_windows(bits: np.ndarray, ch: int) -> list[tuple[int, int]]:
         nxt = fall[fall > r]
         if len(nxt):
             out.append((int(r), int(nxt[0])))
+    return out
+
+
+def phase_intervals(bits: np.ndarray, ch: int,
+                    lo: int, hi: int) -> list[tuple[int, int]]:
+    """High-Intervalle des Kanals `ch` innerhalb des Fensters [lo, hi).
+
+    Wie find_windows werden angeschnittene Intervalle verworfen -- fuer die
+    gibt es kein vollstaendiges Integral.
+    """
+    c = ppk2.channel(bits[lo:hi], ch)
+    rise, fall = ppk2.edges(c)
+    out = []
+    for r in rise:
+        nxt = fall[fall > r]
+        if len(nxt):
+            out.append((lo + int(r), lo + int(nxt[0])))
+    return out
+
+
+def phase_energies(cur: np.ndarray, bits: np.ndarray,
+                   window: tuple[int, int],
+                   phases: dict[str, int] = None) -> dict[str, dict]:
+    """Energie und Dauer je Trainingsphase innerhalb eines Messfensters.
+
+    Liefert je Phase die Summe ueber alle Vorkommen im Fenster sowie die
+    Anzahl -- letztere ist das N, ueber das amortisiert wird.
+    """
+    phases = phases if phases is not None else MARKER_PHASE_CHS
+    lo, hi = window
+    out = {}
+    for name, ch in phases.items():
+        iv = phase_intervals(bits, ch, lo, hi)
+        e = [ppk2.energy_mJ(cur[a:b], VDD_V) for a, b in iv]
+        t = [(b - a) * ppk2.DT_S for a, b in iv]
+        out[name] = {
+            "n": len(iv),
+            "e_total_mJ": float(sum(e)),
+            "e_each_mJ": float(np.median(e)) if e else float("nan"),
+            "t_each_s": float(np.median(t)) if t else float("nan"),
+            "i_mean_uA": float(np.mean([cur[a:b].mean() for a, b in iv]))
+                          if iv else float("nan"),
+        }
     return out
 
 
@@ -202,7 +251,8 @@ def main() -> int:
                 rc = flash_mod.subprocess.run(
                     flash_mod.build_cmd(pt.elf.resolve(),
                                         flash_mod.DEFAULT_ADAPTER_KHZ, True, True,
-                                        flash_mod.DEFAULT_TARGET),
+                                        flash_mod.detect_target(
+                                            flash_mod.DEFAULT_ADAPTER_KHZ, log)),
                     capture_output=True, text=True)
                 if rc.returncode != 0:
                     log.error("Flash fehlgeschlagen fuer %s:\n%s",
