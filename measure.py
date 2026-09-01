@@ -201,7 +201,8 @@ def main() -> int:
                 rig.power_on()          # SWD braucht Versorgung
                 rc = flash_mod.subprocess.run(
                     flash_mod.build_cmd(pt.elf.resolve(),
-                                        flash_mod.DEFAULT_ADAPTER_KHZ, True, True),
+                                        flash_mod.DEFAULT_ADAPTER_KHZ, True, True,
+                                        flash_mod.DEFAULT_TARGET),
                     capture_output=True, text=True)
                 if rc.returncode != 0:
                     log.error("Flash fehlgeschlagen fuer %s:\n%s",

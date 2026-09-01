@@ -13,7 +13,7 @@ import time
 
 import serial
 
-from rig import devices
+from rig import devices, ppk2
 from rig.logging_setup import setup
 
 DEFAULT_BAUD = 115200
@@ -57,6 +57,9 @@ def main() -> int:
     ap.add_argument("--port", default=None, help="Default: Auto per VID/PID")
     ap.add_argument("--baud", type=int, default=DEFAULT_BAUD)
     ap.add_argument("--seconds", type=float, default=5.0)
+    ap.add_argument("--power", action="store_true",
+                    help="PPK2 waehrend des Mitschnitts auf 3,3 V schalten. "
+                         "Ohne die Option bleibt der Ausgang aus.")
     args = ap.parse_args()
 
     log, _ = setup("uart_collect")
@@ -64,7 +67,17 @@ def main() -> int:
     port = args.port or devices.find_probe_uart()
     log.info("UART: %s @ %d Bd, %.1f s", port, args.baud, args.seconds)
 
-    lines = read_lines(port, args.baud, args.seconds, log)
+    rig = None
+    try:
+        if args.power:
+            rig = ppk2.Ppk2Rig(vdd_mv=3300).open()   # startet mit Ausgang aus
+            log.warning("Schalte 3,3 V EIN")
+            rig.power_on()
+        lines = read_lines(port, args.baud, args.seconds, log)
+    finally:
+        if rig is not None:
+            log.warning("Schalte 3,3 V wieder AUS")
+            rig.close()
     parsed, rest = parse_tolerant(lines)
 
     log.info("Zeilen gesamt: %d, davon strukturiert: %d, unverstanden: %d",

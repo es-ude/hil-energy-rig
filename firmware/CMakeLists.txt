@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.13)
 
-set(PICO_BOARD pico2 CACHE STRING "Board type")
-set(PICO_PLATFORM rp2350 CACHE STRING "Platform")
+# DUT ist ein Pico 1 (RP2040). Fuer ein Pico 2 mit -DPICO_BOARD=pico2
+# konfigurieren; PICO_PLATFORM leitet die SDK daraus ab.
+set(PICO_BOARD pico CACHE STRING "Board type")
 
 include(${PICO_SDK_PATH}/external/pico_sdk_import.cmake)
 

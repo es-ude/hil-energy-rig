@@ -27,7 +27,14 @@
 #define UART_RX_PIN  1         /* GP1 */
 #define UART_BAUD    115200
 
-#define RIG_SYS_CLK_KHZ  150000    /* fester Systemtakt, wie im Benchmark spaeter */
+/* Fester Systemtakt. RP2040 laeuft nominal auf 125 MHz, RP2350 auf 150 MHz --
+ * beides der jeweilige Standardtakt, kein Uebertakten. */
+#if PICO_RP2350
+#define RIG_SYS_CLK_KHZ 150000
+#else
+#define RIG_SYS_CLK_KHZ 125000
+#endif
+
 #define HALF_PERIOD_MS 50      /* 50 ms high + 50 ms low = 10 Hz auf GP2 */
 
 /* Busy-Work waehrend der High-Phase; volatile verhindert Wegoptimieren. */
@@ -40,6 +47,22 @@ static void burn_fp(uint32_t iters) {
         acc = acc * b + a;
     }
     sink = acc;
+}
+
+/* Last fuer eine feste Zeitspanne, NICHT fuer eine feste Iterationszahl.
+ *
+ * Der RP2040 (Cortex-M0+) hat keine FPU und rechnet Float in Software, der
+ * RP2350 (Cortex-M33) hat eine. Bei fester Iterationszahl waere die
+ * High-Phase auf den beiden Boards um etwa eine Groessenordnung
+ * verschieden und der 10-Hz-Marker damit auf einem von beiden kaputt.
+ * Zeitgebunden liefert beides sauber 50 ms High -- was dieser Selbsttest
+ * braucht, denn er prueft die Marker-zu-Strom-Ausrichtung, nicht den
+ * Rechendurchsatz. */
+static void burn_for_ms(uint32_t ms) {
+    absolute_time_t end = make_timeout_time_ms(ms);
+    do {
+        burn_fp(200);
+    } while (!time_reached(end));
 }
 
 int main(void) {
@@ -62,7 +85,12 @@ int main(void) {
 
     char banner[96];
     int n = snprintf(banner, sizeof banner,
-                     "boot,rig_selftest,sys_clk_khz=%u\r\n",
+                     "boot,rig_selftest,chip=%s,sys_clk_khz=%u\r\n",
+#if PICO_RP2350
+                     "rp2350",
+#else
+                     "rp2040",
+#endif
                      (unsigned)(clock_get_hz(clk_sys) / 1000u));
     uart_write_blocking(UART_ID, (const uint8_t *)banner, (size_t)n);
 
@@ -72,7 +100,7 @@ int main(void) {
     while (true) {
         /* --- High-Phase: Marker an, Last an ------------------------------ */
         gpio_put(MARKER_PIN, 1);
-        burn_fp(120000u);                 /* fuellt die 50 ms grob aus */
+        burn_for_ms(HALF_PERIOD_MS);
         gpio_put(MARKER_PIN, 0);
 
         /* --- Low-Phase: Marker aus, moeglichst wenig Strom --------------- */
