@@ -133,24 +133,40 @@ class Ppk2Rig:
     def stop(self) -> None:
         self.dev.stop_measuring()
 
-    def collect(self, seconds: float) -> tuple[np.ndarray, np.ndarray]:
-        """Sammelt `seconds` lang und liefert (strom_uA, digital_bits).
+    def collect(self, seconds: float,
+                grace_s: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+        """Sammelt `seconds` Messzeit und liefert (strom_uA, digital_bits).
+
+        Gezaehlt wird in Samples, nicht nach Wanduhr. PPK2_MP gibt die Daten
+        ueber einen Hintergrund-Thread in Bloecken von buffer_chunk_seconds
+        heraus (Default 0,1 s). Ein Abbruch nach Wanduhr verliert deshalb
+        systematisch den letzten, noch nicht uebergebenen Block -- bei 3 s
+        Fenster exakt die beobachteten 3,3 Prozent Fehlbetrag.
+
+        `grace_s` begrenzt die Wartezeit, falls das Geraet wirklich Samples
+        verliert; dann kommt eben ein kuerzeres Array zurueck, statt dass der
+        Aufruf haengt.
 
         digital_bits ist ein uint8-Array; Bit n entspricht PPK2-Logic-Kanal Dn.
-        Beide Arrays sind gleich lang und implizit mit DT_S aequidistant.
+        Beide Arrays sind gleich lang und aequidistant mit DT_S.
         """
+        target = int(round(seconds * SAMPLE_RATE_HZ))
         cur: list[float] = []
         bits: list[int] = []
-        t_end = time.monotonic() + seconds
-        while time.monotonic() < t_end:
+        deadline = time.monotonic() + seconds + grace_s
+        while len(cur) < target and time.monotonic() < deadline:
             buf = self.dev.get_data()
             if buf:
                 s, d = self.dev.get_samples(buf)
                 cur.extend(s)
                 bits.extend(d)
             else:
-                time.sleep(0.005)
-        return np.asarray(cur, dtype=float), np.asarray(bits, dtype=np.uint8)
+                time.sleep(0.002)
+        # Auf die angeforderte Fensterlaenge kuerzen: der letzte Block laeuft
+        # in der Regel darueber hinaus, und ein exaktes Fenster ist fuer die
+        # Integrale sauberer als ein zufaellig langes.
+        return (np.asarray(cur[:target], dtype=float),
+                np.asarray(bits[:target], dtype=np.uint8))
 
 
 def channel(bits: np.ndarray, n: int) -> np.ndarray:

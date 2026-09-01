@@ -144,3 +144,29 @@ Nachweis aus: ARMv6-M sieht architektonisch keinen Zyklenzaehler vor, das ist
 hier aber Erwartung und nicht Messung. Die Selbsttest-Firmware meldet den
 Befund als `dwt_cyccnt=yes|no` im Boot-Banner ueber UART -- auf dem Pico 1
 nachpruefbar, sobald das Board wieder dranhaengt.
+
+## Sample-Ausbeute: von 96,7 % auf 100 %
+
+`collect()` brach urspruenglich nach Wanduhr ab und lieferte reproduzierbar
+290000 statt 300000 Samples bei 3 s Fenster. Die fehlenden 10000 Samples sind
+exakt 0,1 s -- und damit exakt `buffer_chunk_seconds` von `PPK2_MP`: dessen
+Hintergrund-Thread gibt die Daten blockweise heraus, und der letzte, noch
+nicht uebergebene Block ging bei jedem Aufruf verloren.
+
+Seit `collect()` in Samples statt in Wanduhrzeit zaehlt (mit `grace_s` als
+Sicherung gegen echte Geraeteverluste) liegt die Ausbeute bei 100,0 %. Fuer
+die Integrale zwischen Marker-Flanken war der Verlust folgenlos, weil
+angeschnittene Fenster ohnehin verworfen werden -- fuer absolute Energien
+ueber ein ganzes Sammelfenster waere er ein systematischer Fehlbetrag von
+3,3 % gewesen.
+
+## Skripte (Stand nach der Inbetriebnahme)
+
+| Datei | Zweck |
+|-------|-------|
+| `smoke_ppk2.py` | Gates 6a/6b/6e; Ausgang nur mit `--power-on` |
+| `flash.py` | `.elf` per openocd flashen, Chip-Erkennung, `--power` |
+| `uart_collect.py` | UART mitschneiden, toleranter Parser, Puffer-Drain |
+| `measure.py` | Messkampagne: Flash -> Fenster -> Phasen -> CSV -> Aggregat |
+| `drift.py` | Langzeitstabilitaet ueber Minuten, lineare Regression |
+| `rig/` | Geraetesuche (VID/PID), PPK2-Wrapper, Logging |
