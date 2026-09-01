@@ -11,3 +11,5 @@ wheels/
 logs/*.log
 logs/*.csv
 firmware/build/
+__pycache__/
+__pycache__/
