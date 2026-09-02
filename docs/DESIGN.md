@@ -257,9 +257,11 @@ Three tiers; only one needs hardware:
 1. `adapter serial` selection with the probe: **untested** (precondition for
    multi-rig; only one probe was ever on the bus).
 2. Exclusive serial access across process boundaries: untested.
-3. Two probe serials observed 2026-09-01 (`E6647C740353882E` until 16:14,
-   `E664A836A367AF37` since 16:19; the latter is attached as of 2026-09-02):
-   one device swapped or two devices? Label physically; registry pins one.
+3. Two probe serials observed 2026-09-01 — **resolved 2026-09-02**: two
+   physical probes exist, one per DUT. `E6647C740353882E` was used with the
+   Pico 1 (RP2040), `E664A836A367AF37` with the Pico 2 (RP2350; attached).
+   Label both physically; each registry entry pins its rig's probe serial
+   (the future Pico-1 soft-float contrast rig uses the former).
 4. Probe firmware 1.0.1: openocd reports a "low-performance workaround" —
    update is a nice-to-have.
 5. Mail delivery path from the workstation (local postfix vs. uni mailhub).
