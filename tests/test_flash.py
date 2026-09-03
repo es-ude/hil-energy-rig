@@ -37,10 +37,13 @@ def test_detect_chip_second_target(monkeypatch):
 
 def test_detect_chip_none(monkeypatch):
     monkeypatch.setattr(F, "openocd_bin", lambda: "openocd")
-    run, _ = _fake_run([(1, ""), (1, "")])
+    run, _ = _fake_run([(1, "no device found"),
+                        (1, "unable to open CMSIS-DAP device E664")])
     monkeypatch.setattr(F.subprocess, "run", run)
-    with pytest.raises(FlashError, match="powered"):
+    with pytest.raises(FlashError, match="powered") as exc:
         F.detect_chip("E664")
+    # Der openocd-Text unterscheidet "DUT stromlos" von "falsche Probe-Serial".
+    assert "unable to open CMSIS-DAP device E664" in str(exc.value)
 
 
 def test_program_retries_then_fails(monkeypatch, tmp_path):

@@ -155,6 +155,8 @@ def find_probe_uart(serial_number: str | None = None) -> str:
 
 
 def probe_present(serial_number: str) -> bool:
+    if not serial_number:      # sonst wuerde _probe_ports() gar nicht filtern
+        return False
     return bool(_probe_ports(serial_number))
 
 

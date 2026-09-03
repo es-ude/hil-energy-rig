@@ -42,6 +42,7 @@ def detect_chip(probe_serial: str, khz: int = DEFAULT_ADAPTER_KHZ, log=None) -> 
     RP2350 answers SWD DPv3, RP2040 DPv2 multidrop; the wrong script fails with
     'Failed to connect multidrop', which does not look like 'wrong chip'."""
     log = log or _log
+    out = ""
     for tgt in TARGETS:
         rc, out = _run(openocd_cmd(probe_serial, tgt, khz, ["init; shutdown"]))
         if rc == 0:
@@ -51,7 +52,7 @@ def detect_chip(probe_serial: str, khz: int = DEFAULT_ADAPTER_KHZ, log=None) -> 
             return tgt
         log.info("  %s does not answer", tgt)
     raise FlashError(f"no known chip behind probe {probe_serial}: is the DUT "
-                     "powered and SWD connected?")
+                     f"powered and SWD connected?\n{out}")
 
 
 def program(elf: pathlib.Path, probe_serial: str, target: str,
@@ -65,7 +66,8 @@ def program(elf: pathlib.Path, probe_serial: str, target: str,
             log.info("flashed %s via probe %s (%s)", elf.name, probe_serial, target)
             return
         log.warning("openocd failed (attempt %d/%d)", attempt + 1, retries + 1)
-        time.sleep(0.5)
+        if attempt < retries:
+            time.sleep(0.5)
     raise FlashError(f"flashing {elf.name} failed after {retries + 1} attempts:\n{out}")
 
 

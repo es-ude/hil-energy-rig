@@ -1,8 +1,6 @@
 """Real backend: PPK2 + Debug Probe, resolved by USB serial at call time."""
 from __future__ import annotations
 
-import contextlib
-
 from . import devices
 from .flash import OpenocdFlasher
 from .ppk2 import Ppk2Rig
@@ -25,8 +23,9 @@ class Ppk2Backend:
         return None
 
     def force_off(self, entry: RigEntry) -> None:
-        with contextlib.suppress(Exception):
-            Ppk2Rig(devices.find_ppk2(entry.ppk2_serial)).open().close()
+        # Notausschalter: Fehler NICHT schlucken -- wer das hier aufruft, muss
+        # erfahren, wenn das DUT versorgt bleibt (rigd loggt "force_off failed").
+        Ppk2Rig(devices.find_ppk2(entry.ppk2_serial)).open().close()
 
     def meter(self, entry: RigEntry) -> Ppk2Rig:
         return Ppk2Rig(devices.find_ppk2(entry.ppk2_serial))

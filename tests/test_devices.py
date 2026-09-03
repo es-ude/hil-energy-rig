@@ -31,6 +31,12 @@ def test_probe_by_serial(bus):
         D.find_probe_uart()            # two probes -> ambiguous
 
 
+def test_probe_present_empty_serial_is_false(bus):
+    # Leerstring darf nicht "irgendeine Probe" heissen -- sonst meldet health()
+    # ein Rig mit unkonfigurierter Seriennummer als gesund.
+    assert not D.probe_present("")
+
+
 def test_presence(bus):
     assert D.probe_present("E664") and not D.probe_present("X")
     assert D.ppk2_present("ZZZZ") and not D.ppk2_present("X")
