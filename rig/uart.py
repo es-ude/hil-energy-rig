@@ -136,6 +136,7 @@ class SerialUart:
         self._buf = b""
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._error: Exception | None = None
 
     def __enter__(self) -> "SerialUart":
         self.ser = serial.Serial(self.port, self.baud, timeout=0.2)
@@ -170,12 +171,18 @@ class SerialUart:
         return out
 
     def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            raise RuntimeError("SerialUart.start() called while a reader is running; call stop() first")
+        self._error = None
         self._lines = []
         self._stop.clear()
 
         def run():
-            while not self._stop.is_set():
-                self._pump(self._lines)
+            try:
+                while not self._stop.is_set():
+                    self._pump(self._lines)
+            except Exception as e:
+                self._error = e
 
         self._thread = threading.Thread(target=run, daemon=True)
         self._thread.start()
@@ -186,4 +193,8 @@ class SerialUart:
         self._stop.set()
         self._thread.join(timeout=2.0)
         self._thread = None
+        if self._error is not None:
+            err = self._error
+            self._error = None
+            raise RuntimeError(f"UART reader failed: {err}") from err
         return list(self._lines)
