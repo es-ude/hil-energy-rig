@@ -1,0 +1,38 @@
+"""Real backend: PPK2 + Debug Probe, resolved by USB serial at call time."""
+from __future__ import annotations
+
+import contextlib
+
+from . import devices
+from .flash import OpenocdFlasher
+from .ppk2 import Ppk2Rig
+from .registry import RigEntry
+from .uart import SerialUart
+
+
+class Ppk2Backend:
+    name = "ppk2"
+
+    def health(self, entry: RigEntry) -> str | None:
+        if not devices.probe_present(entry.probe_serial):
+            return f"probe {entry.probe_serial} not on the bus"
+        if not devices.ppk2_present(entry.ppk2_serial):
+            return f"PPK2 {entry.ppk2_serial} not on the bus"
+        try:
+            Ppk2Rig(devices.find_ppk2(entry.ppk2_serial)).open().close()   # output stays off
+        except Exception as e:                                             # noqa: BLE001
+            return f"PPK2 {entry.ppk2_serial} does not respond: {e}"
+        return None
+
+    def force_off(self, entry: RigEntry) -> None:
+        with contextlib.suppress(Exception):
+            Ppk2Rig(devices.find_ppk2(entry.ppk2_serial)).open().close()
+
+    def meter(self, entry: RigEntry) -> Ppk2Rig:
+        return Ppk2Rig(devices.find_ppk2(entry.ppk2_serial))
+
+    def flasher(self, entry: RigEntry) -> OpenocdFlasher:
+        return OpenocdFlasher(entry.probe_serial, entry.dut)
+
+    def uart(self, entry: RigEntry) -> SerialUart:
+        return SerialUart(devices.find_probe_uart(entry.probe_serial))

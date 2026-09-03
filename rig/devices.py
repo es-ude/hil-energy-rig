@@ -120,14 +120,27 @@ def find_ppk2(serial_number: str | None = None) -> str:
     return min(hits, key=_interface_num).device
 
 
-def find_probe_uart() -> str:
-    """CDC-ACM-Port der Debug-Probe-UART-Bruecke (GP0/GP1 des DUT)."""
+def _probe_ports(serial_number: str | None) -> list[Port]:
     hits = _match(PROBE_VID, PROBE_PID)
+    if serial_number:
+        hits = [p for p in hits if p.serial_number == serial_number]
+    return hits
+
+
+def find_probe_uart(serial_number: str | None = None) -> str:
+    """CDC-ACM-Port der Debug-Probe-UART-Bruecke (GP0/GP1 des DUT), per Seriennummer."""
+    hits = _probe_ports(serial_number)
     if not hits:
         raise DeviceNotFound(
-            f"Keine Debug Probe (VID:PID {PROBE_VID:04x}:{PROBE_PID:04x}) "
-            "gefunden. Sichtbare Ports:\n  "
+            f"Keine Debug Probe (VID:PID {PROBE_VID:04x}:{PROBE_PID:04x}"
+            + (f", Seriennummer {serial_number}" if serial_number else "")
+            + ") gefunden. Sichtbare Ports:\n  "
             + "\n  ".join(str(p) for p in _all_ports())
+        )
+    if len({p.serial_number for p in hits}) > 1:
+        raise DeviceNotFound(
+            "Mehrere Debug Probes am Bus -- bitte serial_number angeben:\n  "
+            + "\n  ".join(str(p) for p in hits)
         )
     # Die Probe kann mehrere CDC-Funktionen anmelden.  Der UART-Bridge-Port
     # traegt "CDC" im Interface-String; sonst nehmen wir den einzigen Treffer.
@@ -139,6 +152,15 @@ def find_probe_uart() -> str:
             + "\n  ".join(str(p) for p in chosen)
         )
     return chosen[0].device
+
+
+def probe_present(serial_number: str) -> bool:
+    return bool(_probe_ports(serial_number))
+
+
+def ppk2_present(serial_number: str) -> bool:
+    return any(p.serial_number == serial_number
+               for p in _match(PPK2_VID, PPK2_PID))
 
 
 def warn_if_pico_usb_connected() -> str | None:
