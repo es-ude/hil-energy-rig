@@ -1,0 +1,207 @@
+"""Filesystem spool: the directory a job sits in IS its status (spec §4).
+
+Lifecycle: staging/<user>/<bundle> --submit--> queue/<job-id>
+           --claim--> running/<rig-id>/<job-id> --finish--> done/ | failed/
+Every transition is a single os.rename inside one filesystem.
+"""
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+import os
+import pathlib
+import secrets
+import stat
+import tomllib
+
+import tomli_w
+
+from . import __version__
+from .manifest import ManifestError, load_manifest
+
+STATES = ("queued", "running", "done", "failed")
+JOB_FILE = "job.toml"
+ERROR_FILE = "error.txt"
+CANCEL_FILE = "cancel.request"
+
+
+class SpoolError(RuntimeError):
+    pass
+
+
+def _iso(t: dt.datetime) -> str:
+    return t.replace(microsecond=0).isoformat()
+
+
+def make_job_id(submitter: str, now: dt.datetime, rand: str | None = None) -> str:
+    rand = rand or secrets.token_hex(2)
+    return f"{now:%Y%m%d-%H%M%S}-{submitter}-{rand}"
+
+
+def read_job(job_dir: pathlib.Path) -> dict:
+    return tomllib.loads((job_dir / JOB_FILE).read_text())
+
+
+def write_job(job_dir: pathlib.Path, data: dict) -> None:
+    tmp = job_dir / (JOB_FILE + ".tmp")
+    tmp.write_text(tomli_w.dumps(data))
+    os.replace(tmp, job_dir / JOB_FILE)
+
+
+def _grant_group(path: pathlib.Path, gid: int) -> None:
+    """chgrp + g+rwX, recursively. Files made under staging/<user> (0700) carry
+    the user's primary group; rigd reads them only via the rigusers group.
+    Restrictive user umasks must not break the pipeline either."""
+    for p in [path, *path.rglob("*")]:
+        if p.is_symlink():                      # rejected by validate_bundle; never follow
+            continue
+        st = os.stat(p)
+        if st.st_gid != gid:
+            os.chown(p, -1, gid)
+        add = stat.S_IRGRP | stat.S_IWGRP
+        if stat.S_ISDIR(st.st_mode) or st.st_mode & stat.S_IXUSR:
+            add |= stat.S_IXGRP
+        os.chmod(p, stat.S_IMODE(st.st_mode) | add)
+
+
+@dataclasses.dataclass
+class JobInfo:
+    job_id: str
+    state: str
+    rig_id: str | None
+    path: pathlib.Path
+    job: dict
+
+
+class Spool:
+    def __init__(self, root: pathlib.Path):
+        self.root = pathlib.Path(root)
+        self.staging = self.root / "staging"
+        self.queue = self.root / "queue"
+        self.running = self.root / "running"
+        self.done = self.root / "done"
+        self.failed = self.root / "failed"
+
+    def ensure_layout(self) -> None:
+        for d in (self.staging, self.queue, self.running, self.done, self.failed):
+            d.mkdir(parents=True, exist_ok=True)
+
+    # -- submit -----------------------------------------------------------
+
+    def submit(self, bundle: pathlib.Path, submitter: str,
+               now: dt.datetime | None = None) -> str:
+        now = now or dt.datetime.now()
+        try:
+            load_manifest(bundle)
+        except ManifestError as e:
+            raise SpoolError(str(e)) from None
+        for _ in range(3):                  # 4 hex digits: a collision is a retry, not an error
+            job_id = make_job_id(submitter, now)
+            target = self.queue / job_id
+            if not target.exists():
+                break
+        else:
+            raise SpoolError(f"job id collision: {job_id}")
+        write_job(bundle, {"job_id": job_id, "submitter": submitter,
+                           "submitted": _iso(now)})
+        _grant_group(bundle, os.stat(self.queue).st_gid)
+        os.rename(bundle, target)          # atomic: the queue never sees partial uploads
+        return job_id
+
+    # -- queries ----------------------------------------------------------
+
+    def _info(self, path: pathlib.Path, state: str, rig_id: str | None) -> JobInfo:
+        try:
+            job = read_job(path)
+        except (OSError, tomllib.TOMLDecodeError):
+            job = {}
+        return JobInfo(path.name, state, rig_id, path, job)
+
+    def queued(self) -> list[JobInfo]:
+        dirs = sorted(p for p in self.queue.iterdir() if p.is_dir())
+        return [self._info(p, "queued", None) for p in dirs]
+
+    def running_jobs(self) -> list[JobInfo]:
+        out = []
+        for rig_dir in sorted(p for p in self.running.iterdir() if p.is_dir()):
+            for p in sorted(q for q in rig_dir.iterdir() if q.is_dir()):
+                out.append(self._info(p, "running", rig_dir.name))
+        return out
+
+    def finished(self, limit: int = 50) -> list[JobInfo]:
+        items = [(p, "done") for p in self.done.iterdir() if p.is_dir()]
+        items += [(p, "failed") for p in self.failed.iterdir() if p.is_dir()]
+        items.sort(key=lambda t: t[0].name, reverse=True)
+        out = []
+        for p, s in items[:limit]:
+            info = self._info(p, s, None)
+            info.rig_id = info.job.get("rig_id")
+            out.append(info)
+        return out
+
+    def find(self, job_id: str) -> JobInfo | None:
+        if (self.queue / job_id).is_dir():
+            return self._info(self.queue / job_id, "queued", None)
+        for rig_dir in self.running.iterdir():
+            if (rig_dir / job_id).is_dir():
+                return self._info(rig_dir / job_id, "running", rig_dir.name)
+        for state, base in (("done", self.done), ("failed", self.failed)):
+            if (base / job_id).is_dir():
+                info = self._info(base / job_id, state, None)
+                info.rig_id = info.job.get("rig_id")
+                return info
+        return None
+
+    # -- transitions ------------------------------------------------------
+
+    def claim(self, job_id: str, rig_id: str, wiring: int) -> pathlib.Path:
+        src = self.queue / job_id
+        if not src.is_dir():
+            raise SpoolError(f"{job_id} is not queued")
+        dst = self.running / rig_id / job_id
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.rename(src, dst)
+        except OSError as e:
+            raise SpoolError(f"claim {job_id} for {rig_id}: {e}") from None
+        job = read_job(dst)
+        job.update(rig_id=rig_id, wiring=wiring, rigd_version=__version__,
+                   started=_iso(dt.datetime.now()))
+        write_job(dst, job)
+        return dst
+
+    def finish(self, rig_id: str, job_id: str, ok: bool,
+               error: str | None = None) -> pathlib.Path:
+        src = self.running / rig_id / job_id
+        if not src.is_dir():
+            raise SpoolError(f"{job_id} is not running on {rig_id}")
+        job = read_job(src)
+        job["finished"] = _iso(dt.datetime.now())
+        write_job(src, job)
+        if not ok:
+            (src / ERROR_FILE).write_text((error or "failed") + "\n")
+        dst = (self.done if ok else self.failed) / job_id
+        os.rename(src, dst)
+        return dst
+
+    def cancel_queued(self, job_id: str, note: str) -> pathlib.Path:
+        src = self.queue / job_id
+        if not src.is_dir():
+            raise SpoolError(f"{job_id} is not queued (claimed meanwhile? run cancel again)")
+        (src / ERROR_FILE).write_text(f"canceled: {note}\n")
+        dst = self.failed / job_id
+        try:
+            os.rename(src, dst)
+        except FileNotFoundError:
+            raise SpoolError(f"{job_id} was claimed while canceling; run cancel again") from None
+        return dst
+
+    def request_cancel(self, job_id: str, note: str) -> None:
+        info = self.find(job_id)
+        if info is None or info.state != "running":
+            raise SpoolError(f"{job_id} is not running")
+        (info.path / CANCEL_FILE).write_text(note + "\n")
+
+    def cancel_requested(self, job_dir: pathlib.Path) -> str | None:
+        p = job_dir / CANCEL_FILE
+        return p.read_text().strip() if p.exists() else None

@@ -1,0 +1,143 @@
+import datetime as dt
+import os
+import pathlib
+import stat
+
+import pytest
+
+from rig.spool import Spool, SpoolError, make_job_id, read_job
+
+MANIFEST = '''
+[firmware]
+elf = "fw.elf"
+git_sha = "abc"
+config_id = "c"
+[rig]
+dut = "rp2350"
+[measurement]
+n_steps = 10
+repeats = 2
+timeout_s = 60
+'''
+
+NOW = dt.datetime(2026, 9, 2, 14, 15, 3)
+
+
+def make_bundle(root: pathlib.Path, name="b1") -> pathlib.Path:
+    b = root / "staging" / "leo" / name
+    b.mkdir(parents=True)
+    (b / "manifest.toml").write_text(MANIFEST)
+    (b / "fw.elf").write_bytes(b"\x7fELF")
+    os.chmod(b / "fw.elf", 0o600)
+    return b
+
+
+@pytest.fixture
+def spool(tmp_path):
+    s = Spool(tmp_path)
+    s.ensure_layout()
+    return s
+
+
+def test_job_id_format():
+    jid = make_job_id("leo", NOW, rand="a3f1")
+    assert jid == "20260902-141503-leo-a3f1"
+    auto = make_job_id("leo", NOW)
+    assert auto.startswith("20260902-141503-leo-") and len(auto.rsplit("-", 1)[1]) == 4
+
+
+def test_submit_moves_bundle_and_writes_job_toml(spool):
+    b = make_bundle(spool.root)
+    jid = spool.submit(b, "leo", NOW)
+    assert not b.exists()
+    job_dir = spool.queue / jid
+    assert (job_dir / "fw.elf").is_file()
+    job = read_job(job_dir)
+    assert job["job_id"] == jid and job["submitter"] == "leo"
+    assert job["submitted"].startswith("2026-09-02T14:15:03")
+    assert "rig_id" not in job
+    # g+rwX enforced on the bundle
+    assert stat.S_IMODE(os.stat(job_dir / "fw.elf").st_mode) & 0o060 == 0o060
+    assert stat.S_IMODE(os.stat(job_dir).st_mode) & 0o070 == 0o070
+    # group follows the queue directory (rigusers in production)
+    assert os.stat(job_dir / "fw.elf").st_gid == os.stat(spool.queue).st_gid
+
+
+def test_queued_is_fifo(spool):
+    b2 = make_bundle(spool.root, "b2")
+    b1 = make_bundle(spool.root, "b1")
+    j2 = spool.submit(b2, "leo", NOW + dt.timedelta(seconds=5))
+    j1 = spool.submit(b1, "leo", NOW)
+    assert [j.job_id for j in spool.queued()] == [j1, j2]
+    assert spool.queued()[0].state == "queued"
+    assert spool.queued()[0].job["submitter"] == "leo"
+
+
+def test_claim_then_finish_done(spool):
+    jid = spool.submit(make_bundle(spool.root), "leo", NOW)
+    run_dir = spool.claim(jid, "rig-a", wiring=2)
+    assert run_dir == spool.running / "rig-a" / jid and run_dir.is_dir()
+    assert spool.queued() == []
+    job = read_job(run_dir)
+    assert job["rig_id"] == "rig-a" and job["wiring"] == 2 and "started" in job
+    assert job["rigd_version"]
+    info = spool.find(jid)
+    assert info.state == "running" and info.rig_id == "rig-a"
+    done_dir = spool.finish("rig-a", jid, ok=True)
+    assert done_dir == spool.done / jid and done_dir.is_dir()
+    assert "finished" in read_job(done_dir)
+    assert spool.find(jid).state == "done"
+
+
+def test_finish_failed_writes_error(spool):
+    jid = spool.submit(make_bundle(spool.root), "leo", NOW)
+    spool.claim(jid, "rig-a", wiring=1)
+    d = spool.finish("rig-a", jid, ok=False, error="watchdog: timeout")
+    assert d == spool.failed / jid
+    assert (d / "error.txt").read_text() == "watchdog: timeout\n"
+
+
+def test_claim_unknown_or_double(spool):
+    jid = spool.submit(make_bundle(spool.root), "leo", NOW)
+    spool.claim(jid, "rig-a", wiring=1)
+    with pytest.raises(SpoolError):
+        spool.claim(jid, "rig-b", wiring=1)
+    with pytest.raises(SpoolError):
+        spool.claim("nope", "rig-a", wiring=1)
+
+
+def test_cancel_queued(spool):
+    jid = spool.submit(make_bundle(spool.root), "leo", NOW)
+    d = spool.cancel_queued(jid, "canceled by leo")
+    assert d == spool.failed / jid
+    assert "canceled by leo" in (d / "error.txt").read_text()
+    with pytest.raises(SpoolError):
+        spool.cancel_queued(jid, "again")
+
+
+def test_cancel_request_for_running(spool):
+    jid = spool.submit(make_bundle(spool.root), "leo", NOW)
+    run_dir = spool.claim(jid, "rig-a", wiring=1)
+    assert spool.cancel_requested(run_dir) is None
+    spool.request_cancel(jid, "leo asked")
+    assert spool.cancel_requested(run_dir) == "leo asked"
+
+
+def test_running_jobs_and_finished_order(spool):
+    a = spool.submit(make_bundle(spool.root, "a"), "leo", NOW)
+    b = spool.submit(make_bundle(spool.root, "b"), "leo", NOW + dt.timedelta(seconds=1))
+    spool.claim(a, "rig-a", wiring=1)
+    spool.claim(b, "rig-b", wiring=1)
+    assert {j.rig_id for j in spool.running_jobs()} == {"rig-a", "rig-b"}
+    spool.finish("rig-a", a, ok=True)
+    spool.finish("rig-b", b, ok=False, error="x")
+    fin = spool.finished()
+    assert [j.job_id for j in fin] == [b, a]
+    assert [j.state for j in fin] == ["failed", "done"]
+
+
+def test_submit_refuses_bundle_without_manifest(spool):
+    b = spool.staging / "leo" / "bad"
+    b.mkdir(parents=True)
+    with pytest.raises(SpoolError, match="manifest"):
+        spool.submit(b, "leo", NOW)
