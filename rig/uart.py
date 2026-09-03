@@ -143,10 +143,12 @@ class SerialUart:
         return self
 
     def __exit__(self, *exc) -> None:
-        self.stop()
-        if self.ser is not None:
-            self.ser.close()
-            self.ser = None
+        try:
+            self.stop()
+        finally:
+            if self.ser is not None:
+                self.ser.close()
+                self.ser = None
 
     def drain(self) -> None:
         drain(self.ser)

@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from rig.uart import (FirmwareSpec, SerialUart, SpecError, clean, parse_banner,
@@ -89,3 +91,29 @@ def test_serial_uart_reader_error_propagates():
         u.stop()
     # Verify thread is not alive after error
     assert u._thread is None or not u._thread.is_alive()
+
+
+def test_serial_uart_exit_closes_on_reader_error():
+    """Test that __exit__ closes the serial port even when stop() raises."""
+    u = SerialUart("dummy")
+    # Fake serial object whose read() raises and tracks close() call
+    class FakeSerial:
+        def __init__(self):
+            self.closed = False
+        def read(self, _):
+            raise OSError("unplugged")
+        def close(self):
+            self.closed = True
+
+    fake = FakeSerial()
+    u.ser = fake
+    u.start()
+    time.sleep(0.05)  # Let error occur in background thread
+
+    # __exit__ should raise RuntimeError but still close the port
+    with pytest.raises(RuntimeError, match="UART reader failed.*unplugged"):
+        u.__exit__(None, None, None)
+
+    # Verify port was closed despite the error
+    assert fake.closed is True
+    assert u.ser is None
