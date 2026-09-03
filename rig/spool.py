@@ -158,16 +158,16 @@ class Spool:
         src = self.queue / job_id
         if not src.is_dir():
             raise SpoolError(f"{job_id} is not queued")
+        job = read_job(src)
+        job.update(rig_id=rig_id, wiring=wiring, rigd_version=__version__,
+                   started=_iso(dt.datetime.now()))
+        write_job(src, job)
         dst = self.running / rig_id / job_id
         dst.parent.mkdir(parents=True, exist_ok=True)
         try:
             os.rename(src, dst)
         except OSError as e:
             raise SpoolError(f"claim {job_id} for {rig_id}: {e}") from None
-        job = read_job(dst)
-        job.update(rig_id=rig_id, wiring=wiring, rigd_version=__version__,
-                   started=_iso(dt.datetime.now()))
-        write_job(dst, job)
         return dst
 
     def finish(self, rig_id: str, job_id: str, ok: bool,
@@ -181,16 +181,19 @@ class Spool:
         if not ok:
             (src / ERROR_FILE).write_text((error or "failed") + "\n")
         dst = (self.done if ok else self.failed) / job_id
-        os.rename(src, dst)
+        try:
+            os.rename(src, dst)
+        except OSError as e:
+            raise SpoolError(f"finish {job_id} on {rig_id}: {e}") from None
         return dst
 
     def cancel_queued(self, job_id: str, note: str) -> pathlib.Path:
         src = self.queue / job_id
         if not src.is_dir():
             raise SpoolError(f"{job_id} is not queued (claimed meanwhile? run cancel again)")
-        (src / ERROR_FILE).write_text(f"canceled: {note}\n")
         dst = self.failed / job_id
         try:
+            (src / ERROR_FILE).write_text(f"canceled: {note}\n")
             os.rename(src, dst)
         except FileNotFoundError:
             raise SpoolError(f"{job_id} was claimed while canceling; run cancel again") from None

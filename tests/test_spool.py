@@ -1,6 +1,7 @@
 import datetime as dt
 import os
 import pathlib
+import shutil
 import stat
 
 import pytest
@@ -141,3 +142,16 @@ def test_submit_refuses_bundle_without_manifest(spool):
     b.mkdir(parents=True)
     with pytest.raises(SpoolError, match="manifest"):
         spool.submit(b, "leo", NOW)
+
+
+def test_cancel_queued_race_condition(spool, monkeypatch):
+    """Test that cancel_queued raises SpoolError when job is claimed during cancellation."""
+    jid = spool.submit(make_bundle(spool.root), "leo", NOW)
+    # Monkeypatch os.rename to simulate the job being claimed (removed)
+    # This tests that FileNotFoundError is caught and converted to SpoolError
+    original_rename = os.rename
+    def failing_rename(src, dst):
+        raise FileNotFoundError(f"No such directory: {src}")
+    monkeypatch.setattr(os, "rename", failing_rename)
+    with pytest.raises(SpoolError, match="was claimed while canceling"):
+        spool.cancel_queued(jid, "test cancel")
