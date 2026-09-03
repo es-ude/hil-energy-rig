@@ -85,8 +85,11 @@ notes        = "3V3 pin 36, logic-port VCC on pin 36, built 2026-09-01"
 **The directory location IS the job status** — there is no status file that
 could diverge. `rigctl status`/`list` only read the filesystem. Lifecycle:
 `queue → running → done | failed`. `rigctl cancel`: queued job → `failed/`
-with a note; running job → kill the process group, PPK2 output off, →
-`failed/`.
+with a note (an atomic rename; if `rigd` claims the job first, `rigctl`
+reports that and the user cancels again); running job → `rigctl` drops a
+`cancel.request` file into the job dir, `rigd` sees it on its next tick,
+kills the process group, PPK2 output off, → `failed/`. Submitters never
+signal `rigd`'s processes directly.
 
 Job-ID: `YYYYMMDD-HHMMSS-<user>-<4hex>` — sortable, so FIFO comes for free.
 
@@ -121,11 +124,16 @@ wiring = 1                    # stamped from the registry
 rigd_version = "0.1.0"
 ```
 
-`rigctl submit` validates (mandatory manifest fields, `.elf` present, `dut`
-known in the registry), enforces `g+rwX` on the bundle (so restrictive user
-umasks cannot break the pipeline), assigns the job-id, and **renames
-atomically** from staging into `queue/` — a half-uploaded bundle can never be
-claimed because rsync only ever sees `staging/`.
+`rigctl submit` validates (mandatory manifest fields, `.elf` present and a
+plain filename, `dut` known in the registry, a pinned `rig_id` present in
+the registry with that same `dut`, no symlinks, none of the system-written
+names `results/ job.toml error.txt cancel.request` present, sane upper
+bounds on `repeats`/`timeout_s`), changes the bundle's group to the queue's
+group and enforces `g+rwX` on it (files made under the user's `0700`
+staging dir carry the user's primary group, which `rigd` is not in),
+assigns the job-id, and **renames atomically** from staging into `queue/` —
+a half-uploaded bundle can never be claimed because `rigd` never looks at
+`staging/`; `submit` is the user's explicit "upload complete".
 
 Results, written by `rig-run` into the job dir:
 
@@ -151,6 +159,9 @@ restart trivially correct.
   idle, healthy rig: take the oldest matching job (`dut` match, or forced
   `rig_id`), claim via atomic rename into `running/<rig-id>/`, spawn
   `rig-run` in its own process group. One job per rig; rigs run in parallel.
+  A queued job whose manifest no longer parses goes to `failed/` with the
+  reason instead of being skipped forever; a claim whose spawn fails goes to
+  `failed/` too — nothing may sit in `running/` untracked.
   No inotify — with job runtimes in minutes, polling is simply more robust.
 - **Watchdog:** manifest `timeout_s` is hard: kill the process group → PPK2
   output off → `failed/` + `error.txt`. The PPK2-off step runs as a `finally`
@@ -190,11 +201,14 @@ path).
    misleading errors (the DUT has no other supply).
 4. **UART sync:** actively drain the boot banner (`reset_input_buffer()` is
    not enough — the CDC bridge buffers across jobs), then parse the
-   firmware's `boot`/`spec` lines and check `sys_clk`, marker map, and
-   steps-per-window against the manifest expectations. The manifest is a
-   *claim* by the submitter; the `spec` header is the flashed firmware's
-   *self-description* — both must agree, which turns three silent errors loud
-   (wrong .elf, stale firmware, marker-map drift).
+   firmware's `boot`/`spec` lines and check: `steps_per_window` against the
+   manifest `n_steps`; `chip` against the registry `dut`; `sys_clk` against
+   the nominal clock of that DUT (150 MHz RP2350, 125 MHz RP2040); every
+   marker channel the firmware names against the registry `logic_map`
+   (wired channels). The manifest is a *claim* by the submitter; the `spec`
+   header is the flashed firmware's *self-description* — both must agree,
+   which turns three silent errors loud (wrong .elf, stale firmware,
+   marker-map drift).
 5. **Measure:** start sampling, discard the warm-up window (first samples
    after power-on are unusable), then collect `repeats` windows —
    **counting samples, not wall-clock time** (the 96.7 % yield bug lives
