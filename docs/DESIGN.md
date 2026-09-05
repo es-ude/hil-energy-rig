@@ -110,6 +110,7 @@ dut = "rp2350"                # matching requirement
 n_steps   = 100
 repeats   = 10
 timeout_s = 600               # hard watchdog for this job
+# seconds_per_repeat = 3.0    # optional, default 3.0: capture length per repeat
 # note: the PPK2 sample rate is fixed (100 kS/s) and therefore not a job
 # parameter; the effective rate is recorded in results/meta.toml
 ```
@@ -210,11 +211,15 @@ path).
    which turns three silent errors loud (wrong .elf, stale firmware,
    marker-map drift).
 5. **Measure:** start sampling, discard the warm-up window (first samples
-   after power-on are unusable), then collect `repeats` windows —
-   **counting samples, not wall-clock time** (the 96.7 % yield bug lives
-   here, permanently buried). **D0 guard:** the firmware announces its marker
-   rate; if D0 shows no edges within ~1 s (constant 0 *or* 1) → abort with
-   "check logic-port VCC" — a missing logic VCC otherwise yields plausible
+   after power-on are unusable), then collect `repeats` captures. One repeat is
+   one fixed-duration capture of `seconds_per_repeat` (manifest, default 3.0 s)
+   that contains several marker windows; the per-phase energies of those windows
+   are medianed *per repeat*, and the repeats are what `results/energy.csv`
+   lists. The capture is bounded by **counting samples, not wall-clock time**
+   (the 96.7 % yield bug lives here, permanently buried). **D0 guard:** the
+   firmware announces its marker rate; if D0 shows no edges within ~1 s
+   (constant 0 *or* 1) → abort with "check logic-port VCC" — a missing
+   logic VCC otherwise yields plausible
    energy values with no phase attribution and no error.
 6. **Integrate** energy per phase between marker edges (D0 window, D1–D3
    phases); cross-validate against the UART `win` cycle counts (observed

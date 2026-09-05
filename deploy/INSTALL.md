@@ -41,6 +41,9 @@ ssh ws /opt/odt-energy-rig/.venv/bin/rigctl status <job-id>
 rsync -a ws:/srv/rig/spool/done/<job-id>/results/ ./results/
 ```
 
+`rigd --once` recovers stale jobs from `running/` and runs one health check over
+every rig, then exits -- it never claims a job, so it is safe to run by hand.
+
 Add `/opt/odt-energy-rig/.venv/bin` to `PATH` in `/etc/profile.d/odt-rig.sh` so `rigctl` works bare.
 
 Acceptance after every rewiring: `rigctl selftest rig-a` (bump `wiring` in the registry first).
