@@ -33,7 +33,7 @@ seconds_per_repeat = 0.3
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def world(tmp_path):
     spool = tmp_path / "spool"
     (tmp_path / "rigs.toml").write_text(REG)
     hook_out = tmp_path / "hook.log"
@@ -54,8 +54,33 @@ def rigctl(env, *args):
 
 
 def start_rigd(env):
+    # No PIPEs: a chatty daemon would otherwise wedge on a full, unread pipe.
     return subprocess.Popen([sys.executable, "-m", "rig.daemon"], env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def stop_rigd(d):
+    d.send_signal(signal.SIGTERM)
+    try:
+        d.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        d.kill()
+        d.wait()
+
+
+def wait_ready(spool, timeout=10.0):
+    """Block until rigd's ensure_layout() has created the spool directories."""
+    t_end = time.monotonic() + timeout
+    while time.monotonic() < t_end:
+        if (spool / "queue").is_dir():
+            return
+        time.sleep(0.05)
+    raise AssertionError("rigd did not create the spool layout")
+
+
+def contents(path):
+    """Text of path, or "" if it was never created -- keeps the real assert visible."""
+    return path.read_text() if path.exists() else ""
 
 
 def bundle(spool, timeout=60):
@@ -80,7 +105,7 @@ def test_full_chain_done(world):
     tmp, spool, env, _ = world
     d = start_rigd(env)
     try:
-        time.sleep(0.5)                       # rigd creates the layout
+        wait_ready(spool)
         r = rigctl(env, "submit", str(bundle(spool)))
         assert r.returncode == 0, r.stderr
         jid = r.stdout.strip()
@@ -88,10 +113,9 @@ def test_full_chain_done(world):
         rows = read_energy_csv(spool / "done" / jid / "results" / "energy.csv")
         assert any(row["repeat"] == "agg" and row["phase"] == "window" for row in rows)
         assert "rig-f" in rigctl(env, "list").stdout
-        assert "off rig-f" in (tmp / "off.log").read_text()
+        assert "off rig-f" in contents(tmp / "off.log")
     finally:
-        d.send_signal(signal.SIGTERM)
-        d.wait(timeout=10)
+        stop_rigd(d)
 
 
 def test_full_chain_timeout_and_notify(world):
@@ -99,16 +123,15 @@ def test_full_chain_timeout_and_notify(world):
     env = dict(env, RIG_FAKE_MODE="hang")
     d = start_rigd(env)
     try:
-        time.sleep(0.5)
+        wait_ready(spool)
         jid = rigctl(env, "submit", str(bundle(spool, timeout=1))).stdout.strip()
         assert wait_state(env, jid, "failed")
         assert "timeout" in (spool / "failed" / jid / "error.txt").read_text()
-        assert "off rig-f" in (tmp / "off.log").read_text()
+        assert "off rig-f" in contents(tmp / "off.log")
         time.sleep(0.3)
-        assert "failures rig-f" in hook_out.read_text()      # fail_streak = 1
+        assert "failures rig-f" in contents(hook_out)         # fail_streak = 1
     finally:
-        d.send_signal(signal.SIGTERM)
-        d.wait(timeout=10)
+        stop_rigd(d)
 
 
 def test_full_chain_health_notify(world):
@@ -116,11 +139,14 @@ def test_full_chain_health_notify(world):
     env = dict(env, RIG_FAKE_MODE="unhealthy")
     d = start_rigd(env)
     try:
-        time.sleep(0.5)
+        wait_ready(spool)
         jid = rigctl(env, "submit", str(bundle(spool))).stdout.strip()
+        # Genuine wall-clock wait: the startup health sweep plus at least one
+        # health_retry_s (0.3 s) retry must have come and gone by now.
         time.sleep(1.0)
         assert rigctl(env, "status", jid).stdout.startswith("queued")
-        assert hook_out.read_text().count("unhealthy rig-f") == 1     # debounced
+        # Exactly once thanks to _healthy's `last is None` gate in rigd -- the
+        # Notifier does not debounce it, transition events use a unique key.
+        assert contents(hook_out).count("unhealthy rig-f") == 1
     finally:
-        d.send_signal(signal.SIGTERM)
-        d.wait(timeout=10)
+        stop_rigd(d)
