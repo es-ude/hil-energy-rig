@@ -1,9 +1,5 @@
 import dataclasses
 import logging
-import os
-import pathlib
-import subprocess
-import sys
 import time
 
 import pytest
@@ -48,7 +44,7 @@ class Hook:
         self.events = []
 
     def fire(self, event, rig, text, key=None):
-        self.events.append((event, rig, text))
+        self.events.append((event, rig, text, key))
         return True
 
 
@@ -67,7 +63,8 @@ def world(tmp_path, monkeypatch):
     hook = Hook()
     d = Daemon(cfg, parse_registry(REG), spool, logging.getLogger("rigd-test"),
                backend_for=lambda e: FakeBackend(), notifier=hook)
-    return d, spool, hook, tmp_path
+    yield d, spool, hook, tmp_path
+    d.shutdown("teardown")          # no test may leak a rig-run child into the next one
 
 
 def submit(spool, name="b", timeout=60, dut="rp2350"):
@@ -193,3 +190,47 @@ def test_shutdown_kills_children(world, monkeypatch):
     d.shutdown("test")
     assert proc.poll() is not None
     assert spool.find(jid).state == "failed"
+
+
+def test_recover_survives_unreadable_job(world, caplog):
+    d, spool, hook, tmp = world
+    bad = submit(spool, "bad")
+    good = submit(spool, "good")
+    spool.claim(bad, "rig-f", wiring=4)
+    spool.claim(good, "rig-g", wiring=1)
+    (spool.running / "rig-f" / bad / "job.toml").unlink()
+    with caplog.at_level(logging.INFO, logger="rigd-test"):
+        d.recover()                        # must not raise: one bad job, one good one
+    assert spool.find(good).state == "failed"
+    assert spool.find(bad).state == "running"
+    assert "recover" in caplog.text
+
+
+def test_health_sweep_checks_every_rig_without_queued_jobs(world, monkeypatch):
+    d, spool, hook, _ = world
+    monkeypatch.setenv("RIG_FAKE_MODE", "unhealthy")
+    d.health_sweep()
+    assert set(d.unhealthy) == {"rig-f", "rig-g"}
+    assert {e[1] for e in hook.events if e[0] == "unhealthy"} == {"rig-f", "rig-g"}
+
+
+def test_repeated_unhealthy_transitions_use_distinct_keys(world, monkeypatch):
+    d, spool, hook, _ = world
+    monkeypatch.setenv("RIG_FAKE_MODE", "unhealthy")
+    d.health_sweep()
+    monkeypatch.setenv("RIG_FAKE_MODE", "ok")
+    time.sleep(0.25)                       # health_retry_s
+    d.health_sweep()
+    monkeypatch.setenv("RIG_FAKE_MODE", "unhealthy")
+    d.health_sweep()
+    down = [e for e in hook.events if e[:2] == ("unhealthy", "rig-f")]
+    assert len(down) == 2 and down[0][3] != down[1][3]
+    assert ("healthy", "rig-f") in [e[:2] for e in hook.events]
+
+
+def test_spawn_failure_counts_toward_failure_streak(world):
+    d, spool, hook, _ = world
+    d.cfg = dataclasses.replace(d.cfg, rig_run=["/nonexistent/rig-run"])
+    submit(spool, "a"); submit(spool, "b")
+    d.tick(); d.tick()
+    assert any(e[0] == "failures" and e[1] == "rig-f" for e in hook.events)

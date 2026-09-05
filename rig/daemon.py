@@ -41,6 +41,7 @@ class Daemon:
         self.running: dict[str, Running] = {}
         self.unhealthy: dict[str, float] = {}
         self.fail_streak: dict[str, int] = {}
+        self._transitions = 0
         self._stop = False
 
     # -- helpers -----------------------------------------------------------
@@ -62,6 +63,15 @@ class Daemon:
         except subprocess.TimeoutExpired:
             self.log.error("%s: child %d did not die", r.rig_id, r.proc.pid)
 
+    def _record_failure(self, rig_id: str, job_id: str, error: str | None) -> None:
+        """Streak bookkeeping for every way a job can fail, spawn included."""
+        self.log.warning("%s: %s failed: %s", rig_id, job_id, error)
+        n = self.fail_streak[rig_id] = self.fail_streak.get(rig_id, 0) + 1
+        if n >= self.cfg.fail_streak:
+            # default key: an hourly debounce is what we want for a standing streak.
+            self.notifier.fire("failures", rig_id,
+                               f"{n} consecutive failed jobs, last: {job_id}: {error}")
+
     def _finish(self, r: Running, ok: bool, error: str | None) -> None:
         self._off(r.rig_id)                       # DUT unpowered between jobs, always
         try:
@@ -73,12 +83,7 @@ class Daemon:
             self.fail_streak[r.rig_id] = 0
             self.log.info("%s: %s done", r.rig_id, r.job_id)
             return
-        self.log.warning("%s: %s failed: %s", r.rig_id, r.job_id, error)
-        n = self.fail_streak[r.rig_id] = self.fail_streak.get(r.rig_id, 0) + 1
-        if n >= self.cfg.fail_streak:
-            # default key: an hourly debounce is what we want for a standing streak.
-            self.notifier.fire("failures", r.rig_id,
-                               f"{n} consecutive failed jobs, last: {r.job_id}: {error}")
+        self._record_failure(r.rig_id, r.job_id, error)
 
     # -- startup -----------------------------------------------------------
 
@@ -86,10 +91,21 @@ class Daemon:
         """Anything in running/ at startup is dead by definition."""
         for info in self.spool.running_jobs():
             self.log.warning("recover: %s on %s -> failed", info.job_id, info.rig_id)
-            if info.rig_id in self.registry.rigs:
-                self._off(info.rig_id)
-            self.spool.finish(info.rig_id, info.job_id, ok=False,
-                              error="rigd restart during run; resubmit")
+            try:
+                if info.rig_id in self.registry.rigs:
+                    self._off(info.rig_id)
+                self.spool.finish(info.rig_id, info.job_id, ok=False,
+                                  error="rigd restart during run; resubmit")
+            except (SpoolError, OSError, ValueError) as e:
+                # One unreadable job.toml (crash between write_job and rename) must not
+                # abort startup: the remaining stale rigs would stay powered forever.
+                self.log.error("recover: %s on %s failed: %s", info.job_id, info.rig_id, e)
+
+    def health_sweep(self, now: float | None = None) -> None:
+        """Health at daemon start, not only before a claim (spec §3)."""
+        now = time.monotonic() if now is None else now
+        for rig_id in sorted(self.registry.rigs):
+            self._healthy(rig_id, now)
 
     # -- one iteration -----------------------------------------------------
 
@@ -119,16 +135,21 @@ class Daemon:
         if err:
             if last is None:
                 self.log.error("%s unhealthy: %s", rig_id, err)
-                # Unique key: Notifier debounces per event:rig for an hour, which would
-                # swallow a second healthy->unhealthy flip. A transition is news every time.
-                self.notifier.fire("unhealthy", rig_id, err, key=f"unhealthy:{rig_id}:{now}")
+                self._notify_transition("unhealthy", rig_id, err)
             self.unhealthy[rig_id] = now
             return False
         if last is not None:
             self.log.info("%s healthy again", rig_id)
-            self.notifier.fire("healthy", rig_id, "rig is back", key=f"healthy:{rig_id}:{now}")
+            self._notify_transition("healthy", rig_id, "rig is back")
             del self.unhealthy[rig_id]
         return True
+
+    def _notify_transition(self, event: str, rig_id: str, text: str) -> None:
+        """Notifier debounces per event:rig for an hour, which would swallow a second
+        healthy->unhealthy flip. A transition is news every time, so key it with a
+        counter (bounded growth, unlike a timestamp) instead of the default key."""
+        self._transitions += 1
+        self.notifier.fire(event, rig_id, text, key=f"{event}:{rig_id}:{self._transitions}")
 
     def _spawn(self, rig_id: str, job_id: str, timeout: int, now: float) -> bool:
         """Claim + start rig-run. False if the job vanished (canceled meanwhile)."""
@@ -147,7 +168,12 @@ class Daemon:
                                         env=env, start_new_session=True, cwd=job_dir)
         except OSError as e:                      # a claimed job must never sit in running/ untracked
             self.log.error("%s: cannot start rig-run for %s: %s", rig_id, job_id, e)
-            self.spool.finish(rig_id, job_id, ok=False, error=f"cannot start rig-run: {e}")
+            error = f"cannot start rig-run: {e}"
+            try:
+                self.spool.finish(rig_id, job_id, ok=False, error=error)
+            except SpoolError as se:
+                self.log.error("finish %s: %s", job_id, se)
+            self._record_failure(rig_id, job_id, error)   # a broken rig_run must get noticed
             return True
         self.running[rig_id] = Running(job_id, rig_id, proc, now + timeout, job_dir)
         self.log.info("%s: started %s (pid %d, timeout %ds)", rig_id, job_id, proc.pid, timeout)
@@ -199,6 +225,7 @@ class Daemon:
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
         self.recover()
+        self.health_sweep()
         self.log.info("rigd up: %d rigs, spool %s", len(self.registry.rigs), self.spool.root)
         while not self._stop:
             try:
@@ -216,7 +243,8 @@ def _setup_log(path: pathlib.Path) -> logging.Logger:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="rigd")
     ap.add_argument("--config", type=pathlib.Path, default=None)
-    ap.add_argument("--once", action="store_true", help="recover + one tick, then exit")
+    ap.add_argument("--once", action="store_true",
+                    help="recover stale jobs + health check, then exit")
     args = ap.parse_args(argv)
     try:
         cfg = load_config(args.config)
@@ -228,8 +256,8 @@ def main(argv: list[str] | None = None) -> int:
     spool.ensure_layout()
     d = Daemon(cfg, registry, spool, _setup_log(cfg.log))
     if args.once:
-        d.recover()
-        d.tick()
+        d.recover()          # never claims: an --once tick would orphan the child it spawned
+        d.health_sweep()
         return 0
     d.run()
     return 0
