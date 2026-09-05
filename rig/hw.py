@@ -25,7 +25,13 @@ class Ppk2Backend:
     def force_off(self, entry: RigEntry) -> None:
         # Notausschalter: Fehler NICHT schlucken -- wer das hier aufruft, muss
         # erfahren, wenn das DUT versorgt bleibt (rigd loggt "force_off failed").
-        Ppk2Rig(devices.find_ppk2(entry.ppk2_serial)).open().close()
+        # Deshalb explizit power_off(): close() schluckt ein fehlgeschlagenes OFF,
+        # damit der Abbau weiterlaeuft, und koennte hier nichts melden.
+        rig = Ppk2Rig(devices.find_ppk2(entry.ppk2_serial)).open()
+        try:
+            rig.power_off()
+        finally:
+            rig.close()
 
     def meter(self, entry: RigEntry) -> Ppk2Rig:
         return Ppk2Rig(devices.find_ppk2(entry.ppk2_serial))
