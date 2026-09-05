@@ -2,14 +2,21 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import getpass
 import pathlib
 import sys
+import time
 
 from .config import ConfigError, load_config
 from .manifest import ManifestError, validate_bundle
 from .registry import RegistryError, load_registry
+from .results import read_energy_csv
+from .selftest import check_selftest, write_selftest_bundle
 from .spool import ERROR_FILE, Spool, SpoolError
+
+DEFAULT_SELFTEST_ELF = (pathlib.Path(__file__).resolve().parent.parent
+                        / "firmware" / "build" / "rig_selftest.elf")
 
 
 def current_user() -> str:
@@ -81,6 +88,46 @@ def cmd_cancel(args, cfg, spool) -> int:
     return 0
 
 
+def cmd_selftest(args, cfg, spool) -> int:
+    try:
+        entry = load_registry(cfg.registry).get(args.rig_id)
+    except RegistryError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    if not args.elf.is_file():
+        print(f"selftest elf not found: {args.elf} (build firmware/ first)", file=sys.stderr)
+        return 2
+    user = current_user()
+    dest = spool.staging / user / f"selftest-{dt.datetime.now():%Y%m%d-%H%M%S}"
+    write_selftest_bundle(dest, args.elf, entry, args.repeats)
+    try:
+        validate_bundle(dest, load_registry(cfg.registry))
+        job_id = spool.submit(dest, user)
+    except (ManifestError, SpoolError) as e:
+        print(f"selftest submit refused: {e}", file=sys.stderr)
+        return 2
+    print(f"selftest job {job_id} on {entry.rig_id}, waiting up to {args.wait}s ...")
+    t_end = time.monotonic() + args.wait
+    info = spool.find(job_id)
+    while info and info.state in ("queued", "running") and time.monotonic() < t_end:
+        time.sleep(2.0)
+        info = spool.find(job_id)
+    if info is None or info.state != "done":
+        state = info.state if info else "missing"
+        err = (info.path / ERROR_FILE) if info else None
+        detail = err.read_text().strip() if err and err.exists() else ""
+        print(f"selftest {state}: {detail}", file=sys.stderr)
+        return 1
+    problems = check_selftest(read_energy_csv(info.path / "results" / "energy.csv"), entry)
+    if problems:
+        print(f"selftest FAILED on {entry.rig_id} (wiring {entry.wiring}):")
+        for p in problems:
+            print(f"  - {p}")
+        return 1
+    print(f"selftest PASSED on {entry.rig_id} (wiring {entry.wiring}): {info.path}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="rigctl")
     ap.add_argument("--config", type=pathlib.Path, default=None)
@@ -90,6 +137,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("status"); p.add_argument("job_id"); p.set_defaults(fn=cmd_status)
     p = sub.add_parser("cancel"); p.add_argument("job_id"); p.add_argument("--force", action="store_true")
     p.set_defaults(fn=cmd_cancel)
+    p = sub.add_parser("selftest"); p.add_argument("rig_id")
+    p.add_argument("--elf", type=pathlib.Path, default=DEFAULT_SELFTEST_ELF)
+    p.add_argument("--repeats", type=int, default=10)
+    p.add_argument("--wait", type=int, default=900)
+    p.set_defaults(fn=cmd_selftest)
     return ap
 
 
