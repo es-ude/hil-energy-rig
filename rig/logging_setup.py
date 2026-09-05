@@ -19,6 +19,7 @@ def file_logger(name: str, path: pathlib.Path) -> logging.Logger:
 
     log = logging.getLogger(name)
     log.setLevel(logging.INFO)
+    log.propagate = False               # sonst doppelt, sobald rigd den Root bestueckt
     for h in log.handlers:              # sonst leckt bei jedem Job ein FileHandler
         h.close()
     log.handlers.clear()

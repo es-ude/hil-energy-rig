@@ -4,6 +4,7 @@ import pathlib
 import pytest
 
 from rig import run as RUN
+from rig.devices import DeviceNotFound
 from rig.fake import FakeBackend
 from rig.registry import RigEntry, parse_registry
 from rig.results import read_energy_csv
@@ -62,6 +63,8 @@ def test_run_job_writes_results(job):
     meta = (res / "meta.toml").read_text()
     assert 'chip = "rp2350"' in meta and "wiring = 1" in meta and 'rig_id = "rig-f"' in meta
     assert 'backend = "fake"' in meta and "sample_rate_hz = 100000" in meta
+    assert "repeats = 3" in meta and "n_steps = 10" in meta and "timeout_s = 60" in meta
+    assert '[logic_map]' in meta and 'd0 = "GP2"' in meta
 
 
 def test_run_job_turns_output_off_on_success(job, tmp_path):
@@ -105,6 +108,45 @@ def test_main_cli_env_and_failure(job, tmp_path, monkeypatch):
     monkeypatch.setenv("RIG_FAKE_MODE", "wrong-chip")
     assert RUN.main([str(job)]) == 1
     assert "rp2040" in (job / "results" / "run.log").read_text()
+
+
+def test_main_logs_bare_runtime_error(job, tmp_path, monkeypatch):
+    """Ppk2Rig.open() and SerialUart.stop() raise plain RuntimeError -- those must
+    land in run.log with rc=1, not as a traceback past main()."""
+    reg = tmp_path / "rigs.toml"
+    reg.write_text(REG)
+
+    def boom(*a, **kw):
+        raise RuntimeError("UART reader failed: unplugged")
+
+    monkeypatch.setattr(RUN, "run_job", boom)
+    assert RUN.main(["--rig", "rig-f", "--registry", str(reg), str(job)]) == 1
+    assert "unplugged" in (job / "results" / "run.log").read_text()
+
+
+def test_main_device_not_found_keeps_rc3(job, tmp_path, monkeypatch):
+    """DeviceNotFound is itself a RuntimeError: its clause must stay above the
+    broad one, or a missing probe would report rc=1 instead of rc=3."""
+    reg = tmp_path / "rigs.toml"
+    reg.write_text(REG)
+
+    def boom(*a, **kw):
+        raise DeviceNotFound("no probe with serial P")
+
+    monkeypatch.setattr(RUN, "run_job", boom)
+    assert RUN.main(["--rig", "rig-f", "--registry", str(reg), str(job)]) == 3
+
+
+def test_main_corrupt_job_toml_still_runs(job, tmp_path):
+    """job.toml is submitter-written; a broken one costs the job_id, not the run."""
+    (job / "job.toml").write_text("job_id = [unclosed\n")
+    RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+    assert "job_id" not in (job / "results" / "meta.toml").read_text()
+
+
+def test_file_logger_does_not_propagate(job):
+    log = RUN._setup_log(job)
+    assert log.propagate is False
 
 
 def test_main_unknown_rig(job, tmp_path):

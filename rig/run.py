@@ -15,7 +15,7 @@ import sys
 import time
 
 from . import __version__, analysis, results
-from .backends import Backend, FlashError, get_backend
+from .backends import Backend, get_backend
 from .devices import DeviceNotFound
 from .logging_setup import file_logger
 from .manifest import Manifest, ManifestError, elf_path, load_manifest
@@ -70,9 +70,9 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
     if res_dir.is_symlink():
         raise RunError("results/ is a symlink; refusing to write through it")
     res_dir.mkdir(exist_ok=True)
-    try:
+    try:                                    # ValueError: kaputtes job.toml (TOMLDecodeError)
         job_id = read_job(job_dir).get("job_id")
-    except OSError:
+    except (OSError, ValueError):
         job_id = None
     meta: dict = {
         "job_id": job_id, "rig_id": entry.rig_id, "dut": entry.dut,
@@ -81,8 +81,11 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
         "rigd_version": __version__, "sample_rate_hz": analysis.SAMPLE_RATE_HZ,
         "vdd_v": analysis.VDD_V, "elf": manifest.elf, "git_sha": manifest.git_sha,
         "config_id": manifest.config_id, "seconds_per_repeat": manifest.seconds_per_repeat,
-        "started": _now(),
+        "repeats": manifest.repeats, "n_steps": manifest.n_steps,
+        "timeout_s": manifest.timeout_s, "started": _now(),
     }
+    if entry.logic_map:                     # Verdrahtung mitschreiben: sonst ist im
+        meta["logic_map"] = dict(entry.logic_map)   # Nachhinein nicht klar, was Dn war
     try:
         import ppk2_api  # noqa: F401
         from importlib.metadata import version
@@ -176,7 +179,11 @@ def main(argv: list[str] | None = None) -> int:
     except DeviceNotFound as e:
         log.error("device not found: %s", e)
         return 3
-    except (RunError, RegistryError, ManifestError, SpecError, FlashError,
+    # RuntimeError deckt RunError/FlashError/SpoolError und die nackten
+    # RuntimeErrors der Hardware-Schicht ab (Ppk2Rig.open, SerialUart.stop);
+    # die uebrigen sind ValueError-Nachfahren. DeviceNotFound (auch ein
+    # RuntimeError) faengt die Klausel darueber ab und bleibt rc=3.
+    except (RuntimeError, RegistryError, ManifestError, SpecError,
             analysis.AnalysisError) as e:
         log.error("%s", e)
         return 1
