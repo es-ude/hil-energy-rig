@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from rig.config import Config, ConfigError, load_config, parse_config
+from rig.config import ConfigError, load_config, parse_config
 
 TEXT = '''
 spool = "/srv/rig/spool"
@@ -42,3 +42,28 @@ def test_load_from_env(tmp_path, monkeypatch):
 def test_load_missing(tmp_path):
     with pytest.raises(ConfigError, match="rigd.toml"):
         load_config(tmp_path / "rigd.toml")
+
+
+def test_rig_run_string_is_rejected():
+    with pytest.raises(ConfigError, match="rig_run"):
+        parse_config(TEXT + '\nrig_run = "/opt/rig/.venv/bin/rig-run"\n')
+
+
+def test_rig_run_empty_list_is_rejected():
+    with pytest.raises(ConfigError, match="rig_run"):
+        parse_config(TEXT + "\nrig_run = []\n")
+
+
+def test_rig_run_non_string_entry_is_rejected():
+    with pytest.raises(ConfigError, match="rig_run"):
+        parse_config(TEXT + "\nrig_run = [1, 2]\n")
+
+
+def test_bad_toml():
+    with pytest.raises(ConfigError, match="rigd.toml"):
+        parse_config('spool = "unterminated\n')
+
+
+def test_load_unreadable(tmp_path):
+    with pytest.raises(ConfigError, match="rigd.toml"):
+        load_config(tmp_path)

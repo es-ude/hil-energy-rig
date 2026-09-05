@@ -31,3 +31,26 @@ def test_failing_hook_is_logged_not_raised(caplog):
     with caplog.at_level(logging.WARNING):
         assert n.fire("e", "r", "t") is True
     assert "exit" in caplog.text
+
+
+def test_unparsable_hook_is_logged_not_raised(caplog):
+    n = Notifier("sh -c 'x", logging.getLogger("t"))
+    with caplog.at_level(logging.WARNING):
+        assert n.fire("e", "r", "t") is True
+    assert "notify hook failed" in caplog.text
+
+
+def test_failed_hook_does_not_burn_debounce(tmp_path):
+    n = Notifier("false", logging.getLogger("t"), debounce_s=3600)
+    assert n.fire("unhealthy", "rig-a", "1")
+    assert n.fire("unhealthy", "rig-a", "2")
+
+
+def test_explicit_key_overrides_default(tmp_path):
+    out = tmp_path / "out"
+    hook = f"sh -c 'echo x >> {out}' hook"
+    n = Notifier(hook, logging.getLogger("t"), debounce_s=3600)
+    assert n.fire("unhealthy", "rig-a", "1", key="boot")
+    assert n.fire("unhealthy", "rig-a", "2", key="probe")
+    assert not n.fire("unhealthy", "rig-a", "3", key="boot")
+    assert out.read_text().count("x") == 2

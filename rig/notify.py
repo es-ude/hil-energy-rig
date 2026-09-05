@@ -19,13 +19,14 @@ class Notifier:
         now = time.monotonic()
         if now - self._last.get(key, -1e12) < self.debounce_s:
             return False
-        self._last[key] = now
-        cmd = shlex.split(self.hook) + [event, rig, text]
         env = dict(os.environ, RIG_EVENT=event, RIG_RIG=rig, RIG_TEXT=text)
         try:
+            cmd = shlex.split(self.hook) + [event, rig, text]
             proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
             if proc.returncode != 0:
                 self.log.warning("notify hook exit %d: %s", proc.returncode, proc.stderr.strip())
-        except (OSError, subprocess.TimeoutExpired) as e:
+            else:
+                self._last[key] = now
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
             self.log.warning("notify hook failed: %s", e)
         return True

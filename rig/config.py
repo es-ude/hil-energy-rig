@@ -38,6 +38,12 @@ def parse_config(text: str) -> Config:
     for key in ("spool", "registry", "log"):
         if key not in d:
             raise ConfigError(f"rigd.toml: missing {key}")
+    if "rig_run" in d:
+        rig_run = d["rig_run"]
+        if not isinstance(rig_run, list) or not rig_run or not all(isinstance(x, str) for x in rig_run):
+            raise ConfigError("rigd.toml: rig_run must be a non-empty list of strings")
+    else:
+        rig_run = _default_rig_run()
     return Config(
         spool=pathlib.Path(d["spool"]),
         registry=pathlib.Path(d["registry"]),
@@ -46,7 +52,7 @@ def parse_config(text: str) -> Config:
         health_retry_s=float(d.get("health_retry_s", 180.0)),
         notify_hook=d.get("notify_hook"),
         fail_streak=int(d.get("fail_streak", 3)),
-        rig_run=[str(x) for x in d["rig_run"]] if "rig_run" in d else _default_rig_run(),
+        rig_run=list(rig_run),
     )
 
 
@@ -56,3 +62,5 @@ def load_config(path: pathlib.Path | None = None) -> Config:
         return parse_config(path.read_text())
     except FileNotFoundError:
         raise ConfigError(f"rigd.toml not found: {path} (set RIG_CONFIG)") from None
+    except OSError as e:
+        raise ConfigError(f"rigd.toml not readable: {path}: {e}") from None
