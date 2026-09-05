@@ -18,9 +18,14 @@ import time
 
 import numpy as np
 
-import measure
-from rig import devices, ppk2
+from rig import analysis, devices, ppk2
 from rig.logging_setup import LOG_DIR, setup, stamp
+
+# Kanalbelegung der Selbsttest-Firmware (siehe README, Abschnitt Phasen-Split).
+# Ein Messjob nimmt seine Marker aus dem Manifest; drift.py laeuft ohne Bundle
+# gegen genau diese Firmware und traegt sie deshalb selbst.
+MARKER_WINDOW_CH = 0                                        # D0 <- GP2
+MARKER_PHASE_CHS = {"forward": 1, "backward": 2, "optimizer": 3}
 
 
 def main() -> int:
@@ -41,7 +46,7 @@ def main() -> int:
 
     out = LOG_DIR / f"{stamp()}_drift.csv"
     cols = ["t_s", "i_mean_uA", "e_window_mJ", "e_step_uJ", "windows", "samples"]
-    for ph in measure.MARKER_PHASE_CHS:
+    for ph in MARKER_PHASE_CHS:
         cols.append(f"{ph}_e_uJ")
 
     rows = []
@@ -62,23 +67,27 @@ def main() -> int:
         while time.monotonic() < t_end:
             cur, bits = rig.collect(args.window)
             t = time.monotonic() - t0
-            wins = measure.find_windows(bits, measure.MARKER_WINDOW_CH)
+            wins = analysis.find_windows(bits, MARKER_WINDOW_CH)
             row = {"t_s": round(t, 1),
                    "i_mean_uA": round(float(cur.mean()), 2) if len(cur) else float("nan"),
                    "windows": len(wins), "samples": len(cur)}
             if wins:
-                e = [ppk2.energy_mJ(cur[a:b], 3.3) for a, b in wins]
+                e = [analysis.energy_mJ(cur[a:b]) for a, b in wins]
                 row["e_window_mJ"] = round(statistics.median(e), 6)
                 row["e_step_uJ"] = round(statistics.median(e) / 10 * 1e3, 4)
-                for ph in measure.MARKER_PHASE_CHS:
-                    acc = [measure.phase_energies(cur, bits, x)[ph] for x in wins]
-                    good = [a["e_each_mJ"] for a in acc if a["n"]]
+                for ph, ch in MARKER_PHASE_CHS.items():
+                    good = []
+                    for a, b in wins:
+                        iv = analysis.phase_intervals(bits, ch, a, b)
+                        if iv:
+                            good.append(statistics.median(
+                                [analysis.energy_mJ(cur[lo:hi]) for lo, hi in iv]))
                     row[f"{ph}_e_uJ"] = (round(statistics.median(good) * 1e3, 4)
                                          if good else float("nan"))
             else:
                 for k in ("e_window_mJ", "e_step_uJ"):
                     row[k] = float("nan")
-                for ph in measure.MARKER_PHASE_CHS:
+                for ph in MARKER_PHASE_CHS:
                     row[f"{ph}_e_uJ"] = float("nan")
             rows.append(row)
             w.writerow(row)

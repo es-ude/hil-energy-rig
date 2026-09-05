@@ -1,27 +1,28 @@
-# Energie-Messrig OnDeviceTraining -- Geraetezugriff ohne root.
+# Energie-Messrig OnDeviceTraining -- Geraetezugriff fuer den rigd-Dienst.
 #
-# Installation (braucht root):
+# Installation (root):
+#   sudo groupadd -f rig
 #   sudo install -m 644 udev/60-odt-rig.rules /etc/udev/rules.d/60-odt-rig.rules
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
 #
-# Bewusst enger gefasst als Nordics offizielle 71-nrf.rules: die setzen
-# MODE="0666" (welt-schreibbar) fuer ALLE Geraete mit VID 1915. Hier
-# stattdessen MODE="0660" mit GROUP="plugdev" -- der Benutzer leo ist bereits
-# in plugdev, damit wirkt es ohne Neuanmeldung und ohne die Geraete fuer
-# jeden Prozess auf dem System zu oeffnen.
+# GROUP="rig", MODE="0660": nur rigd und leo (Mitglieder von rig) erreichen die
+# Geraete. Kein TAG+="uaccess" -- das ist sitzungsgebunden und gilt fuer einen
+# Daemon nicht. Symlinks tragen die Seriennummer und die Interface-Nummer, damit
+# ein Blick in /dev sofort zeigt, welcher Knoten welche Funktion ist. Die
+# Software selbst sucht per VID/PID + Seriennummer, nie ueber diese Namen.
 
 # --- Nordic Power Profiler Kit II -------------------------------------------
-# Roh-USB-Zugriff (nRF Connect / Power Profiler App)
 SUBSYSTEM=="usb", ATTRS{idVendor}=="1915", ATTRS{idProduct}=="c00a", \
-    MODE="0660", GROUP="plugdev", TAG+="uaccess"
-# CDC-ACM-Port (ppk2-api spricht den PPK2 seriell an)
+    MODE="0660", GROUP="rig"
 SUBSYSTEM=="tty", SUBSYSTEMS=="usb", ATTRS{idVendor}=="1915", ATTRS{idProduct}=="c00a", \
-    MODE="0660", GROUP="plugdev", TAG+="uaccess", SYMLINK+="ppk2"
+    ENV{ID_USB_INTERFACE_NUM}=="01", MODE="0660", GROUP="rig", \
+    SYMLINK+="rig/ppk2-$attr{../../serial}-meas"
+SUBSYSTEM=="tty", SUBSYSTEMS=="usb", ATTRS{idVendor}=="1915", ATTRS{idProduct}=="c00a", \
+    ENV{ID_USB_INTERFACE_NUM}=="03", MODE="0660", GROUP="rig", \
+    SYMLINK+="rig/ppk2-$attr{../../serial}-aux"
 
-# --- Raspberry Pi Debug Probe (CMSIS-DAP) -----------------------------------
-# Roh-USB-Zugriff fuer openocd
+# --- Raspberry Pi Debug Probe (CMSIS-DAP + UART-Bruecke) --------------------
 SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000c", \
-    MODE="0660", GROUP="plugdev", TAG+="uaccess"
-# CDC-ACM-Port der UART-Bruecke (GP0/GP1 des DUT)
+    MODE="0660", GROUP="rig"
 SUBSYSTEM=="tty", SUBSYSTEMS=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000c", \
-    MODE="0660", GROUP="plugdev", TAG+="uaccess", SYMLINK+="probe-uart"
+    MODE="0660", GROUP="rig", SYMLINK+="rig/probe-$attr{../../serial}-uart"

@@ -25,7 +25,7 @@ Die USB-Buchse des Pico bleibt leer.
 | `smoke_ppk2.py`    | PPK2-Smoke-Test; Ausgang bleibt aus, ausser mit `--power-on`. `--logic` wertet D0..D7 aus. |
 | `flash.py`         | `.elf` per openocd/CMSIS-DAP ueber die Probe flashen |
 | `uart_collect.py`  | UART-Zeilen von der Probe-Bruecke einsammeln, toleranter Parser |
-| `measure.py`       | Geruest der eigentlichen Messkampagne (siehe TODO(#419) im Code) |
+| `rigd` / `rigctl` / `rig-run` | Spooler, CLI und Executor -- siehe `docs/DESIGN.md`, Installation in `deploy/INSTALL.md` |
 | `rig/`             | gemeinsame Module: Geraetesuche per VID/PID, PPK2-Wrapper, Logging |
 
 Logs und CSVs landen mit Zeitstempel in `logs/`.
@@ -37,6 +37,11 @@ Logs und CSVs landen mit Zeitstempel in `logs/`.
   Probe (`2e8a:000c`) und PPK2 (`1915:c00a`) enumerieren beide als CDC-ACM.
 * Der PPK2-Ausgang startet immer aus; `Ppk2Rig` schaltet ihn auf jedem
   Exit-Pfad wieder ab.
+
+## Tests
+
+    uv run pytest -q          # ohne Hardware, inkl. FakeRig-End-to-End
+    rigctl selftest rig-a     # mit Hardware: Referenzjob gegen Sollwerte
 
 ## Firmware bauen
 
@@ -167,7 +172,7 @@ ueber ein ganzes Sammelfenster waere er ein systematischer Fehlbetrag von
 | `smoke_ppk2.py` | Gates 6a/6b/6e; Ausgang nur mit `--power-on` |
 | `flash.py` | `.elf` per openocd flashen, Chip-Erkennung, `--power` |
 | `uart_collect.py` | UART mitschneiden, toleranter Parser, Puffer-Drain |
-| `measure.py` | Messkampagne: Flash -> Fenster -> Phasen -> CSV -> Aggregat |
+| `rig-run` | Messjob: Flash -> Fenster -> Phasen -> results/ (siehe docs/DESIGN.md) |
 | `drift.py` | Langzeitstabilitaet ueber Minuten, lineare Regression |
 | `rig/` | Geraetesuche (VID/PID), PPK2-Wrapper, Logging |
 
@@ -189,7 +194,7 @@ Reihenfolge der Messungen.
 enthaelt noch den Bootvorgang, liefert 18 statt 19-20 Marker-Fenster und einen
 Mittelstrom von 14289 statt 16965 uA. Wer sie mitrechnet, bekommt eine
 Regressionssteigung von +35 uA/min und haelt das fuer Erwaermung -- es ist
-eine einzige Stichprobe. `drift.py` und `measure.py` verwerfen deshalb ein
+eine einzige Stichprobe. `drift.py` und `rig-run` verwerfen deshalb ein
 Einschwing-Fenster, bevor sie zu zaehlen anfangen.
 
 Bemerkenswert daran: `e_step_uJ` war gegen den Effekt weitgehend immun
