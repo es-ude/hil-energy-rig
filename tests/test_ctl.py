@@ -1,9 +1,13 @@
 import pathlib
 
+import numpy as np
 import pytest
 
+from rig import analysis as A
 from rig import ctl
+from rig import results as R
 from rig.spool import Spool, read_job
+from rig.synth import MARKERS, build_period
 
 REG = '''
 [rig-f]
@@ -98,3 +102,67 @@ def test_cancel_foreign_job_needs_force(env, capsys, monkeypatch):
 
 def test_status_unknown(env, capsys):
     assert ctl.main(["status", "nope"]) == 1
+
+
+def _write_energy_csv(path: pathlib.Path, repeats=2):
+    """A synthetic trace that hits the selftest bands exactly (see test_results)."""
+    cur, bits = build_period()
+    idle = np.zeros(5000, dtype=np.uint8)
+    cur = np.concatenate([np.full(5000, 20000.0), cur])
+    bits = np.concatenate([idle, bits])
+    cur, bits = np.tile(cur, 3), np.tile(bits, 3)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    R.write_energy_csv(path, [A.analyze_repeat(cur, bits, MARKERS, 10, i, 50000)
+                              for i in range(repeats)])
+
+
+def _fake_daemon(spool: Spool, ok=True):
+    """One spool transition per (monkeypatched) sleep: claim, then finish."""
+    def step(_seconds):
+        if queued := spool.queued():
+            spool.claim(queued[0].job_id, "rig-f", wiring=1)
+        elif running := spool.running_jobs():
+            if ok:
+                _write_energy_csv(running[0].path / "results" / "energy.csv")
+            spool.finish("rig-f", running[0].job_id, ok, None if ok else "flash failed")
+    return step
+
+
+def _elf(tmp_path) -> str:
+    p = tmp_path / "rig_selftest.elf"
+    p.write_bytes(b"\x7fELF")
+    return str(p)
+
+
+def test_selftest_passes(env, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--repeats", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "PASSED" in out and "rig-f" in out
+
+
+def test_selftest_reports_failed_job(env, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env, ok=False))
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path)]) == 1
+    assert "flash failed" in capsys.readouterr().err
+
+
+def test_selftest_rejects_bad_repeats(env, tmp_path, capsys):
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--repeats", "0"]) == 2
+    assert "--repeats" in capsys.readouterr().err
+
+
+def test_selftest_unknown_rig_and_missing_elf(env, tmp_path, capsys):
+    assert ctl.main(["selftest", "nope", "--elf", _elf(tmp_path)]) == 2
+    assert "nope" in capsys.readouterr().err
+    assert ctl.main(["selftest", "rig-f", "--elf", str(tmp_path / "gone.elf")]) == 2
+    assert "not found" in capsys.readouterr().err
+
+
+def test_selftest_unwritable_staging_is_refused(env, tmp_path, capsys):
+    env.staging.chmod(0o500)                 # bundle build must not traceback
+    try:
+        assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path)]) == 2
+    finally:
+        env.staging.chmod(0o700)
+    assert "refused" in capsys.readouterr().err

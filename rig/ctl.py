@@ -89,8 +89,12 @@ def cmd_cancel(args, cfg, spool) -> int:
 
 
 def cmd_selftest(args, cfg, spool) -> int:
+    if args.repeats < 1:
+        print(f"--repeats must be >= 1, not {args.repeats}", file=sys.stderr)
+        return 2
     try:
-        entry = load_registry(cfg.registry).get(args.rig_id)
+        reg = load_registry(cfg.registry)
+        entry = reg.get(args.rig_id)
     except RegistryError as e:
         print(str(e), file=sys.stderr)
         return 2
@@ -99,11 +103,11 @@ def cmd_selftest(args, cfg, spool) -> int:
         return 2
     user = current_user()
     dest = spool.staging / user / f"selftest-{dt.datetime.now():%Y%m%d-%H%M%S}"
-    write_selftest_bundle(dest, args.elf, entry, args.repeats)
     try:
-        validate_bundle(dest, load_registry(cfg.registry))
+        write_selftest_bundle(dest, args.elf, entry, args.repeats)
+        validate_bundle(dest, reg)
         job_id = spool.submit(dest, user)
-    except (ManifestError, SpoolError) as e:
+    except (ManifestError, RegistryError, SpoolError, OSError) as e:
         print(f"selftest submit refused: {e}", file=sys.stderr)
         return 2
     print(f"selftest job {job_id} on {entry.rig_id}, waiting up to {args.wait}s ...")
@@ -112,6 +116,10 @@ def cmd_selftest(args, cfg, spool) -> int:
     while info and info.state in ("queued", "running") and time.monotonic() < t_end:
         time.sleep(2.0)
         info = spool.find(job_id)
+    if info is not None and info.state in ("queued", "running"):
+        print(f"selftest gave up after {args.wait}s, job {job_id} is {info.state}",
+              file=sys.stderr)
+        return 1
     if info is None or info.state != "done":
         state = info.state if info else "missing"
         err = (info.path / ERROR_FILE) if info else None
