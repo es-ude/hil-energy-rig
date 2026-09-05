@@ -1,3 +1,6 @@
+# Die Seriennummern unten sind die echten Geraete dieser Workstation
+# (Stand 2026-09-02) -- je Rig durch die eigenen ersetzen, sonst greift
+# die Seriennummernpruefung in rig-run und der Job bricht ab.
 [rig-a]
 dut          = "rp2350"
 probe_serial = "E664A836A367AF37"

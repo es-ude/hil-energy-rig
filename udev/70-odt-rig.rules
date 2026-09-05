@@ -2,8 +2,15 @@
 #
 # Installation (root):
 #   sudo groupadd -f rig
-#   sudo install -m 644 udev/60-odt-rig.rules /etc/udev/rules.d/60-odt-rig.rules
+#   sudo rm -f /etc/udev/rules.d/60-odt-rig.rules      # Vorgaengerdatei
+#   sudo install -m 644 udev/70-odt-rig.rules /etc/udev/rules.d/70-odt-rig.rules
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
+#
+# Die 70 im Namen ist Pflicht, nicht Geschmack: udev sortiert die Regeldateien
+# ueber alle Verzeichnisse hinweg nach Basename, und ID_USB_INTERFACE_NUM wird
+# erst in /usr/lib/udev/rules.d/60-serial.rules gesetzt. Als 60-odt-rig.rules
+# liefe diese Datei davor, die beiden ENV-Tests unten waeren leer und der
+# Messport des PPK2 bekaeme weder GROUP noch Symlink.
 #
 # GROUP="rig", MODE="0660": nur rigd und leo (Mitglieder von rig) erreichen die
 # Geraete. Kein TAG+="uaccess" -- das ist sitzungsgebunden und gilt fuer einen
@@ -16,13 +23,13 @@ SUBSYSTEM=="usb", ATTRS{idVendor}=="1915", ATTRS{idProduct}=="c00a", \
     MODE="0660", GROUP="rig"
 SUBSYSTEM=="tty", SUBSYSTEMS=="usb", ATTRS{idVendor}=="1915", ATTRS{idProduct}=="c00a", \
     ENV{ID_USB_INTERFACE_NUM}=="01", MODE="0660", GROUP="rig", \
-    SYMLINK+="rig/ppk2-$attr{../../serial}-meas"
+    SYMLINK+="rig/ppk2-$attr{serial}-meas"
 SUBSYSTEM=="tty", SUBSYSTEMS=="usb", ATTRS{idVendor}=="1915", ATTRS{idProduct}=="c00a", \
     ENV{ID_USB_INTERFACE_NUM}=="03", MODE="0660", GROUP="rig", \
-    SYMLINK+="rig/ppk2-$attr{../../serial}-aux"
+    SYMLINK+="rig/ppk2-$attr{serial}-aux"
 
 # --- Raspberry Pi Debug Probe (CMSIS-DAP + UART-Bruecke) --------------------
 SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000c", \
     MODE="0660", GROUP="rig"
 SUBSYSTEM=="tty", SUBSYSTEMS=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000c", \
-    MODE="0660", GROUP="rig", SYMLINK+="rig/probe-$attr{../../serial}-uart"
+    MODE="0660", GROUP="rig", SYMLINK+="rig/probe-$attr{serial}-uart"

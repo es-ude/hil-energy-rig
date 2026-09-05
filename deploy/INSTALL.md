@@ -19,12 +19,14 @@ sudo chown rigd:rigd /srv/rig/logs
 sudo install -m 644 -o root deploy/rigs.toml.example /srv/rig/registry/rigs.toml   # then edit
 sudo mkdir -p /etc/odt-rig && sudo install -m 644 deploy/rigd.toml.example /etc/odt-rig/rigd.toml
 
-# code + venv
-sudo git clone <repo> /opt/odt-energy-rig && cd /opt/odt-energy-rig && sudo uv sync --no-dev
-sudo chown -R rigd:rigd /opt/odt-energy-rig/.venv
+# code + venv -- uv liegt meist in ~/.local/bin und damit ausserhalb von
+# root's secure_path, deshalb der absolute Pfad
+sudo git clone <repo> /opt/odt-energy-rig && cd /opt/odt-energy-rig
+sudo "$(command -v uv)" sync --no-dev
 
 # udev, systemd
-sudo install -m 644 udev/60-odt-rig.rules /etc/udev/rules.d/
+sudo rm -f /etc/udev/rules.d/60-odt-rig.rules     # Vorgaengerdatei, falls vorhanden
+sudo install -m 644 udev/70-odt-rig.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
 sudo install -m 644 deploy/systemd/*.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now rigd
