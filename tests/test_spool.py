@@ -1,4 +1,5 @@
 import datetime as dt
+import errno
 import os
 import pathlib
 import shutil
@@ -155,3 +156,75 @@ def test_cancel_queued_race_condition(spool, monkeypatch):
     monkeypatch.setattr(os, "rename", failing_rename)
     with pytest.raises(SpoolError, match="was claimed while canceling"):
         spool.cancel_queued(jid, "test cancel")
+
+
+# -- submitter names are attacker-controlled (C1) ---------------------------
+
+@pytest.mark.parametrize("bad", ["pwn}; puts HACKED; {", "a/../b", "", "-x", "Leo",
+                                 "a" * 33, "root;rm"])
+def test_make_job_id_rejects_hostile_submitter(bad):
+    with pytest.raises(SpoolError, match="invalid submitter name"):
+        make_job_id(bad, NOW)
+
+
+def test_submit_rejects_traversing_submitter(spool):
+    b = make_bundle(spool.root)
+    with pytest.raises(SpoolError, match="invalid submitter name"):
+        spool.submit(b, "a/../b", NOW)
+    assert not (b / "job.toml").exists()      # bundle untouched
+
+
+# -- I2: finish must never wedge the rig ------------------------------------
+
+def test_finish_without_job_toml_still_moves_the_job(spool):
+    jid = spool.submit(make_bundle(spool.root), "leo", NOW)
+    run_dir = spool.claim(jid, "rig-a", wiring=1)
+    (run_dir / "job.toml").unlink()
+    dst = spool.finish("rig-a", jid, ok=False, error="rig-run exit 3")
+    assert dst == spool.failed / jid and spool.find(jid).state == "failed"
+    err = (spool.failed / jid / "error.txt").read_text()
+    assert "rig-run exit 3" in err and "job.toml" in err
+
+
+def test_finish_without_job_toml_of_a_good_run_lands_in_done(spool):
+    jid = spool.submit(make_bundle(spool.root), "leo", NOW)
+    run_dir = spool.claim(jid, "rig-a", wiring=1)
+    (run_dir / "job.toml").unlink()
+    assert spool.finish("rig-a", jid, ok=True) == spool.done / jid
+    assert "job.toml" in (spool.done / jid / "error.txt").read_text()
+
+
+# -- K0: an unreadable job.toml must not block the queue head ---------------
+
+def test_claim_maps_unreadable_job_toml_to_spool_error(spool):
+    jid = spool.submit(make_bundle(spool.root), "leo", NOW)
+    (spool.queue / jid / "job.toml").write_text("x = [")
+    with pytest.raises(SpoolError, match="unreadable job.toml"):
+        spool.claim(jid, "rig-a", wiring=1)
+    assert spool.find(jid).state == "queued"
+
+
+# -- I3: a failed submit rename must not poison the bundle ------------------
+
+def test_submit_rename_across_filesystems_cleans_up(spool, monkeypatch):
+    b = make_bundle(spool.root)
+
+    def exdev(src, dst):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr(os, "rename", exdev)
+    with pytest.raises(SpoolError, match="same filesystem"):
+        spool.submit(b, "leo", NOW)
+    assert b.is_dir() and not (b / "job.toml").exists()   # retry stays possible
+
+
+def test_submit_rename_failure_reports_and_cleans_up(spool, monkeypatch):
+    b = make_bundle(spool.root)
+
+    def eacces(src, dst):
+        raise OSError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(os, "rename", eacces)
+    with pytest.raises(SpoolError, match="Permission denied"):
+        spool.submit(b, "leo", NOW)
+    assert not (b / "job.toml").exists()

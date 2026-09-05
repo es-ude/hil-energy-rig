@@ -6,10 +6,13 @@ Every transition is a single os.rename inside one filesystem.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
+import errno
 import os
 import pathlib
+import re
 import secrets
 import stat
 import tomllib
@@ -33,7 +36,21 @@ def _iso(t: dt.datetime) -> str:
     return t.replace(microsecond=0).isoformat()
 
 
+#: A submitter name ends up in the job id, in the job DIRECTORY name and thus in the
+#: elf path that rig-run interpolates into openocd's Tcl. Anything but a plain POSIX
+#: user name is refused here, so a spoofed $USER can neither escape queue/ with "../"
+#: nor close the Tcl brace in `program {path}`.
+SUBMITTER_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}\Z")
+
+
+def check_submitter(submitter: str) -> str:
+    if not SUBMITTER_RE.match(submitter or ""):
+        raise SpoolError(f"invalid submitter name {submitter!r}")
+    return submitter
+
+
 def make_job_id(submitter: str, now: dt.datetime, rand: str | None = None) -> str:
+    check_submitter(submitter)
     rand = rand or secrets.token_hex(2)
     return f"{now:%Y%m%d-%H%M%S}-{submitter}-{rand}"
 
@@ -91,6 +108,7 @@ class Spool:
     def submit(self, bundle: pathlib.Path, submitter: str,
                now: dt.datetime | None = None) -> str:
         now = now or dt.datetime.now()
+        check_submitter(submitter)          # before anything is written into the bundle
         try:
             load_manifest(bundle)
         except ManifestError as e:
@@ -105,7 +123,18 @@ class Spool:
         write_job(bundle, {"job_id": job_id, "submitter": submitter,
                            "submitted": _iso(now)})
         _grant_group(bundle, os.stat(self.queue).st_gid)
-        os.rename(bundle, target)          # atomic: the queue never sees partial uploads
+        try:
+            os.rename(bundle, target)      # atomic: the queue never sees partial uploads
+        except OSError as e:
+            # The job.toml we just wrote would make every retry fail with
+            # "bundle must not contain job.toml"; take it back out.
+            with contextlib.suppress(OSError):
+                (bundle / JOB_FILE).unlink()
+            if e.errno == errno.EXDEV:
+                raise SpoolError(
+                    "bundle must live on the same filesystem as the spool: "
+                    "rsync it into staging/<user>/ first") from None
+            raise SpoolError(f"submit {bundle.name}: {e}") from None
         return job_id
 
     # -- queries ----------------------------------------------------------
@@ -158,10 +187,15 @@ class Spool:
         src = self.queue / job_id
         if not src.is_dir():
             raise SpoolError(f"{job_id} is not queued")
-        job = read_job(src)
-        job.update(rig_id=rig_id, wiring=wiring, rigd_version=__version__,
-                   started=_iso(dt.datetime.now()))
-        write_job(src, job)
+        try:
+            job = read_job(src)
+            job.update(rig_id=rig_id, wiring=wiring, rigd_version=__version__,
+                       started=_iso(dt.datetime.now()))
+            write_job(src, job)
+        except (OSError, ValueError) as e:
+            # read_job raises TOMLDecodeError/OSError, not SpoolError; unmapped it
+            # escapes rigd's tick, and the oldest queued job blocks its rig forever.
+            raise SpoolError(f"claim {job_id}: unreadable job.toml: {e}") from None
         dst = self.running / rig_id / job_id
         dst.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -175,11 +209,23 @@ class Spool:
         src = self.running / rig_id / job_id
         if not src.is_dir():
             raise SpoolError(f"{job_id} is not running on {rig_id}")
-        job = read_job(src)
+        # A job must leave running/ even when its metadata is gone (deleted job.toml,
+        # ENOSPC in write_job): otherwise the rig stays occupied and rigd's tick keeps
+        # raising forever. Write what we can, note the rest, rename regardless.
+        notes = []
+        try:
+            job = read_job(src)
+        except (OSError, ValueError) as e:
+            job, notes = {}, [f"job.toml unreadable at finish: {e}"]
         job["finished"] = _iso(dt.datetime.now())
-        write_job(src, job)
-        if not ok:
-            (src / ERROR_FILE).write_text((error or "failed") + "\n")
+        try:
+            write_job(src, job)
+        except OSError as e:
+            notes.append(f"job.toml not written at finish: {e}")
+        if not ok or notes:
+            text = "\n".join(([error or "failed"] if not ok else []) + notes)
+            with contextlib.suppress(OSError):
+                (src / ERROR_FILE).write_text(text + "\n")
         dst = (self.done if ok else self.failed) / job_id
         try:
             os.rename(src, dst)

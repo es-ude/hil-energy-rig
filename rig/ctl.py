@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import getpass
+import os
 import pathlib
+import pwd
 import sys
 import time
 
@@ -20,7 +21,10 @@ DEFAULT_SELFTEST_ELF = (pathlib.Path(__file__).resolve().parent.parent
 
 
 def current_user() -> str:
-    return getpass.getuser()
+    """pwd, not getpass: getpass.getuser() trusts $LOGNAME/$USER, and this name
+    becomes the job id, the job directory and thus part of the elf path that
+    rig-run interpolates into openocd's Tcl."""
+    return pwd.getpwuid(os.getuid()).pw_name
 
 
 def _fmt(info) -> str:

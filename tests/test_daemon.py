@@ -1,4 +1,5 @@
 import dataclasses
+import datetime as dt
 import logging
 import time
 
@@ -67,12 +68,12 @@ def world(tmp_path, monkeypatch):
     d.shutdown("teardown")          # no test may leak a rig-run child into the next one
 
 
-def submit(spool, name="b", timeout=60, dut="rp2350"):
+def submit(spool, name="b", timeout=60, dut="rp2350", now=None):
     b = spool.staging / "leo" / name
     b.mkdir(parents=True)
     (b / "manifest.toml").write_text(MANIFEST.format(timeout=timeout).replace("rp2350", dut))
     (b / "fw.elf").write_bytes(b"\x7fELF")
-    return spool.submit(b, "leo")
+    return spool.submit(b, "leo", now)      # now: FIFO order is the job id, second by second
 
 
 def run_until(d, pred, timeout=20.0):
@@ -192,7 +193,9 @@ def test_shutdown_kills_children(world, monkeypatch):
     assert spool.find(jid).state == "failed"
 
 
-def test_recover_survives_unreadable_job(world, caplog):
+def test_recover_moves_a_job_without_job_toml_to_failed(world, caplog):
+    """A crash between write_job and rename leaves no readable job.toml; recover must
+    still empty running/, or the ghost keeps its rig busy across every restart."""
     d, spool, hook, tmp = world
     bad = submit(spool, "bad")
     good = submit(spool, "good")
@@ -202,7 +205,21 @@ def test_recover_survives_unreadable_job(world, caplog):
     with caplog.at_level(logging.INFO, logger="rigd-test"):
         d.recover()                        # must not raise: one bad job, one good one
     assert spool.find(good).state == "failed"
-    assert spool.find(bad).state == "running"
+    assert spool.find(bad).state == "failed"
+    assert "recover" in caplog.text
+
+
+def test_recover_survives_an_unmovable_job(world, caplog):
+    d, spool, hook, tmp = world
+    bad = submit(spool, "bad")
+    good = submit(spool, "good")
+    spool.claim(bad, "rig-f", wiring=4)
+    spool.claim(good, "rig-g", wiring=1)
+    (spool.failed / bad).mkdir()           # rename onto a non-empty dir: ENOTEMPTY
+    (spool.failed / bad / "leftover").write_text("x")
+    with caplog.at_level(logging.INFO, logger="rigd-test"):
+        d.recover()                        # must not raise: one stuck job, one good one
+    assert spool.find(good).state == "failed"
     assert "recover" in caplog.text
 
 
@@ -234,3 +251,67 @@ def test_spawn_failure_counts_toward_failure_streak(world):
     submit(spool, "a"); submit(spool, "b")
     d.tick(); d.tick()
     assert any(e[0] == "failures" and e[1] == "rig-f" for e in hook.events)
+
+
+def test_finish_survives_a_deleted_job_toml(world, monkeypatch, caplog):
+    """A job whose metadata vanished (deleted job.toml, ENOSPC in write_job) must
+    still leave running/ -- otherwise tick() raises on every poll forever."""
+    d, spool, hook, _ = world
+    monkeypatch.setenv("RIG_FAKE_MODE", "hang")
+    jid = submit(spool, timeout=600)
+    d.tick()
+    (spool.running / "rig-f" / jid / "job.toml").unlink()
+    spool.request_cancel(jid, "leo asked")
+    assert run_until(d, lambda: spool.find(jid).state == "failed", timeout=10)
+    assert d.running == {}
+    assert "leo asked" in (spool.failed / jid / "error.txt").read_text()
+
+
+def test_finish_error_does_not_wedge_the_rig(world, monkeypatch, caplog):
+    d, spool, hook, _ = world
+    jid = submit(spool)
+    d.tick()
+    monkeypatch.setattr(spool, "finish",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("ENOSPC")))
+    r = d.running["rig-f"]
+    with caplog.at_level(logging.ERROR, logger="rigd-test"):
+        d._finish(r, False, "boom")
+    assert d.running == {}                      # the rig is free for the next job
+    assert "ENOSPC" in caplog.text
+    d._kill(r)
+
+
+def test_tick_sweeps_health_with_an_empty_queue(world, monkeypatch):
+    """Spec §3: a rig unplugged while nothing is queued must be noticed too."""
+    d, spool, hook, _ = world
+    monkeypatch.setenv("RIG_FAKE_MODE", "unhealthy")
+    probes = []
+    inner = d.backend_for
+
+    def counting(entry):
+        b = inner(entry)
+        health = b.health
+        b.health = lambda e: (probes.append(e.rig_id), health(e))[1]
+        return b
+
+    d.backend_for = counting
+    d.tick(now=100.0)
+    assert {e[1] for e in hook.events if e[0] == "unhealthy"} == {"rig-f", "rig-g"}
+    n = len(probes)
+    d.tick(now=100.1)                           # < health_retry_s (0.2): no re-probe
+    assert len(probes) == n
+    d.tick(now=100.5)
+    assert len(probes) > n
+
+
+def test_unclaimable_job_is_failed_and_the_next_one_runs(world):
+    """Kimi K0: a corrupt job.toml in the OLDEST queued job blocked the rig forever."""
+    d, spool, hook, _ = world
+    a = submit(spool, "a", now=dt.datetime(2026, 9, 5, 12, 0, 0))
+    b = submit(spool, "b", now=dt.datetime(2026, 9, 5, 12, 0, 1))
+    (spool.queue / a / "job.toml").write_text("x = [")
+    d.tick()                                    # a is refused ...
+    d.tick()                                    # ... and b takes the rig
+    assert spool.find(a).state == "failed"
+    assert "claim failed" in (spool.failed / a / "error.txt").read_text()
+    assert spool.find(b).state == "running" and d.running["rig-f"].job_id == b

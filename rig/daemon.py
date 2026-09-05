@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import dataclasses
 import logging
+import math
 import os
 import pathlib
 import signal
@@ -41,6 +42,7 @@ class Daemon:
         self.running: dict[str, Running] = {}
         self.unhealthy: dict[str, float] = {}
         self.fail_streak: dict[str, int] = {}
+        self._last_sweep = -math.inf
         self._transitions = 0
         self._stop = False
 
@@ -76,9 +78,12 @@ class Daemon:
         self._off(r.rig_id)                       # DUT unpowered between jobs, always
         try:
             self.spool.finish(r.rig_id, r.job_id, ok, error)
-        except SpoolError as e:
+        except (SpoolError, OSError, ValueError) as e:
+            # Whatever went wrong with the job's files: the rig must be freed, or the
+            # slot stays occupied and tick() raises on every poll from here on.
             self.log.error("finish %s: %s", r.job_id, e)
-        self.running.pop(r.rig_id, None)
+        finally:
+            self.running.pop(r.rig_id, None)
         if ok:
             self.fail_streak[r.rig_id] = 0
             self.log.info("%s: %s done", r.rig_id, r.job_id)
@@ -102,9 +107,13 @@ class Daemon:
                 self.log.error("recover: %s on %s failed: %s", info.job_id, info.rig_id, e)
 
     def health_sweep(self, now: float | None = None) -> None:
-        """Health at daemon start, not only before a claim (spec §3)."""
+        """Health at daemon start and every health_retry_s, not only before a claim
+        (spec §3): a PPK2 unplugged while the queue is empty must be noticed too."""
         now = time.monotonic() if now is None else now
+        self._last_sweep = now
         for rig_id in sorted(self.registry.rigs):
+            if rig_id in self.running:
+                continue          # health() opens the PPK2; never touch a rig mid-run
             self._healthy(rig_id, now)
 
     # -- one iteration -----------------------------------------------------
@@ -156,8 +165,14 @@ class Daemon:
         entry = self.registry.get(rig_id)
         try:
             job_dir = self.spool.claim(job_id, rig_id, entry.wiring)
-        except SpoolError as e:                   # lost the rename race to rigctl cancel
+        except SpoolError as e:
             self.log.info("%s: %s not claimed: %s", rig_id, job_id, e)
+            if (self.spool.queue / job_id).is_dir():
+                # Still queued, so this was no lost rename race against rigctl cancel:
+                # the job itself is broken and would be retried forever, blocking the rig.
+                self.log.error("%s: %s is unclaimable: %s", rig_id, job_id, e)
+                with contextlib.suppress(SpoolError):
+                    self.spool.cancel_queued(job_id, f"claim failed: {e}")
             return False
         cmd = list(self.cfg.rig_run) + ["--rig", rig_id, "--registry",
                                         str(self.cfg.registry), str(job_dir)]
@@ -210,6 +225,8 @@ class Daemon:
         now = time.monotonic() if now is None else now
         self._reap()
         self._watchdog(now)
+        if now - self._last_sweep >= self.cfg.health_retry_s:
+            self.health_sweep(now)
         self._claim(now)
 
     # -- lifecycle ---------------------------------------------------------

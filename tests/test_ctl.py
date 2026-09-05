@@ -1,4 +1,6 @@
+import os
 import pathlib
+import pwd
 
 import numpy as np
 import pytest
@@ -166,3 +168,13 @@ def test_selftest_unwritable_staging_is_refused(env, tmp_path, capsys):
     finally:
         env.staging.chmod(0o700)
     assert "refused" in capsys.readouterr().err
+
+
+def test_current_user_ignores_spoofed_environment(monkeypatch):
+    """The name becomes the job dir and part of the elf path rig-run hands to
+    openocd's Tcl, so it must come from pwd, never from $USER/$LOGNAME."""
+    real = pwd.getpwuid(os.getuid()).pw_name
+    monkeypatch.setenv("LOGNAME", "pwn}; puts HACKED; {")
+    monkeypatch.setenv("USER", "pwn}; puts HACKED; {")
+    monkeypatch.setenv("LNAME", "pwn}; puts HACKED; {")
+    assert ctl.current_user() == real
