@@ -17,6 +17,7 @@ import sys
 import time
 
 import numpy as np
+import serial
 
 from rig import analysis, devices, ppk2
 from rig.logging_setup import LOG_DIR, setup, stamp
@@ -128,6 +129,12 @@ if __name__ == "__main__":
     except devices.DeviceNotFound as e:
         print(f"\nGeraet nicht gefunden:\n{e}\n", file=sys.stderr)
         sys.exit(3)
+    except serial.SerialException as e:
+        # exclusive=True on both sides: while rigd runs a job on this rig, the
+        # ports are locked and pyserial reports 'Could not exclusively lock port'.
+        print(f"\nPort belegt oder weg (laeuft gerade ein Messjob? rigctl list):\n{e}\n",
+              file=sys.stderr)
+        sys.exit(4)
     except KeyboardInterrupt:
         print("\nAbgebrochen.", file=sys.stderr)
         sys.exit(130)
