@@ -21,7 +21,7 @@ from .logging_setup import file_logger
 from .manifest import Manifest, ManifestError, elf_path, load_manifest
 from .registry import RegistryError, RigEntry, load_registry
 from .spool import read_job
-from .uart import FirmwareSpec, SpecError, parse_banner, parse_wins
+from .uart import FirmwareSpec, SpecError, parse_banner, parse_wins, phase_cycles
 
 SETTLE_S = 1.0        # power-on -> SWD; shorter fails with 'multidrop' errors
 BANNER_S = 2.0        # time to collect boot + spec after the post-flash reset
@@ -44,6 +44,9 @@ def check_spec(spec: FirmwareSpec, manifest: Manifest, entry: RigEntry) -> None:
     if spec.steps_per_window != manifest.n_steps:
         raise RunError(f"firmware steps_per_window={spec.steps_per_window} but "
                        f"manifest n_steps={manifest.n_steps}: wrong or stale .elf?")
+    if spec.config is not None and spec.config != manifest.config_id:
+        raise RunError(f"firmware config {spec.config} but manifest config_id "
+                       f"{manifest.config_id}: wrong or stale .elf?")
     exp = EXPECTED_SYS_CLK_KHZ.get(entry.dut)
     if exp and abs(spec.sys_clk_khz - exp) > exp * 0.01:
         raise RunError(f"sys_clk {spec.sys_clk_khz} kHz, expected {exp} kHz for {entry.dut}")
@@ -118,6 +121,7 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
         meta.update(chip=spec.chip, sys_clk_khz=spec.sys_clk_khz,
                     dwt_cyccnt=spec.dwt_cyccnt, firmware=spec.name,
                     steps_per_window=spec.steps_per_window,
+                    config=spec.config, batch=spec.batch,
                     markers={k: f"D{v}" for k, v in spec.markers.items()})
         log.info("firmware %s: chip=%s clk=%d kHz steps=%d markers=%s",
                  spec.name, spec.chip, spec.sys_clk_khz, spec.steps_per_window, spec.markers)
@@ -128,14 +132,24 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
         if not analysis.has_activity(bits, d0):
             raise RunError(f"D{d0} shows no edges within {WARMUP_S} s: "
                            "check logic-port VCC (pin 36 -> PPK2 VCC)")
+        losses_first: list[float] = []
+        losses_last: list[float] = []
         for rep in range(manifest.repeats):
             uart.start()
             cur, bits = meter.collect(manifest.seconds_per_repeat)
             lines = uart.stop()
             wins = parse_wins(lines)
             uart_us = statistics.median(w.us for w in wins) if wins else None
+            # No cycle counter (RP2040): the firmware sends zeros, which are not
+            # measurements. Leave cyc empty instead of failing rigctl check.
+            cyc = (phase_cycles(wins, spec.steps_per_window, spec.batch, spec.markers)
+                   if spec.dwt_cyccnt else {})
             r = analysis.analyze_repeat(cur, bits, spec.markers,          # 6.
-                                        spec.steps_per_window, rep, uart_us)
+                                        spec.steps_per_window, rep, uart_us, cyc)
+            with_loss = [w.loss for w in wins if w.loss is not None]
+            if with_loss:
+                losses_first.append(with_loss[0])
+                losses_last.append(with_loss[-1])
             results.write_trace(res_dir / f"trace_{rep}.npz", cur, bits)
             repeat_results.append(r)
             uart_lines += [(rep, l) for l in lines]
@@ -148,6 +162,8 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
         log.warning("%s", w)
     results.write_energy_csv(res_dir / "energy.csv", repeat_results)       # 7.
     results.write_uart_csv(res_dir / "uart.csv", uart_lines)
+    if losses_first:
+        meta["loss_first"], meta["loss_last"] = losses_first, losses_last
     meta["finished"] = _now()
     results.write_meta(res_dir / "meta.toml", meta)
     agg = analysis.aggregate(repeat_results)

@@ -76,6 +76,7 @@ def test_run_job_turns_output_off_on_success(job, tmp_path):
     ("wrong-chip", "rp2040", True),
     ("no-d0", "logic-port VCC", True),
     ("spec-mismatch", "steps_per_window", True),
+    ("config-mismatch", "config", True),
     ("unhealthy", "unhealthy", False),      # preflight fails before the meter opens
 ])
 def test_run_job_failure_paths(job, tmp_path, monkeypatch, mode, msg, opened):
@@ -152,3 +153,29 @@ def test_file_logger_does_not_propagate(job):
 def test_main_unknown_rig(job, tmp_path):
     reg = tmp_path / "rigs.toml"; reg.write_text(REG)
     assert RUN.main(["--rig", "nope", "--registry", str(reg), str(job)]) == 1
+
+
+def test_meta_records_config_batch_and_cycles(job):
+    """The fake firmware echoes the manifest's config_id ("c" in MANIFEST),
+    reports batch=1 and per-phase cycles at 150 MHz: they must land in
+    meta.toml and energy.csv."""
+    import tomllib
+    RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+    meta = tomllib.loads((job / "results" / "meta.toml").read_text())
+    assert meta["config"] == "c" and meta["batch"] == 1
+    assert len(meta["loss_first"]) == 3 and meta["loss_last"][0] < meta["loss_first"][0]
+    rows = read_energy_csv(job / "results" / "energy.csv")
+    fwd = next(r for r in rows if r["repeat"] == "agg" and r["phase"] == "forward")
+    assert fwd["cyc"] == pytest.approx(2000 * 150, rel=1e-6)     # 2000 us at 150 MHz
+
+
+def test_no_dwt_leaves_cycles_empty(job, monkeypatch):
+    """dwt_cyccnt=no in the boot line (RP2040): zeros from the firmware must
+    not become 'cyc' values that rigctl check would then reject."""
+    import rig.fake as F
+    orig = F._State.banner
+    monkeypatch.setattr(F._State, "banner",
+                        lambda self: [l.replace("dwt_cyccnt=yes", "dwt_cyccnt=no") for l in orig(self)])
+    RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+    rows = read_energy_csv(job / "results" / "energy.csv")
+    assert all(r["cyc"] == "" for r in rows)

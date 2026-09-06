@@ -2,7 +2,8 @@
 
 Modes (env RIG_FAKE_MODE) reproduce the failure paths rig-run and rigd must
 handle: unhealthy, wrong-chip, no-d0 (missing logic VCC), spec-mismatch
-(firmware disagrees with the manifest), hang (watchdog kill).
+(firmware disagrees with the manifest), config-mismatch (stale .elf: the
+firmware echoes another config id), hang (watchdog kill).
 """
 from __future__ import annotations
 
@@ -16,7 +17,8 @@ from .backends import FlashError
 from .registry import RigEntry
 from .synth import MARKERS, PHASE_US, SAMPLE_RATE_HZ, build_period
 
-MODES = ("ok", "unhealthy", "wrong-chip", "no-d0", "spec-mismatch", "hang")
+MODES = ("ok", "unhealthy", "wrong-chip", "no-d0", "spec-mismatch",
+         "config-mismatch", "hang")
 
 
 def _mode() -> str:
@@ -40,13 +42,18 @@ class _State:
         self.entry = entry
         self.mode = _mode()
         self.steps = 7 if self.mode == "spec-mismatch" else 10
+        self.batch = int(os.environ.get("RIG_FAKE_BATCH", "1"))
+        # program() appends the manifest's config id; a stale .elf prefixes it
+        self.config = "stale_" if self.mode == "config-mismatch" else ""
         self.chip = entry.dut
-        self.cur, self.bits = build_period(steps=self.steps)
+        self.cur, self.bits = build_period(steps=self.steps, batch=self.batch)
         if self.mode == "no-d0":
             self.bits = np.zeros_like(self.bits)
         self.pos = 0                    # sample position in the periodic trace
         self.period = len(self.cur)
-        self.window_len = self.steps * sum(PHASE_US.values()) * SAMPLE_RATE_HZ // 1_000_000
+        self.window_len = self.steps * (
+            (PHASE_US["forward"] + PHASE_US["backward"]) * self.batch
+            + PHASE_US["optim"]) * SAMPLE_RATE_HZ // 1_000_000
         self.programmed = False
         self.uart_start: int | None = None
 
@@ -59,19 +66,25 @@ class _State:
         clk = 150000 if self.chip == "rp2350" else 125000
         return [
             f"boot,rig_fake,chip={self.chip},work=float32,sys_clk_khz={clk},dwt_cyccnt=yes",
-            f"spec,steps_per_window={self.steps},forward_us=2000,backward_us=2500,"
-            f"optim_us=500,idle_ms=50,markers=D0:window|D1:forward|D2:backward|D3:optim",
+            f"spec,steps_per_window={self.steps},batch={self.batch},config={self.config},"
+            f"forward_us=2000,backward_us=2500,optim_us=500,idle_ms=50,"
+            f"markers=D0:window|D1:forward|D2:backward|D3:optim",
         ]
 
     def wins_between(self, a: int, b: int) -> list[str]:
         """One 'win' line per window that ENDED in sample range [a, b)."""
         us = self.window_len * 1_000_000 // SAMPLE_RATE_HZ
+        occ = self.steps * self.batch           # forward/backward per window
         out = []
         first = a // self.period
         for k in range(first, b // self.period + 1):
             end = k * self.period + self.window_len
             if a <= end < b:
-                out.append(f"win,{k},{self.steps},{us},{us * 150}")
+                out.append(f"win,{k},{self.steps},{us},{us * 150},"
+                           f"fwd_cyc={PHASE_US['forward'] * 150 * occ},"
+                           f"bwd_cyc={PHASE_US['backward'] * 150 * occ},"
+                           f"opt_cyc={PHASE_US['optim'] * 150 * self.steps},"
+                           f"epoch={k // 8},step={k * self.steps},loss={2.0 / (k + 1):.6g}")
         return out
 
 
@@ -119,6 +132,12 @@ class FakeFlasher:
         if not pathlib.Path(elf).is_file():
             raise FlashError(f"fake: elf not found: {elf}")
         self.st.programmed = True
+        try:                                   # echo the submitter's config id like a
+            import tomllib                     # real firmware would echo its build config
+            m = tomllib.loads((pathlib.Path(elf).parent / "manifest.toml").read_text())
+            self.st.config += m["firmware"]["config_id"]
+        except (OSError, ValueError, KeyError):
+            self.st.config += "unknown"
 
 
 class FakeUart:
