@@ -1,0 +1,52 @@
+#!/bin/sh
+# rig-mail: notify hook for rigd (rigd.toml `notify_hook`), spec §5.
+#
+#   rig-mail <recipient> <event> <rig> <text>
+#
+# rigd appends "<event> <rig> <text>" to the configured command line and also
+# exports RIG_EVENT / RIG_RIG / RIG_TEXT. Events: unhealthy, healthy, failures,
+# daemon-down (the last one via systemd rig-notify@.service).
+#
+# Exit 0 ONLY when the message was handed to a mail transport: rigd's
+# debounce (rig/notify.py) remembers rc 0 as "delivered" and stays quiet for
+# an hour afterwards. A silent failure here would mute the rig for that hour.
+#
+# Transport: the first of `sendmail -t` (postfix/exim/msmtp-mta) or
+# `msmtp -t` found in PATH. Which relay the workstation may use (local
+# postfix with the uni mailhub as relayhost, or msmtp straight to it) is a
+# deployment decision, see deploy/INSTALL.md.
+set -u
+
+usage="usage: rig-mail <recipient> <event> <rig> <text...>"
+to=${1:?$usage}
+event=${2:?$usage}
+rig=${3:?$usage}
+shift 3
+text=${*:-${RIG_TEXT:-}}
+
+host=$(hostname -s 2>/dev/null || echo rig)
+from=${RIG_MAIL_FROM:-"rigd@$host"}
+
+for mta in "${RIG_MAIL_SENDMAIL:-}" sendmail /usr/sbin/sendmail /usr/lib/sendmail msmtp; do
+    [ -n "$mta" ] && command -v "$mta" >/dev/null 2>&1 && break
+    mta=
+done
+if [ -z "$mta" ]; then
+    echo "rig-mail: no sendmail/msmtp in PATH, cannot deliver: [$event] $rig: $text" >&2
+    exit 69      # EX_UNAVAILABLE
+fi
+
+printf '%s\n' \
+    "From: $from" \
+    "To: $to" \
+    "Subject: [rig] $event $rig" \
+    "X-Rig-Event: $event" \
+    "" \
+    "$(date '+%Y-%m-%d %H:%M:%S') $host" \
+    "" \
+    "event: $event" \
+    "rig:   $rig" \
+    "$text" \
+    "" \
+    "-- rigd notify hook ($0)" \
+| "$mta" -t

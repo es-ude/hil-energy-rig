@@ -30,6 +30,23 @@ sudo install -m 644 udev/70-odt-rig.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
 sudo install -m 644 deploy/systemd/*.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now rigd
+
+# notify hook (rigd.toml notify_hook = "/usr/local/bin/rig-mail <recipient>")
+sudo install -m 755 deploy/rig-mail /usr/local/bin/rig-mail
+```
+
+Mail path: `rig-mail` pipes an RFC-822 message into the first of `sendmail`
+or `msmtp` it finds, and exits non-zero when neither exists or the transport
+fails (rigd only counts rc 0 as delivered). Either install postfix with the
+uni mailhub as `relayhost` (satellite setup, no local delivery), or the
+lighter `msmtp-mta` with a system-wide `/etc/msmtprc` pointing at the
+mailhub. Both provide `sendmail`. Test the full chain from the daemon's
+identity, including the `daemon-down` path:
+
+```sh
+sudo -u rigd env RIG_CONFIG=/etc/odt-rig/rigd.toml \
+    /usr/local/bin/rig-mail leo@example.org healthy rig-a "install test"; echo rc=$?
+sudo systemctl start rig-notify@test.service      # must land in the inbox
 ```
 
 Submitter workflow:
