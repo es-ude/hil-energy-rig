@@ -1,5 +1,9 @@
 # Deploying rigd on the workstation
 
+Short version: `sudo bash deploy/install.sh` does everything below, is safe to
+rerun, and is also the update path after a `git pull`. Log out and back in once
+afterwards so the new group memberships apply. The long version:
+
 ```sh
 # groups and users
 sudo groupadd -f rig        # device access: rigd + leo
