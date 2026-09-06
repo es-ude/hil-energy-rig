@@ -12,14 +12,13 @@ set(CMAKE_CXX_STANDARD 17)
 
 pico_sdk_init()
 
+# Protokollkern und Pico-Backend (rig_marker waehlt rig_hw_pico.c selbst,
+# sobald pico_stdlib existiert -- also erst nach pico_sdk_init()).
+add_subdirectory(rig_marker)
+
 add_executable(rig_selftest rig_selftest.c)
 
-target_link_libraries(rig_selftest
-    pico_stdlib
-    hardware_gpio
-    hardware_uart
-    hardware_clocks
-)
+target_link_libraries(rig_selftest pico_stdlib rig_marker)
 
 # Wir flashen die .elf per openocd/SWD -- kein UF2, kein picotool noetig.
 # stdio ueber USB waere hier ein Rig-Fehler: die USB-Buchse des Pico bleibt leer.
