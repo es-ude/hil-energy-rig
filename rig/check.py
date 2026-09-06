@@ -1,5 +1,10 @@
 """rigctl check: generic plausibility verdict for a finished benchmark job
-(spec §6.3). Stricter, firmware-specific bands live in selftest.py."""
+(spec §6.3). Stricter, firmware-specific bands live in selftest.py.
+
+Some measurements are legitimately absent and are skipped: cycle counts (the
+RP2040 has no DWT counter) and the loss series (the selftest does not report
+one). A missing UART duration is not in that class -- it means no win lines
+arrived, so §6.3's |uart_dt_pct| <= 0.1 could not be verified at all."""
 from __future__ import annotations
 
 import csv
@@ -58,8 +63,15 @@ def check_job(rows: list[dict], meta: dict,
             continue
         if int(win["n"]) < MIN_WINDOWS:
             problems.append(f"repeat {rep}: {win['n']} windows, need >= {MIN_WINDOWS}")
+        # An empty cell means the firmware sent no win lines, so there is no UART
+        # evidence at all -- unlike the missing cycle counter (RP2040 has no DWT)
+        # and the missing loss (the selftest reports none), which are legitimate
+        # skips, a job without the cross-check must not pass.
         dt = _num(win.get("uart_dt_pct"))
-        if dt is not None and abs(dt) > UART_DT_MAX_PCT:
+        if dt is None:
+            problems.append(f"repeat {rep}: no UART cross-check "
+                            "(no win lines received; uart_dt_pct empty)")
+        elif abs(dt) > UART_DT_MAX_PCT:
             problems.append(f"repeat {rep}: marker window deviates {dt:+.3f} % from UART "
                             f"(limit {UART_DT_MAX_PCT} %)")
         e_phases = 0.0

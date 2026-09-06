@@ -55,6 +55,14 @@ def test_uart_deviation():
     assert any("uart" in p.lower() for p in check_job(rows(dt=0.2), META, wins()))
 
 
+def test_missing_uart_cross_check_is_a_problem():
+    """An empty uart_dt_pct means no win lines arrived, so spec §6.3's duration
+    check never ran: no evidence is not a pass (unlike missing cyc/loss)."""
+    problems = check_job(rows(dt=""), META, wins())
+    assert [p for p in problems if "UART" in p] == problems != []
+    assert "repeat 0" in problems[0] and "repeat 1" in problems[1]
+
+
 def test_cycles_disagree_with_marker_duration():
     # 300000 cycles at 150 MHz = 2000 us, matches; 310000 = 2066.7 us, 3.3 % off
     assert check_job(rows(fwd_cyc=300000.0), META, wins()) == []
