@@ -1,0 +1,8 @@
+[Unit]
+Description=Notify hook for %i failure
+
+[Service]
+Type=oneshot
+User=rigd
+Environment=RIG_CONFIG=/etc/odt-rig/rigd.toml
+ExecStart=/opt/odt-energy-rig/.venv/bin/python -c "from rig.config import load_config; from rig.notify import Notifier; import logging; Notifier(load_config().notify_hook, logging.getLogger('notify'), debounce_s=0).fire('daemon-down', 'rigd', '%i failed; restarts exhausted')"

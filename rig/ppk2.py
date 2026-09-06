@@ -6,15 +6,16 @@ eingeschaltet; der Context-Manager schaltet ihn auf jedem Pfad wieder ab.
 from __future__ import annotations
 
 import contextlib
+import logging
 import time
 
 import numpy as np
 from ppk2_api.ppk2_api import PPK2_MP
 
 from . import devices
+from .analysis import DT_S, SAMPLE_RATE_HZ, channel, edges, energy_mJ  # noqa: F401  (re-exported for drift.py / smoke_ppk2.py)
 
-SAMPLE_RATE_HZ = 100_000  # PPK2 misst fest mit 100 kSa/s -> 10 us pro Sample
-DT_S = 1.0 / SAMPLE_RATE_HZ
+log = logging.getLogger(__name__)
 
 
 class _PPK2(PPK2_MP):
@@ -46,12 +47,21 @@ class Ppk2Rig:
 
     def open(self) -> "Ppk2Rig":
         self.dev = _PPK2(self.port, timeout=1, write_timeout=1, exclusive=True)
-        self._drain()
-        self._read_modifiers()            # Kalibrierdaten aus dem Geraet holen
-        self.dev.use_source_meter()       # Topologie-Entscheidung: Source Meter
-        self.dev.toggle_DUT_power("OFF")  # Regel 1: Ausgang aus
-        self._output_on = False
-        self.dev.set_source_voltage(self.vdd_mv)
+        try:
+            self._drain()
+            # Regel 1 zuerst: das DUT kann aus einer abgebrochenen Sitzung noch
+            # versorgt sein. Alles danach (Kalibrierdaten!) darf scheitern, ohne
+            # dass es angeschaltet bleibt.
+            self.dev.toggle_DUT_power("OFF")
+            self._output_on = False
+            self._read_modifiers()            # Kalibrierdaten aus dem Geraet holen
+            self.dev.use_source_meter()       # Topologie-Entscheidung: Source Meter
+            self.dev.toggle_DUT_power("OFF")  # Regel 1: nach dem Topologiewechsel erneut
+            self._output_on = False
+            self.dev.set_source_voltage(self.vdd_mv)
+        except BaseException:                 # auch KeyboardInterrupt: kein offener Port,
+            self.close()                      # kein versorgtes DUT, kein __exit__ noetig
+            raise
         return self
 
     def _drain(self) -> None:
@@ -97,12 +107,17 @@ class Ppk2Rig:
         # Hintergrund-Thread), dann den Ausgang abschalten, dann den Port zu.
         with contextlib.suppress(Exception):
             self.dev.stop_measuring()
-        with contextlib.suppress(Exception):
+        try:
             self.dev.toggle_DUT_power("OFF")
+        except Exception as e:                # noqa: BLE001 - Abbau laeuft weiter,
+            # aber lautlos darf das nicht sein: beim handgestarteten rig-run merkt
+            # sonst niemand, dass das DUT versorgt bleibt. _output_on bleibt stehen.
+            log.warning("PPK2 output OFF failed: %s -- DUT may still be powered", e)
+        else:
+            self._output_on = False
         with contextlib.suppress(Exception):
             self.dev.ser.close()
         self.dev = None
-        self._output_on = False
 
     def __enter__(self) -> "Ppk2Rig":
         return self.open()
@@ -167,19 +182,3 @@ class Ppk2Rig:
         # Integrale sauberer als ein zufaellig langes.
         return (np.asarray(cur[:target], dtype=float),
                 np.asarray(bits[:target], dtype=np.uint8))
-
-
-def channel(bits: np.ndarray, n: int) -> np.ndarray:
-    """Logic-Kanal Dn als 0/1-Array."""
-    return ((bits >> n) & 1).astype(np.uint8)
-
-
-def edges(chan: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Indizes der steigenden und fallenden Flanken eines 0/1-Kanals."""
-    d = np.diff(chan.astype(np.int8))
-    return np.flatnonzero(d > 0) + 1, np.flatnonzero(d < 0) + 1
-
-
-def energy_mJ(current_uA: np.ndarray, vdd_v: float = 3.3, dt_s: float = DT_S) -> float:
-    """E = V * integral(I dt) ueber das uebergebene Fenster, in mJ."""
-    return float(vdd_v * np.sum(current_uA) * 1e-6 * dt_s * 1e3)

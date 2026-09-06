@@ -1,0 +1,66 @@
+import numpy as np
+import tomllib
+
+from rig import analysis as A
+from rig import results as R
+from rig.synth import MARKERS, build_period
+
+
+def _results(n=3):
+    cur, bits = build_period()
+    # Prepend idle period so the first window has a proper rise edge
+    idle_samples = 5000
+    cur = np.concatenate([[20000.0] * idle_samples, cur])
+    bits = np.concatenate([[0] * idle_samples, bits])
+    cur, bits = np.tile(cur, 3), np.tile(bits, 3)
+    return [A.analyze_repeat(cur * (1 + 0.01 * i), bits, MARKERS, 10, i, 50000 + i * 60)
+            for i in range(n)]
+
+
+def test_energy_rows_layout():
+    rows = R.energy_rows(_results())
+    phases = ["window", "forward", "backward", "optim"]
+    assert len(rows) == 4 * (3 + 1)
+    assert [r["phase"] for r in rows[:4]] == phases
+    assert rows[0]["repeat"] == 0 and rows[0]["schema"] == 1
+    assert rows[-4]["repeat"] == "agg"
+    win = rows[0]
+    assert win["n"] == 3 and win["e_step_uJ"] == win["e_uJ"] / 10
+    fwd = rows[1]
+    assert fwd["n"] == 10 and fwd["e_step_uJ"] == fwd["e_uJ"] and fwd["uart_dt_pct"] == ""
+
+
+def test_energy_csv_roundtrip(tmp_path):
+    p = tmp_path / "energy.csv"
+    R.write_energy_csv(p, _results())
+    text = p.read_text().splitlines()
+    assert text[0].split(",") == R.ENERGY_COLUMNS
+    rows = R.read_energy_csv(p)
+    assert rows[0]["schema"] == 1 and isinstance(rows[0]["e_uJ"], float)
+    assert rows[-1]["repeat"] == "agg" and rows[-1]["phase"] == "optim"
+
+
+def test_uart_warning_threshold():
+    rs = _results()
+    assert R.uart_warnings(rs[:1]) == []             # 0.00 %
+    warns = R.uart_warnings(rs)                      # repeat 2 deviates ~0.24 %
+    assert any("repeat 2" in w for w in warns)
+
+
+def test_uart_csv(tmp_path):
+    p = tmp_path / "uart.csv"
+    R.write_uart_csv(p, [(0, "win,1,10,50038,7505710"), (1, "junk, with, commas")])
+    lines = p.read_text().splitlines()
+    assert lines[0] == "repeat,line"
+    assert lines[1] == '0,"win,1,10,50038,7505710"'
+
+
+def test_trace_and_meta(tmp_path):
+    cur, bits = build_period()
+    R.write_trace(tmp_path / "trace_0.npz", cur, bits)
+    z = np.load(tmp_path / "trace_0.npz")
+    assert z["current_uA"].dtype == np.float32 and z["bits"].dtype == np.uint8
+    assert float(z["dt_s"]) == A.DT_S
+    R.write_meta(tmp_path / "meta.toml", {"chip": "rp2350", "wiring": 1, "band": None})
+    meta = tomllib.loads((tmp_path / "meta.toml").read_text())
+    assert meta == {"chip": "rp2350", "wiring": 1}   # None values are dropped

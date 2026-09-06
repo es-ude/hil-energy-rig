@@ -1,0 +1,180 @@
+import os
+import pathlib
+import pwd
+
+import numpy as np
+import pytest
+
+from rig import analysis as A
+from rig import ctl
+from rig import results as R
+from rig.spool import Spool, read_job
+from rig.synth import MARKERS, build_period
+
+REG = '''
+[rig-f]
+dut = "rp2350"
+probe_serial = "P"
+ppk2_serial = "K"
+wiring = 1
+backend = "fake"
+'''
+MANIFEST = '''
+[firmware]
+elf = "fw.elf"
+git_sha = "abc"
+config_id = "c"
+[rig]
+dut = "rp2350"
+[measurement]
+n_steps = 10
+repeats = 1
+timeout_s = 60
+'''
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    (tmp_path / "rigs.toml").write_text(REG)
+    cfg = tmp_path / "rigd.toml"
+    cfg.write_text(f'spool = "{tmp_path / "spool"}"\nregistry = "{tmp_path / "rigs.toml"}"\n'
+                   f'log = "{tmp_path / "rigd.log"}"\n')
+    monkeypatch.setenv("RIG_CONFIG", str(cfg))
+    monkeypatch.setattr(ctl, "current_user", lambda: "leo")
+    spool = Spool(tmp_path / "spool")
+    spool.ensure_layout()
+    return spool
+
+
+def bundle(spool: Spool, name="b") -> pathlib.Path:
+    b = spool.staging / "leo" / name
+    b.mkdir(parents=True)
+    (b / "manifest.toml").write_text(MANIFEST)
+    (b / "fw.elf").write_bytes(b"\x7fELF")
+    return b
+
+
+def test_submit_and_list(env, capsys):
+    b = bundle(env)
+    assert ctl.main(["submit", str(b)]) == 0
+    jid = capsys.readouterr().out.strip()
+    assert jid.split("-")[2] == "leo"
+    assert (env.queue / jid / "fw.elf").exists()
+    assert ctl.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert "queued" in out and jid in out
+
+
+def test_submit_invalid(env, capsys):
+    b = bundle(env)
+    (b / "fw.elf").unlink()
+    assert ctl.main(["submit", str(b)]) == 2
+    assert "fw.elf" in capsys.readouterr().err
+    assert b.exists()                       # nothing moved
+
+
+def test_status_and_cancel_queued(env, capsys):
+    ctl.main(["submit", str(bundle(env))])
+    jid = capsys.readouterr().out.strip()
+    assert ctl.main(["status", jid]) == 0
+    assert "queued" in capsys.readouterr().out
+    assert ctl.main(["cancel", jid]) == 0
+    assert (env.failed / jid / "error.txt").exists()
+    assert ctl.main(["status", jid]) == 0
+    out = capsys.readouterr().out
+    assert "failed" in out and "canceled" in out
+
+
+def test_cancel_running_writes_request(env, capsys):
+    ctl.main(["submit", str(bundle(env))])
+    jid = capsys.readouterr().out.strip()
+    run_dir = env.claim(jid, "rig-f", wiring=1)
+    assert ctl.main(["cancel", jid]) == 0
+    assert env.cancel_requested(run_dir) is not None
+
+
+def test_cancel_foreign_job_needs_force(env, capsys, monkeypatch):
+    ctl.main(["submit", str(bundle(env))])
+    jid = capsys.readouterr().out.strip()
+    monkeypatch.setattr(ctl, "current_user", lambda: "someone")
+    assert ctl.main(["cancel", jid]) == 1
+    assert "leo" in capsys.readouterr().err
+    assert ctl.main(["cancel", "--force", jid]) == 0
+
+
+def test_status_unknown(env, capsys):
+    assert ctl.main(["status", "nope"]) == 1
+
+
+def _write_energy_csv(path: pathlib.Path, repeats=2):
+    """A synthetic trace that hits the selftest bands exactly (see test_results)."""
+    cur, bits = build_period()
+    idle = np.zeros(5000, dtype=np.uint8)
+    cur = np.concatenate([np.full(5000, 20000.0), cur])
+    bits = np.concatenate([idle, bits])
+    cur, bits = np.tile(cur, 3), np.tile(bits, 3)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    R.write_energy_csv(path, [A.analyze_repeat(cur, bits, MARKERS, 10, i, 50000)
+                              for i in range(repeats)])
+
+
+def _fake_daemon(spool: Spool, ok=True):
+    """One spool transition per (monkeypatched) sleep: claim, then finish."""
+    def step(_seconds):
+        if queued := spool.queued():
+            spool.claim(queued[0].job_id, "rig-f", wiring=1)
+        elif running := spool.running_jobs():
+            if ok:
+                _write_energy_csv(running[0].path / "results" / "energy.csv")
+            spool.finish("rig-f", running[0].job_id, ok, None if ok else "flash failed")
+    return step
+
+
+def _elf(tmp_path) -> str:
+    p = tmp_path / "rig_selftest.elf"
+    p.write_bytes(b"\x7fELF")
+    return str(p)
+
+
+def test_selftest_passes(env, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--repeats", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "PASSED" in out and "rig-f" in out
+
+
+def test_selftest_reports_failed_job(env, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env, ok=False))
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path)]) == 1
+    assert "flash failed" in capsys.readouterr().err
+
+
+def test_selftest_rejects_bad_repeats(env, tmp_path, capsys):
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--repeats", "0"]) == 2
+    assert "--repeats" in capsys.readouterr().err
+
+
+def test_selftest_unknown_rig_and_missing_elf(env, tmp_path, capsys):
+    assert ctl.main(["selftest", "nope", "--elf", _elf(tmp_path)]) == 2
+    assert "nope" in capsys.readouterr().err
+    assert ctl.main(["selftest", "rig-f", "--elf", str(tmp_path / "gone.elf")]) == 2
+    assert "not found" in capsys.readouterr().err
+
+
+def test_selftest_unwritable_staging_is_refused(env, tmp_path, capsys):
+    env.staging.chmod(0o500)                 # bundle build must not traceback
+    try:
+        assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path)]) == 2
+    finally:
+        env.staging.chmod(0o700)
+    assert "refused" in capsys.readouterr().err
+
+
+def test_current_user_ignores_spoofed_environment(monkeypatch):
+    """The name becomes the job dir and part of the elf path rig-run hands to
+    openocd's Tcl, so it must come from pwd, never from $USER/$LOGNAME."""
+    real = pwd.getpwuid(os.getuid()).pw_name
+    monkeypatch.setenv("LOGNAME", "pwn}; puts HACKED; {")
+    monkeypatch.setenv("USER", "pwn}; puts HACKED; {")
+    monkeypatch.setenv("LNAME", "pwn}; puts HACKED; {")
+    assert ctl.current_user() == real

@@ -1,0 +1,172 @@
+"""rigctl: the submitter's view of the queue. Reads the filesystem only."""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import os
+import pathlib
+import pwd
+import sys
+import time
+
+from .config import ConfigError, load_config
+from .manifest import ManifestError, validate_bundle
+from .registry import RegistryError, load_registry
+from .results import read_energy_csv
+from .selftest import check_selftest, write_selftest_bundle
+from .spool import ERROR_FILE, Spool, SpoolError
+
+DEFAULT_SELFTEST_ELF = (pathlib.Path(__file__).resolve().parent.parent
+                        / "firmware" / "build" / "rig_selftest.elf")
+
+
+def current_user() -> str:
+    """pwd, not getpass: getpass.getuser() trusts $LOGNAME/$USER, and this name
+    becomes the job id, the job directory and thus part of the elf path that
+    rig-run interpolates into openocd's Tcl."""
+    return pwd.getpwuid(os.getuid()).pw_name
+
+
+def _fmt(info) -> str:
+    return (f"{info.state:<8} {info.job_id:<32} {info.rig_id or '-':<8} "
+            f"{info.job.get('submitter', '?')}")
+
+
+def cmd_submit(args, cfg, spool) -> int:
+    bundle = pathlib.Path(args.bundle).resolve()
+    try:
+        validate_bundle(bundle, load_registry(cfg.registry))
+        job_id = spool.submit(bundle, current_user())
+    except (ManifestError, RegistryError, SpoolError, OSError) as e:
+        print(f"submit refused: {e}", file=sys.stderr)
+        return 2
+    print(job_id)
+    return 0
+
+
+def cmd_list(args, cfg, spool) -> int:
+    for info in spool.queued() + spool.running_jobs() + spool.finished(args.limit):
+        print(_fmt(info))
+    return 0
+
+
+def cmd_status(args, cfg, spool) -> int:
+    info = spool.find(args.job_id)
+    if info is None:
+        print(f"unknown job {args.job_id}", file=sys.stderr)
+        return 1
+    print(_fmt(info))
+    print(f"path:      {info.path}")
+    for key in ("submitted", "started", "finished"):
+        if key in info.job:
+            print(f"{key + ':':<10} {info.job[key]}")
+    err = info.path / ERROR_FILE
+    if err.exists():
+        print("error:     " + err.read_text().strip().splitlines()[0])
+    return 0
+
+
+def cmd_cancel(args, cfg, spool) -> int:
+    info = spool.find(args.job_id)
+    if info is None:
+        print(f"unknown job {args.job_id}", file=sys.stderr)
+        return 1
+    owner = info.job.get("submitter")
+    me = current_user()
+    if owner != me and not args.force:
+        print(f"{args.job_id} belongs to {owner}, not {me}; use --force", file=sys.stderr)
+        return 1
+    note = f"canceled by {me}"
+    try:
+        if info.state == "queued":
+            spool.cancel_queued(args.job_id, note)
+        elif info.state == "running":
+            spool.request_cancel(args.job_id, note)
+        else:
+            print(f"{args.job_id} already {info.state}", file=sys.stderr)
+            return 1
+    except SpoolError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    print(f"{args.job_id}: {'canceled' if info.state == 'queued' else 'cancel requested'}")
+    return 0
+
+
+def cmd_selftest(args, cfg, spool) -> int:
+    if args.repeats < 1:
+        print(f"--repeats must be >= 1, not {args.repeats}", file=sys.stderr)
+        return 2
+    try:
+        reg = load_registry(cfg.registry)
+        entry = reg.get(args.rig_id)
+    except RegistryError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    if not args.elf.is_file():
+        print(f"selftest elf not found: {args.elf} (build firmware/ first)", file=sys.stderr)
+        return 2
+    user = current_user()
+    dest = spool.staging / user / f"selftest-{dt.datetime.now():%Y%m%d-%H%M%S}"
+    try:
+        write_selftest_bundle(dest, args.elf, entry, args.repeats)
+        validate_bundle(dest, reg)
+        job_id = spool.submit(dest, user)
+    except (ManifestError, RegistryError, SpoolError, OSError) as e:
+        print(f"selftest submit refused: {e}", file=sys.stderr)
+        return 2
+    print(f"selftest job {job_id} on {entry.rig_id}, waiting up to {args.wait}s ...")
+    t_end = time.monotonic() + args.wait
+    info = spool.find(job_id)
+    while info and info.state in ("queued", "running") and time.monotonic() < t_end:
+        time.sleep(2.0)
+        info = spool.find(job_id)
+    if info is not None and info.state in ("queued", "running"):
+        print(f"selftest gave up after {args.wait}s, job {job_id} is {info.state}",
+              file=sys.stderr)
+        return 1
+    if info is None or info.state != "done":
+        state = info.state if info else "missing"
+        err = (info.path / ERROR_FILE) if info else None
+        detail = err.read_text().strip() if err and err.exists() else ""
+        print(f"selftest {state}: {detail}", file=sys.stderr)
+        return 1
+    problems = check_selftest(read_energy_csv(info.path / "results" / "energy.csv"), entry)
+    if problems:
+        print(f"selftest FAILED on {entry.rig_id} (wiring {entry.wiring}):")
+        for p in problems:
+            print(f"  - {p}")
+        return 1
+    print(f"selftest PASSED on {entry.rig_id} (wiring {entry.wiring}): {info.path}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="rigctl")
+    ap.add_argument("--config", type=pathlib.Path, default=None)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("submit"); p.add_argument("bundle"); p.set_defaults(fn=cmd_submit)
+    p = sub.add_parser("list"); p.add_argument("--limit", type=int, default=20); p.set_defaults(fn=cmd_list)
+    p = sub.add_parser("status"); p.add_argument("job_id"); p.set_defaults(fn=cmd_status)
+    p = sub.add_parser("cancel"); p.add_argument("job_id"); p.add_argument("--force", action="store_true")
+    p.set_defaults(fn=cmd_cancel)
+    p = sub.add_parser("selftest"); p.add_argument("rig_id")
+    p.add_argument("--elf", type=pathlib.Path, default=DEFAULT_SELFTEST_ELF)
+    p.add_argument("--repeats", type=int, default=10)
+    p.add_argument("--wait", type=int, default=900)
+    p.set_defaults(fn=cmd_selftest)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    return args.fn(args, cfg, Spool(cfg.spool))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

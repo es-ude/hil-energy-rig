@@ -11,6 +11,10 @@ wheels/
 logs/*.log
 logs/*.csv
 firmware/build*/
-__pycache__/
-__pycache__/
 firmware/rig_*.elf
+
+# subagent-driven-development scratch
+.superpowers/
+
+# lokale Kopien der Deployment-Beispiele
+deploy/*.local

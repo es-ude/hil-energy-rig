@@ -15,27 +15,7 @@ import serial
 
 from rig import devices, ppk2
 from rig.logging_setup import setup
-
-DEFAULT_BAUD = 115200
-
-
-def drain(ser: serial.Serial, seconds: float = 0.3) -> int:
-    """Verwirft alles, was noch im Puffer liegt oder unterwegs ist.
-
-    Nach einem Flash-Vorgang resettet openocd das Target; es bootet und sendet
-    sein Banner, das niemand liest. Diese Bytes liegen dann im CDC-Puffer der
-    Debug Probe und tauchen beim naechsten Oeffnen als Bruchstueck vor der
-    eigentlichen Aufzeichnung auf. reset_input_buffer() allein reicht nicht --
-    es leert nur die Host-Seite in diesem Moment, nicht was noch kommt.
-
-    Wird bei stromlosem DUT aufgerufen: alles Ankommende ist dann Altlast.
-    """
-    dropped = 0
-    t_end = time.monotonic() + seconds
-    while time.monotonic() < t_end:
-        dropped += len(ser.read(4096))
-    ser.reset_input_buffer()
-    return dropped
+from rig.uart import DEFAULT_BAUD, drain, parse_tolerant
 
 
 def read_lines(port: str, baud: int, seconds: float, log,
@@ -67,30 +47,6 @@ def read_lines(port: str, baud: int, seconds: float, log,
     return lines
 
 
-def _clean(line: str) -> str:
-    """Steuerzeichen entfernen.
-
-    Beim Einschalten des DUT schwingt die UART-Leitung ein und das erste Byte
-    kippt -- beobachtet als '\x00boot' statt 'boot'. Das darf den Parser weder
-    zum Absturz bringen noch einen Phantom-Key erzeugen.
-    """
-    return "".join(c for c in line if c.isprintable()).strip()
-
-
-def parse_tolerant(lines: list[str]) -> tuple[list[dict], list[str]]:
-    """Zerlegt 'key,v1,v2,...'-Zeilen. Unpassendes landet in `rest`."""
-    parsed: list[dict] = []
-    rest: list[str] = []
-    for line in lines:
-        line = _clean(line)
-        if not line:
-            continue
-        parts = [p.strip() for p in line.split(",")]
-        if len(parts) < 2 or not parts[0]:
-            rest.append(line)
-            continue
-        parsed.append({"key": parts[0], "fields": parts[1:], "raw": line})
-    return parsed, rest
 
 
 def main() -> int:
