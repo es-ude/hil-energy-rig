@@ -186,7 +186,16 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as e:
         print(str(e), file=sys.stderr)
         return 2
-    return args.fn(args, cfg, Spool(cfg.spool))
+    try:
+        return args.fn(args, cfg, Spool(cfg.spool))
+    except PermissionError as e:
+        # Spool dirs are 2770 root:rigusers (spec §7). Not being in the group
+        # yet (or a login older than the usermod) is the everyday cause.
+        print(f"no access to the spool: {e}\n"
+              "you need to be in group rigusers (ask the admin), and the group only "
+              "applies to sessions started after that: log out and back in.",
+              file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

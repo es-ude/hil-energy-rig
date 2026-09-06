@@ -220,3 +220,13 @@ def test_selftest_default_elf_is_per_dut(env, tmp_path, capsys, monkeypatch):
     assert ctl.main(["selftest", "rig-f", "--repeats", "2"]) == 0
     jid = capsys.readouterr().out.split("selftest job ")[1].split()[0]
     assert (env.done / jid / "rig_selftest.elf").read_bytes() == b"\x7fELF2"
+
+
+def test_spool_permission_error_is_a_message_not_a_traceback(env, capsys):
+    """A user not (yet) in rigusers gets told what to do, exit 2."""
+    env.queue.chmod(0o000)
+    try:
+        assert ctl.main(["list"]) == 2
+    finally:
+        env.queue.chmod(0o700)
+    assert "rigusers" in capsys.readouterr().err
