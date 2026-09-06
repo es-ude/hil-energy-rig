@@ -10,10 +10,10 @@ import tomli_w
 
 from .analysis import DT_S, WINDOW, RepeatResult, aggregate
 
-SCHEMA = 1
+SCHEMA = 2                     # 2 (2026-09-06): + cyc, per-occurrence DWT cycles
 UART_DT_WARN_PCT = 0.1
 ENERGY_COLUMNS = ["schema", "repeat", "phase", "n", "t_us", "e_uJ", "i_uA",
-                  "e_step_uJ", "uart_dt_pct"]
+                  "e_step_uJ", "uart_dt_pct", "cyc"]
 
 
 def _fmt(x: float) -> float | str:
@@ -24,12 +24,14 @@ def _rows_for(r: RepeatResult, label) -> list[dict]:
     rows = [{
         "schema": SCHEMA, "repeat": label, "phase": WINDOW, "n": r.windows,
         "t_us": r.t_window_us, "e_uJ": r.e_window_uJ, "i_uA": r.i_mean_uA,
-        "e_step_uJ": r.e_step_uJ, "uart_dt_pct": _fmt(r.uart_dt_pct)}]
+        "e_step_uJ": r.e_step_uJ, "uart_dt_pct": _fmt(r.uart_dt_pct),
+        "cyc": _fmt(r.cyc.get(WINDOW, float("nan")))}]
     for name, p in r.phases.items():
         rows.append({
             "schema": SCHEMA, "repeat": label, "phase": name, "n": p.n,
             "t_us": _fmt(p.t_us), "e_uJ": _fmt(p.e_uJ), "i_uA": _fmt(p.i_uA),
-            "e_step_uJ": _fmt(p.e_uJ), "uart_dt_pct": ""})
+            "e_step_uJ": _fmt(p.e_uJ), "uart_dt_pct": "",
+            "cyc": _fmt(r.cyc.get(name, float("nan")))})
     return rows
 
 
