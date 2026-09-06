@@ -81,3 +81,10 @@ def test_staging_user_dir_is_private(tmp_path):
     finally:
         os.umask(old)
     assert stat.S_IMODE(os.stat(tmp_path / "staging" / "leo").st_mode) == 0o700
+
+
+def test_spread_limit_is_tight():
+    """A real run spreads 0.03-0.05 %; 0.2 % must already fail."""
+    e = tuple(150.0 * (1 + 0.004 * (i % 2)) for i in range(10))   # pstdev/median = 0.2 %
+    assert any("spread" in p for p in check_selftest(rows(e_steps=e), ENTRY))
+    assert check_selftest(rows(), ENTRY) == []

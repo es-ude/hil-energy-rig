@@ -7,4 +7,9 @@ probe_serial = "E664A836A367AF37"
 ppk2_serial  = "E0BC5A859854"
 wiring       = 1
 logic_map    = { d0 = "GP2", d1 = "GP3", d2 = "GP4", d3 = "GP5" }
+# rigctl selftest: E_step median must fall in this band. rig_selftest on this
+# Pico 2 measured 308-311 uJ across days (2026-09-01/06), 0.02-0.05 % spread
+# within a run; +-1.5 % around 310 leaves room for day-to-day, not for a
+# rewiring error (a missing phase is >= 10 %).
+selftest_e_step_uJ = [305.0, 315.0]
 notes        = "Pico 2, 3V3 pin 36 -> PPK2 VOUT + logic VCC, built 2026-09-01"

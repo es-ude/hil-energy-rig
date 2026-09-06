@@ -15,7 +15,7 @@ EXPECTED_T_US = {"forward": 2000.0, "backward": 2500.0, "optim": 500.0}
 STEPS_PER_WINDOW = 10
 SECONDS_PER_REPEAT = 3.0
 T_TOL_PCT = 1.0
-SPREAD_TOL_PCT = 0.5
+SPREAD_TOL_PCT = 0.1     # observed 0.03-0.05 % on rig-a (2026-09-06)
 
 
 def check_selftest(rows: list[dict], entry: RigEntry) -> list[str]:

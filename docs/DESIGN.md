@@ -274,9 +274,15 @@ Three tiers; only one needs hardware:
    fired).
 3. **Hardware selftest as sentinel:** the `rig_selftest` firmware is the
    canonical reference job: known phase durations (2000/2500/500 µs), known
-   energy bands (repeat spread 0.02–0.04 %). `rigctl selftest rig-a` checks a
-   rig against these bands — acceptance test after every rewiring
-   (`wiring` bump) and drift watchdog in one.
+   energy bands. `rigctl selftest rig-a` checks a rig against these bands —
+   acceptance test after every rewiring (`wiring` bump) and drift watchdog
+   in one. Measured on rig-a through the daemon (2026-09-06, three runs of
+   10 repeats): phases exactly 2000.0/2500.0/500.0 µs, 10 intervals per
+   window, UART cross-check +0.004 %, E_step medians 309.8 / 310.6 / 310.6 µJ
+   with 0.045 / 0.037 / 0.021 % spread within a run (first run after
+   power-up reads ~0.25 % low). `SPREAD_TOL_PCT` is 0.1 %, the registry band
+   for rig-a `[305, 315]` µJ (±1.5 % around 310; 2026-09-01 hand runs gave
+   308.0 and 310.9).
 
 ## 9. Open items
 
