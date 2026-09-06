@@ -232,15 +232,17 @@ def test_spool_permission_error_is_a_message_not_a_traceback(env, capsys):
     assert "rigusers" in capsys.readouterr().err
 
 
+META_TOML = ('steps_per_window = 10\nsys_clk_khz = 150000\nbatch = 1\n'
+             '[markers]\nwindow = "D0"\nforward = "D1"\nbackward = "D2"\noptim = "D3"\n')
+
+
 def test_check_passes_on_done_job(env, capsys):
     ctl.main(["submit", str(bundle(env))])
     jid = capsys.readouterr().out.strip()
     env.claim(jid, "rig-f", wiring=1)
     d = env.finish("rig-f", jid, ok=True)
     _write_energy_csv(d / "results" / "energy.csv")
-    (d / "results" / "meta.toml").write_text(
-        'steps_per_window = 10\nsys_clk_khz = 150000\nbatch = 1\n'
-        '[markers]\nwindow = "D0"\nforward = "D1"\nbackward = "D2"\noptim = "D3"\n')
+    (d / "results" / "meta.toml").write_text(META_TOML)
     (d / "results" / "uart.csv").write_text("repeat,line\n")
     assert ctl.main(["check", jid]) == 0
     assert "check PASSED" in capsys.readouterr().out
@@ -253,4 +255,33 @@ def test_check_reports_problems_and_unknown(env, capsys):
     env.claim(jid, "rig-f", wiring=1)
     env.finish("rig-f", jid, ok=False, error="x")
     assert ctl.main(["check", jid]) == 1
-    assert "failed" in capsys.readouterr().out
+    assert "job is failed" in capsys.readouterr().out
+
+
+def _done_job_with_results(env, capsys, name, meta: str) -> tuple[str, pathlib.Path]:
+    ctl.main(["submit", str(bundle(env, name))])
+    jid = capsys.readouterr().out.strip()
+    env.claim(jid, "rig-f", wiring=1)
+    d = env.finish("rig-f", jid, ok=True)
+    _write_energy_csv(d / "results" / "energy.csv")
+    (d / "results" / "meta.toml").write_text(meta)
+    return jid, d
+
+
+def test_check_lists_problems_of_an_implausible_job(env, capsys):
+    """batch = 8 wants 80 forward passes per window, the trace has 10."""
+    jid, _ = _done_job_with_results(env, capsys, "b8", META_TOML.replace("batch = 1", "batch = 8"))
+    assert ctl.main(["check", jid]) == 1
+    out = capsys.readouterr().out
+    assert f"check FAILED for {jid}:" in out and "forward: 10 per window, expected 80" in out
+
+
+def test_check_on_corrupt_results_is_a_message_not_a_traceback(env, capsys):
+    """Same norm as the spool permission error: a broken results file must not
+    escape as a traceback. An empty repeat cell used to reach sorted()."""
+    jid, d = _done_job_with_results(env, capsys, "bad", META_TOML)
+    energy = d / "results" / "energy.csv"
+    energy.write_text(energy.read_text() + "2,,window,3,1,1,1,1,,\n")
+    (d / "results" / "uart.csv").write_text('repeat,line\n0,"win,0,10,1,2"\n0\n')
+    assert ctl.main(["check", jid]) == 1
+    assert "cannot read results" in capsys.readouterr().err

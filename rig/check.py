@@ -18,8 +18,13 @@ def read_uart_csv(path: pathlib.Path) -> dict[int, list[WinLine]]:
     by_rep: dict[int, list[str]] = {}
     with path.open(newline="") as fh:
         for row in csv.DictReader(fh):
+            # A short row gives None for the missing cells (DictReader), a long one
+            # a list under restkey: skip both, a truncated uart.csv is not a crash.
+            line = row.get("line")
+            if not isinstance(line, str):
+                continue
             try:
-                by_rep.setdefault(int(row["repeat"]), []).append(row["line"])
+                by_rep.setdefault(int(row["repeat"]), []).append(line)
             except (KeyError, TypeError, ValueError):
                 continue
     return {rep: parse_wins(lines) for rep, lines in by_rep.items()}

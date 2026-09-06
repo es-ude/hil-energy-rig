@@ -1,4 +1,4 @@
-from rig.check import check_job
+from rig.check import check_job, read_uart_csv
 from rig.uart import WinLine
 
 META = {"markers": {"window": "D0", "forward": "D1", "backward": "D2", "optim": "D3"},
@@ -79,3 +79,30 @@ def test_loss_must_decrease():
 def test_energy_balance():
     # phases: 80*124.5 + 80*154.1 + 10*30.9 = 22597 uJ vs window 8*e_win
     assert any("balance" in p for p in check_job(rows(e_win=2700.0), META, wins()))
+
+
+UART_CSV = '''repeat,line
+0,"win,0,10,412345,61851750,loss=1.8"
+1,"win,0,10,412300,61851000,loss=2.0"
+0,"win,1,10,412350,61851800,loss=1.5"
+0,"win,2,10,412360,61851900,loss=2.5"
+0,noise
+x,"win,9,10,1,2"
+0
+'''
+
+
+def test_read_uart_csv_groups_by_repeat_keeps_order_and_skips_junk(tmp_path):
+    """Junk lines, an unparsable repeat and a truncated row (line cell missing,
+    DictReader -> None) are dropped instead of raising."""
+    p = tmp_path / "uart.csv"
+    p.write_text(UART_CSV)
+    out = read_uart_csv(p)
+    assert sorted(out) == [0, 1]
+    assert [w.nr for w in out[0]] == [0, 1, 2]         # file order
+    assert [w.loss for w in out[0]] == [1.8, 1.5, 2.5]
+    assert len(out[1]) == 1 and out[1][0].us == 412300
+    # feeds check_job unchanged: repeat 0's loss rose, repeat 1 has too few windows
+    problems = check_job(rows(), META, out)
+    assert [p for p in problems if "loss" in p] == problems != []
+    assert "repeat 0" in problems[0]

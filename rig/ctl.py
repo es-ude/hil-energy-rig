@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime as dt
 import os
 import pathlib
@@ -178,7 +179,9 @@ def cmd_check(args, cfg, spool) -> int:
         meta = tomllib.loads((res / "meta.toml").read_text())
         wins = read_uart_csv(res / "uart.csv") if (res / "uart.csv").exists() else {}
         problems = check_job(rows, meta, wins)
-    except (OSError, ValueError, KeyError) as e:
+    except (OSError, csv.Error, ValueError, TypeError, KeyError) as e:
+        # A corrupt results file is a message, not a traceback: an empty repeat cell
+        # makes check_job's sorted() raise TypeError, a truncated line csv.Error.
         print(f"check: cannot read results of {args.job_id}: {e}", file=sys.stderr)
         return 1
     if problems:
