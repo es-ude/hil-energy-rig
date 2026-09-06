@@ -1,6 +1,7 @@
 import dataclasses
 import datetime as dt
 import logging
+import os
 import time
 
 import pytest
@@ -315,3 +316,33 @@ def test_unclaimable_job_is_failed_and_the_next_one_runs(world):
     assert spool.find(a).state == "failed"
     assert "claim failed" in (spool.failed / a / "error.txt").read_text()
     assert spool.find(b).state == "running" and d.running["rig-f"].job_id == b
+
+
+def _old_trace(spool, jid_name="old"):
+    b = spool.staging / "leo" / jid_name
+    b.mkdir(parents=True)
+    (b / "manifest.toml").write_text(MANIFEST.format(timeout=60))
+    (b / "fw.elf").write_bytes(b"\x7fELF")
+    jid = spool.submit(b, "leo")
+    spool.claim(jid, "rig-f", wiring=1)
+    d = spool.finish("rig-f", jid, ok=True)
+    (d / "results").mkdir()
+    p = d / "results" / "trace_0.npz"
+    p.write_bytes(b"x")
+    os.utime(p, (0, 0))
+    return p
+
+
+def test_health_sweep_prunes_old_traces(world):
+    d, spool, hook, _ = world
+    p = _old_trace(spool)
+    d.health_sweep()
+    assert not p.exists()
+
+
+def test_retention_zero_keeps_traces(world):
+    d, spool, hook, _ = world
+    d.cfg = dataclasses.replace(d.cfg, trace_retention_days=0)
+    p = _old_trace(spool)
+    d.health_sweep()
+    assert p.exists()

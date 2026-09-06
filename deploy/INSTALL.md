@@ -44,6 +44,11 @@ rsync -a ws:/srv/rig/spool/done/<job-id>/results/ ./results/
 `rigd --once` recovers stale jobs from `running/` and runs one health check over
 every rig, then exits -- it never claims a job, so it is safe to run by hand.
 
+Raw traces in `done/` and `failed/` are pruned by `rigd` after
+`trace_retention_days` (rigd.toml, default 30); nothing else is ever deleted,
+so `du -sh /srv/rig/spool/done` grows slowly but forever. Archive or remove
+old job directories by hand when that matters.
+
 Add `/opt/odt-energy-rig/.venv/bin` to `PATH` in `/etc/profile.d/odt-rig.sh` so `rigctl` works bare.
 
 Acceptance after every rewiring: `rigctl selftest rig-a` (bump `wiring` in the registry first).

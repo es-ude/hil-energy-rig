@@ -67,3 +67,10 @@ def test_bad_toml():
 def test_load_unreadable(tmp_path):
     with pytest.raises(ConfigError, match="rigd.toml"):
         load_config(tmp_path)
+
+
+def test_trace_retention_default_and_override():
+    assert parse_config(TEXT).trace_retention_days == 30.0
+    assert parse_config(TEXT + "\ntrace_retention_days = 0\n").trace_retention_days == 0.0
+    with pytest.raises(ConfigError, match="trace_retention_days"):
+        parse_config(TEXT + "\ntrace_retention_days = -1\n")

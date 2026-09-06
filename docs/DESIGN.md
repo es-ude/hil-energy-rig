@@ -93,6 +93,13 @@ signal `rigd`'s processes directly.
 
 Job-ID: `YYYYMMDD-HHMMSS-<user>-<4hex>` — sortable, so FIFO comes for free.
 
+**Retention:** job directories in `done/` and `failed/` are kept; only the
+raw traces (`results/trace_<n>.npz`, the one thing that grows — some hundred
+MB per day at 100 kS/s) are deleted by `rigd`'s health sweep once older than
+`trace_retention_days` (rigd.toml, default 30, 0 = keep forever). Submitters
+who need the raw evidence rsync it out within that window. `energy.csv`,
+`meta.toml`, `uart.csv` and `run.log` stay, so every job remains auditable.
+
 Two files with distinct authorship in every bundle:
 
 ```toml
@@ -143,8 +150,8 @@ results/
   energy.csv       # per repeat × phase + aggregate; versioned header (schema=1);
                    # column layout provisional until #419 pins it
   uart.csv         # raw UART lines
-  trace_<n>.npz    # per repeat: current samples + digital bits (raw evidence,
-                   # kept by default)
+  trace_<n>.npz    # per repeat: current samples + digital bits (raw evidence;
+                   # deleted by rigd after trace_retention_days, default 30)
   meta.toml        # detected chip, serials used, sys_clk, ppk2-api version,
                    # wiring, timestamps
   run.log

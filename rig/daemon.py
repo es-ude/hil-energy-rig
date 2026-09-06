@@ -115,6 +115,21 @@ class Daemon:
             if rig_id in self.running:
                 continue          # health() opens the PPK2; never touch a rig mid-run
             self._healthy(rig_id, now)
+        self._prune_traces()
+
+    def _prune_traces(self) -> None:
+        """Retention rides on the health sweep: same cadence, same 'nothing
+        else to do' moment, no extra timer to deploy."""
+        days = self.cfg.trace_retention_days
+        if days <= 0:
+            return
+        try:
+            n = self.spool.prune_traces(days * 86400)
+        except OSError as e:
+            self.log.error("trace retention sweep failed: %s", e)
+            return
+        if n:
+            self.log.info("retention: removed %d raw traces older than %g days", n, days)
 
     # -- one iteration -----------------------------------------------------
 

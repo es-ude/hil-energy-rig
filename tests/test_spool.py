@@ -228,3 +228,43 @@ def test_submit_rename_failure_reports_and_cleans_up(spool, monkeypatch):
     with pytest.raises(SpoolError, match="Permission denied"):
         spool.submit(b, "leo", NOW)
     assert not (b / "job.toml").exists()
+
+
+# -- retention: raw traces are the only thing that grows ----------------------
+
+def _finished_job(spool, name, state, age_s):
+    jid = spool.submit(make_bundle(spool.root, name), "leo",
+                       NOW + dt.timedelta(seconds=len(name)))
+    spool.claim(jid, "rig-a", wiring=1)
+    d = spool.finish("rig-a", jid, ok=(state == "done"), error=None if state == "done" else "x")
+    res = d / "results"
+    res.mkdir()
+    for f in ("trace_0.npz", "trace_1.npz", "energy.csv", "meta.toml", "run.log"):
+        (res / f).write_bytes(b"x")
+    old = 1_700_000_000.0 - age_s
+    for f in res.iterdir():
+        os.utime(f, (old, old))
+    return d
+
+
+def test_prune_traces_deletes_only_old_raw_traces(spool):
+    old_done = _finished_job(spool, "a", "done", age_s=40 * 86400)
+    old_failed = _finished_job(spool, "bb", "failed", age_s=40 * 86400)
+    fresh = _finished_job(spool, "ccc", "done", age_s=1 * 86400)
+    n = spool.prune_traces(max_age_s=30 * 86400, now=1_700_000_000.0)
+    assert n == 4
+    for d in (old_done, old_failed):
+        assert not list((d / "results").glob("trace_*.npz"))
+        assert {f.name for f in (d / "results").iterdir()} == {"energy.csv", "meta.toml", "run.log"}
+    assert len(list((fresh / "results").glob("trace_*.npz"))) == 2
+    assert spool.prune_traces(max_age_s=30 * 86400, now=1_700_000_000.0) == 0
+
+
+def test_prune_traces_ignores_running_and_queued(spool):
+    jid = spool.submit(make_bundle(spool.root), "leo", NOW)
+    run_dir = spool.claim(jid, "rig-a", wiring=1)
+    (run_dir / "results").mkdir()
+    (run_dir / "results" / "trace_0.npz").write_bytes(b"x")
+    os.utime(run_dir / "results" / "trace_0.npz", (0, 0))
+    assert spool.prune_traces(max_age_s=1, now=1_700_000_000.0) == 0
+    assert (run_dir / "results" / "trace_0.npz").exists()

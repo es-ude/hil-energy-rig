@@ -15,6 +15,7 @@ import pathlib
 import re
 import secrets
 import stat
+import time
 import tomllib
 
 import tomli_w
@@ -26,6 +27,7 @@ STATES = ("queued", "running", "done", "failed")
 JOB_FILE = "job.toml"
 ERROR_FILE = "error.txt"
 CANCEL_FILE = "cancel.request"
+TRACE_GLOB = "results/trace_*.npz"
 
 
 class SpoolError(RuntimeError):
@@ -232,6 +234,27 @@ class Spool:
         except OSError as e:
             raise SpoolError(f"finish {job_id} on {rig_id}: {e}") from None
         return dst
+
+    # -- retention --------------------------------------------------------
+
+    def prune_traces(self, max_age_s: float, now: float | None = None) -> int:
+        """Delete raw PPK2 traces older than max_age_s from done/ and failed/.
+
+        The trace is the only thing that grows (some hundred MB per day at
+        100 kS/s); energy.csv, meta.toml, uart.csv and run.log stay, so a job
+        remains inspectable after its evidence is gone. Age = file mtime, i.e.
+        when rig-run wrote it. running/ and queue/ are never touched."""
+        now = time.time() if now is None else now
+        n = 0
+        for base in (self.done, self.failed):
+            for p in base.glob("*/" + TRACE_GLOB):
+                try:
+                    if p.is_file() and not p.is_symlink() and now - p.stat().st_mtime > max_age_s:
+                        p.unlink()
+                        n += 1
+                except OSError:
+                    continue
+        return n
 
     def cancel_queued(self, job_id: str, note: str) -> pathlib.Path:
         src = self.queue / job_id

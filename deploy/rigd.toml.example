@@ -4,6 +4,10 @@ log = "/srv/rig/logs/rigd.log"
 poll_s = 2.0
 health_retry_s = 180
 fail_streak = 3
+# Raw PPK2 traces (results/trace_<n>.npz, ~100 MB per minute of capture) are
+# deleted from done/ and failed/ after this many days; energy.csv, meta.toml,
+# uart.csv and run.log stay. 0 keeps everything.
+trace_retention_days = 30
 # The hook gets: <event> <rig> <text> as arguments and RIG_EVENT/RIG_RIG/RIG_TEXT
 # in the environment. Events: unhealthy, healthy, failures, daemon-down.
 notify_hook = "/usr/local/bin/rig-mail leo@example.org"

@@ -27,6 +27,7 @@ class Config:
     health_retry_s: float = 180.0
     notify_hook: str | None = None
     fail_streak: int = 3
+    trace_retention_days: float = 30.0      # 0 = keep raw traces forever
     rig_run: list[str] = dataclasses.field(default_factory=_default_rig_run)
 
 
@@ -44,6 +45,9 @@ def parse_config(text: str) -> Config:
             raise ConfigError("rigd.toml: rig_run must be a non-empty list of strings")
     else:
         rig_run = _default_rig_run()
+    retention = float(d.get("trace_retention_days", 30.0))
+    if retention < 0:
+        raise ConfigError("rigd.toml: trace_retention_days must be >= 0 (0 = keep forever)")
     return Config(
         spool=pathlib.Path(d["spool"]),
         registry=pathlib.Path(d["registry"]),
@@ -52,6 +56,7 @@ def parse_config(text: str) -> Config:
         health_retry_s=float(d.get("health_retry_s", 180.0)),
         notify_hook=d.get("notify_hook"),
         fail_streak=int(d.get("fail_streak", 3)),
+        trace_retention_days=retention,
         rig_run=list(rig_run),
     )
 
