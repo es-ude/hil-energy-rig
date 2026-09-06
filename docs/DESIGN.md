@@ -180,10 +180,11 @@ restart trivially correct.
   ("rigd restart during run"). Measurement runs are not resumable by design —
   partial repeats would be scientifically worthless; resubmitting costs one
   command.
-- **Notifications (channel: mail):** a configurable **notify hook** in
-  `rigd.toml` — a shell command receiving event type + rig + short text, so
-  the channel lives in config, not code (default example: `sendmail` to Leo;
-  which relay works from the uni network is a deployment detail). Debounced:
+- **Notifications:** a configurable **notify hook** in `rigd.toml` — a shell
+  command receiving event type + rig + short text, so the channel lives in
+  config, not code. Shipped hooks: `rig-telegram` (default; a bot token and a
+  chat id, no mail infrastructure) and `rig-mail` (sendmail/msmtp, needs a
+  relay the uni network accepts). Debounced:
   one message per healthy→unhealthy transition, not per retry; also fired on
   job-failure streaks. `rigd` cannot report its own death: systemd
   `OnFailure=rig-notify@%n.service` fires the same hook when restarts are
@@ -302,7 +303,9 @@ Three tiers; only one needs hardware:
    (the future Pico-1 soft-float contrast rig uses the former).
 4. Probe firmware 1.0.1: openocd reports a "low-performance workaround" —
    update is a nice-to-have.
-5. Mail delivery path from the workstation (local postfix vs. uni mailhub).
+5. Mail delivery path from the workstation — **sidestepped 2026-09-06**:
+   notifications go through Telegram (`deploy/rig-telegram`); `rig-mail`
+   stays as the alternative if a relay ever becomes available.
 6. Final `energy.csv` column layout: pinned by the #419 firmware work.
 
 ## 10. Out of scope

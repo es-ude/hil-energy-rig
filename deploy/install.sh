@@ -91,6 +91,7 @@ udevadm control --reload-rules && udevadm trigger
 step "systemd, notify hook, PATH"
 install -m 644 "$SRC"/deploy/systemd/*.service /etc/systemd/system/
 install -m 755 "$SRC/deploy/rig-mail" /usr/local/bin/rig-mail
+install -m 755 "$SRC/deploy/rig-telegram" /usr/local/bin/rig-telegram
 install -m 644 "$SRC/deploy/odt-rig.sh" /etc/profile.d/odt-rig.sh
 systemctl daemon-reload
 systemctl enable --now rigd

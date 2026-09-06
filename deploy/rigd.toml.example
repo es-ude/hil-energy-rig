@@ -10,5 +10,9 @@ fail_streak = 3
 trace_retention_days = 30
 # The hook gets: <event> <rig> <text> as arguments and RIG_EVENT/RIG_RIG/RIG_TEXT
 # in the environment. Events: unhealthy, healthy, failures, daemon-down.
-notify_hook = "/usr/local/bin/rig-mail leo@example.org"
+# Telegram (deploy/rig-telegram): bot token in /etc/odt-rig/telegram.token,
+# first argument is the chat id from `rig-telegram --chat-ids`.
+notify_hook = "/usr/local/bin/rig-telegram 123456789"
+# Mail alternative (deploy/rig-mail, needs a sendmail/msmtp on the host):
+# notify_hook = "/usr/local/bin/rig-mail leo@example.org"
 rig_run = ["/opt/odt-energy-rig/.venv/bin/rig-run"]

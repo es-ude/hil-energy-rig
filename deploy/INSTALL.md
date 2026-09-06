@@ -42,23 +42,44 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 sudo install -m 644 deploy/systemd/*.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now rigd
 
-# notify hook (rigd.toml notify_hook = "/usr/local/bin/rig-mail <recipient>")
+# notify hooks (rigd.toml notify_hook)
+sudo install -m 755 deploy/rig-telegram /usr/local/bin/rig-telegram
 sudo install -m 755 deploy/rig-mail /usr/local/bin/rig-mail
 ```
 
-Mail path: `rig-mail` pipes an RFC-822 message into the first of `sendmail`
-or `msmtp` it finds, and exits non-zero when neither exists or the transport
-fails (rigd only counts rc 0 as delivered). Either install postfix with the
-uni mailhub as `relayhost` (satellite setup, no local delivery), or the
-lighter `msmtp-mta` with a system-wide `/etc/msmtprc` pointing at the
-mailhub. Both provide `sendmail`. Test the full chain from the daemon's
-identity, including the `daemon-down` path:
+## Notifications
 
-```sh
-sudo -u rigd env RIG_CONFIG=/etc/odt-rig/rigd.toml \
-    /usr/local/bin/rig-mail leo@example.org healthy rig-a "install test"; echo rc=$?
-sudo systemctl start rig-notify@test.service      # must land in the inbox
-```
+`rigd` calls the `notify_hook` from rigd.toml with `<event> <rig> <text>`;
+only exit 0 counts as delivered. Two hooks ship, pick one.
+
+**Telegram (default, no mail infrastructure needed).** Once:
+
+1. In Telegram, talk to `@BotFather`, send `/newbot`, follow the prompts. It
+   answers with a token like `123456:ABC-DEF...`.
+2. Store the token readable for the daemon only:
+   ```sh
+   sudo sh -c 'umask 027; printf "%s\n" "<TOKEN>" > /etc/odt-rig/telegram.token'
+   sudo chown root:rigd /etc/odt-rig/telegram.token
+   ```
+3. Open a chat with your new bot in Telegram and send it any message (a bot
+   cannot write to you before you did). Then:
+   ```sh
+   sudo -u rigd /usr/local/bin/rig-telegram --chat-ids     # prints your chat id
+   ```
+4. Put that id into `/etc/odt-rig/rigd.toml`:
+   `notify_hook = "/usr/local/bin/rig-telegram <chat id>"`, then
+   `sudo systemctl restart rigd`.
+5. Test the whole chain, including the daemon-down path:
+   ```sh
+   sudo -u rigd /usr/local/bin/rig-telegram <chat id> healthy rig-a "install test"; echo rc=$?
+   sudo systemctl start rig-notify@test.service     # a message must arrive
+   ```
+
+**Mail (alternative).** `rig-mail <recipient>` pipes an RFC-822 message into
+the first of `sendmail` or `msmtp` it finds and exits non-zero when neither
+exists or the transport fails. Either install postfix with the uni mailhub as
+`relayhost` (satellite setup), or `msmtp-mta` with a system-wide
+`/etc/msmtprc`. Test as above with `rig-mail <recipient> healthy rig-a test`.
 
 Submitter workflow:
 

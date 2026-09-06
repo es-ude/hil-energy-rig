@@ -1,0 +1,68 @@
+#!/bin/sh
+# rig-telegram: notify hook for rigd (rigd.toml `notify_hook`), spec §5,
+# sending to a Telegram chat through a bot.
+#
+#   rig-telegram <chat_id> <event> <rig> <text...>     # what rigd calls
+#   rig-telegram --chat-ids                            # setup helper, see below
+#
+# rigd appends "<event> <rig> <text>" to the configured command line and also
+# exports RIG_EVENT / RIG_RIG / RIG_TEXT. Events: unhealthy, healthy, failures,
+# daemon-down (the last one via systemd rig-notify@.service).
+#
+# Exit 0 ONLY when Telegram answered {"ok":true}: rigd's debounce
+# (rig/notify.py) remembers rc 0 as "delivered" and stays quiet for an hour.
+#
+# Setup (once): create a bot with @BotFather (/newbot) and put its token into
+# $RIG_TELEGRAM_TOKEN_FILE (default /etc/odt-rig/telegram.token, 0640
+# root:rigd). Open a chat with the bot and send it any message, then
+# `rig-telegram --chat-ids` prints the chat id(s) the bot has seen; that id is
+# the first argument in rigd.toml. The token never appears on a command line
+# (curl reads the URL from stdin), so `ps` on the shared workstation does not
+# leak it.
+set -u
+
+token_file=${RIG_TELEGRAM_TOKEN_FILE:-/etc/odt-rig/telegram.token}
+api=https://api.telegram.org
+
+token=$(cat "$token_file" 2>/dev/null | tr -d '[:space:]') || true
+if [ -z "$token" ]; then
+    echo "rig-telegram: no bot token in $token_file (set RIG_TELEGRAM_TOKEN_FILE)" >&2
+    exit 78      # EX_CONFIG
+fi
+
+# curl with the token-bearing URL passed via a config on stdin, never argv.
+tg() {   # tg <method> [curl args...]
+    method=$1; shift
+    printf 'url = "%s/bot%s/%s"\n' "$api" "$token" "$method" \
+    | curl -sS --max-time 20 -K - "$@"
+}
+
+if [ "${1:-}" = "--chat-ids" ]; then
+    out=$(tg getUpdates) || exit 69
+    ids=$(printf '%s' "$out" | grep -o '"chat":{"id":-*[0-9]*' | grep -o -- '-*[0-9]*$' | sort -u)
+    if [ -z "$ids" ]; then
+        echo "no chats seen yet: send the bot a message first, then rerun" >&2
+        exit 1
+    fi
+    echo "$ids"
+    exit 0
+fi
+
+usage="usage: rig-telegram <chat_id> <event> <rig> <text...>"
+chat=${1:?$usage}
+event=${2:?$usage}
+rig=${3:?$usage}
+shift 3
+text=${*:-${RIG_TEXT:-}}
+host=$(hostname -s 2>/dev/null || echo rig)
+msg=$(printf '[rig] %s %s\n%s\n\n%s %s' "$event" "$rig" "$text" \
+      "$(date '+%Y-%m-%d %H:%M:%S')" "$host")
+
+resp=$(tg sendMessage --data-urlencode "chat_id=$chat" --data-urlencode "text=$msg") || {
+    echo "rig-telegram: curl failed for chat $chat" >&2
+    exit 69      # EX_UNAVAILABLE
+}
+case "$resp" in
+    *'"ok":true'*) exit 0 ;;
+    *) echo "rig-telegram: Telegram refused: $resp" >&2; exit 69 ;;
+esac
