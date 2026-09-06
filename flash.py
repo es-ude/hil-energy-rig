@@ -51,6 +51,11 @@ def main() -> int:
     ap.add_argument("--target", default=DEFAULT_TARGET,
                     help="openocd-Targetscript ohne .cfg, oder 'auto' fuer "
                          f"Chip-Erkennung (Default: {DEFAULT_TARGET})")
+    ap.add_argument("--no-verify", action="store_true",
+                    help="Flash nach dem Schreiben nicht zuruecklesen")
+    ap.add_argument("--no-reset", action="store_true",
+                    help="DUT nach dem Flashen angehalten lassen, z. B. um "
+                         "einen Debugger anzuhaengen")
     ap.add_argument("--settle", type=float, default=1.0,
                     help="Wartezeit nach dem Einschalten, bevor openocd "
                          "verbindet (Default 1.0 s). Zu kurz -> 'Failed to "
@@ -97,7 +102,8 @@ def main() -> int:
 
         target = (detect_chip(serial, args.khz, log)
                   if args.target == "auto" else args.target)
-        program(args.elf.resolve(), serial, target, args.khz, args.retries, log)
+        program(args.elf.resolve(), serial, target, args.khz, args.retries, log,
+                verify=not args.no_verify, reset=not args.no_reset)
     except FlashError as e:
         log.error("%s", e)
         return 1

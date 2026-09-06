@@ -56,9 +56,14 @@ def detect_chip(probe_serial: str, khz: int = DEFAULT_ADAPTER_KHZ, log=None) -> 
 
 
 def program(elf: pathlib.Path, probe_serial: str, target: str,
-            khz: int = DEFAULT_ADAPTER_KHZ, retries: int = 2, log=None) -> None:
+            khz: int = DEFAULT_ADAPTER_KHZ, retries: int = 2, log=None,
+            verify: bool = True, reset: bool = True) -> None:
+    """verify/reset off is for the hand tool (flash.py) only, e.g. to attach a
+    debugger to the freshly flashed, still halted chip. rig-run keeps both."""
     log = log or _log
-    cmd = openocd_cmd(probe_serial, target, khz, [f"program {{{elf}}} verify reset exit"])  # Tcl braces: no substitution
+    tcl = (f"program {{{elf}}} " + ("verify " if verify else "")     # Tcl braces:
+           + ("reset " if reset else "") + "exit")                    # no substitution
+    cmd = openocd_cmd(probe_serial, target, khz, [tcl])
     out = ""
     for attempt in range(retries + 1):
         rc, out = _run(cmd)

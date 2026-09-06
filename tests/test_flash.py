@@ -65,3 +65,14 @@ def test_program_success_first_try(monkeypatch, tmp_path):
     elf = tmp_path / "a.elf"; elf.write_bytes(b"x")
     F.program(elf, "E664", "rp2350")
     assert len(calls) == 1
+
+
+def test_program_without_verify_and_reset(monkeypatch, tmp_path):
+    """Hand tool only (flash.py --no-verify/--no-reset): flash and stay halted
+    so a debugger can attach. rig-run never passes these."""
+    monkeypatch.setattr(F, "openocd_bin", lambda: "openocd")
+    run, calls = _fake_run([(0, "ok")])
+    monkeypatch.setattr(F.subprocess, "run", run)
+    elf = tmp_path / "a.elf"; elf.write_bytes(b"x")
+    F.program(elf, "E664", "rp2350", verify=False, reset=False)
+    assert calls[0][-1] == f"program {{{elf}}} exit"
