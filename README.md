@@ -122,19 +122,27 @@ Messergebnis gegen die Firmware-Sollwerte:
 
 | Phase | N/Fenster | t gemessen | t Soll | Abweichung | E/Step |
 |-------|-----------|------------|--------|------------|--------|
-| forward   | 9  | 2000,0 us | 2000 us | **0,00 %** | 122,458 uJ |
+| forward   | 10 | 2000,0 us | 2000 us | **0,00 %** | 122,458 uJ |
 | backward  | 10 | 2500,0 us | 2500 us | **0,00 %** | 155,388 uJ |
-| optimizer | 9  |  500,0 us |  500 us | **0,00 %** |  30,859 uJ |
+| optimizer | 10 |  500,0 us |  500 us | **0,00 %** |  30,859 uJ |
 
 Energiebilanz je Fenster: 3,0874 mJ gesamt gegen 3,0870 mJ Summe der Phasen,
 also 0,01 % nicht zugeordnet.
 
-N/Fenster ist fuer forward und optimizer 9 statt 10: die erste Forward-Phase
-beginnt exakt auf der Fensterflanke, die letzte Optimizer-Phase endet darauf.
-Beide haben kein vollstaendiges Flankenpaar im Fenster und werden verworfen.
-Deshalb liefert `phase_energies()` sowohl `e_total_mJ` als auch `e_each_mJ`
-mit `n` -- fuer mJ/Step ist der Median je Vorkommen die richtige Groesse,
-nicht die Summe.
+**Zaehlung bis 2026-09-01 (measure.py) war 9 statt 10 fuer forward und
+optimizer.** Die erste Forward-Phase beginnt exakt auf der Fensterflanke, die
+letzte Optimizer-Phase endet darauf; `np.diff` ueber den Fensterausschnitt
+sieht diese Flanken nicht, und beide Phasen fielen heraus. `rig.analysis`
+nimmt seit dem Spooler-Umbau ein Sample Kontext auf jeder Seite mit und zaehlt
+alle 10 -- so, wie die Firmware sie erzeugt (`STEPS_PER_WINDOW = 10`, jeder
+Step alle drei Phasen). Die Tabelle oben zeigt die korrigierten N.
+
+Alte CSVs (`logs/20260901-*_drift.csv`, Werte in `logs/*.log`) bleiben
+vergleichbar: sie enthalten Mediane je Vorkommen, keine Summen. Nachgerechnet
+am Trace `logs/20260901-162337_pico2_check.npz` (30 Fenster) mit beiden
+Zaehlungen: backward und optimizer identisch, forward 121,044 gegen
+121,032 uJ (0,01 %), `e_step_uJ` unveraendert, da es aus der Fensterenergie
+kommt.
 
 ### DWT-Zyklenzaehler
 
