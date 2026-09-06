@@ -288,7 +288,13 @@ Three tiers; only one needs hardware:
 
 1. `adapter serial` selection with the probe: **untested** (precondition for
    multi-rig; only one probe was ever on the bus).
-2. Exclusive serial access across process boundaries: untested.
+2. Exclusive serial access across process boundaries — **resolved
+   2026-09-06**: with a selftest running through the daemon, `smoke_ppk2.py`
+   was refused by the PPK2 port ("Could not exclusively lock port"). The
+   probe UART was *not* opened exclusively: `uart_collect.py` read the job's
+   lines and the job died with "multiple access on port?". `SerialUart` and
+   `uart_collect.py` now open with `exclusive=True` (3aebf1e); retest: both
+   tools refused, job PASSED.
 3. Two probe serials observed 2026-09-01 — **resolved 2026-09-02**: two
    physical probes exist, one per DUT. `E6647C740353882E` was used with the
    Pico 1 (RP2040), `E664A836A367AF37` with the Pico 2 (RP2350; attached).
