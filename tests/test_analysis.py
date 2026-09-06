@@ -97,3 +97,35 @@ def test_aggregate_is_median():
     assert agg.e_step_uJ == pytest.approx(rs[1].e_step_uJ)
     assert agg.phases["forward"].e_uJ == pytest.approx(rs[1].phases["forward"].e_uJ)
     assert agg.windows == 2
+
+
+def test_build_period_batch_structure():
+    from rig.synth import build_period
+    from rig import analysis as A
+    cur, bits = build_period(steps=2, batch=3)
+    # Prepend idle so the first window has a rise edge (as in test_results.py)
+    bits = np.concatenate([[0] * 100, bits]).astype(np.uint8)
+    wins = A.find_windows(bits, 0)
+    assert len(wins) == 1
+    a, b = wins[0]
+    assert len(A.phase_intervals(bits, 1, a, b)) == 6      # forward: steps*batch
+    assert len(A.phase_intervals(bits, 2, a, b)) == 6      # backward
+    assert len(A.phase_intervals(bits, 3, a, b)) == 2      # optim: steps
+
+
+def test_analyze_repeat_carries_cycles_and_aggregate_medians_them():
+    from rig.synth import MARKERS, build_period
+    from rig import analysis as A
+    cur, bits = build_period()
+    idle = 5000
+    cur = np.concatenate([[20000.0] * idle, cur, [20000.0] * idle, cur])
+    bits = np.concatenate([[0] * idle, bits, [0] * idle, bits]).astype(np.uint8)
+    r0 = A.analyze_repeat(cur, bits, MARKERS, 10, 0, None,
+                          phase_cyc={"window": 7500000.0, "forward": 300000.0})
+    r1 = A.analyze_repeat(cur, bits, MARKERS, 10, 1, None,
+                          phase_cyc={"window": 7500010.0, "forward": 300020.0})
+    r2 = A.analyze_repeat(cur, bits, MARKERS, 10, 2, None)
+    assert r2.cyc == {}
+    agg = A.aggregate([r0, r1])
+    assert agg.cyc == {"window": 7500005.0, "forward": 300010.0}
+    assert A.aggregate([r0, r2]).cyc == {"window": 7500000.0, "forward": 300000.0}

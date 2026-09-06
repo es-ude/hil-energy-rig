@@ -83,6 +83,7 @@ class RepeatResult:
     samples: int
     uart_dt_pct: float
     phases: dict[str, PhaseStat]
+    cyc: dict[str, float] = dataclasses.field(default_factory=dict)  # per-occurrence DWT cycles
 
 
 def _median(xs: list[float]) -> float:
@@ -91,7 +92,8 @@ def _median(xs: list[float]) -> float:
 
 def analyze_repeat(cur: np.ndarray, bits: np.ndarray, markers: dict[str, int],
                    steps_per_window: int, repeat: int,
-                   uart_window_us: float | None) -> RepeatResult:
+                   uart_window_us: float | None,
+                   phase_cyc: dict[str, float] | None = None) -> RepeatResult:
     wins = find_windows(bits, markers[WINDOW])
     if not wins:
         raise AnalysisError(
@@ -115,7 +117,8 @@ def analyze_repeat(cur: np.ndarray, bits: np.ndarray, markers: dict[str, int],
     return RepeatResult(
         repeat=repeat, windows=len(wins), t_window_us=t_win, e_window_uJ=e_win,
         e_step_uJ=e_win / steps_per_window, i_mean_uA=float(np.mean(cur)),
-        samples=int(len(cur)), uart_dt_pct=dt_pct, phases=phases)
+        samples=int(len(cur)), uart_dt_pct=dt_pct, phases=phases,
+        cyc=dict(phase_cyc or {}))
 
 
 def aggregate(results: list[RepeatResult]) -> RepeatResult:
@@ -130,8 +133,10 @@ def aggregate(results: list[RepeatResult]) -> RepeatResult:
             e_uJ=_median([r.phases[n].e_uJ for r in results]),
             i_uA=_median([r.phases[n].i_uA for r in results]))
         for n in names}
+    cyc_names = {n for r in results for n in r.cyc}
+    cyc = {n: _median([r.cyc[n] for r in results if n in r.cyc]) for n in cyc_names}
     return RepeatResult(
         repeat=-1, windows=int(med("windows")), t_window_us=med("t_window_us"),
         e_window_uJ=med("e_window_uJ"), e_step_uJ=med("e_step_uJ"),
         i_mean_uA=med("i_mean_uA"), samples=int(med("samples")),
-        uart_dt_pct=med("uart_dt_pct"), phases=phases)
+        uart_dt_pct=med("uart_dt_pct"), phases=phases, cyc=cyc)

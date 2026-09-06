@@ -26,14 +26,22 @@ class Levels:
 
 def build_period(steps: int = 10, phase_us: dict[str, int] = PHASE_US,
                  idle_ms: int = 50, markers: dict[str, int] = MARKERS,
-                 levels: Levels = Levels()) -> tuple[np.ndarray, np.ndarray]:
-    """One window (D0 high, `steps` steps of the phases in order) + idle."""
+                 levels: Levels = Levels(), batch: int = 1) -> tuple[np.ndarray, np.ndarray]:
+    """One window (D0 high) of `steps` steps + idle. A step is `batch`
+    forward/backward pairs followed by one optim phase, the structure of the
+    benchmark loop (spec §5.3); batch=1 is the selftest."""
     cur, bits = [], []
+
+    def phase(name: str) -> None:
+        n = phase_us[name] * SAMPLE_RATE_HZ // 1_000_000
+        cur.extend([levels.of(name)] * n)
+        bits.extend([(1 << markers["window"]) | (1 << markers[name])] * n)
+
     for _ in range(steps):
-        for name, us in phase_us.items():
-            n = us * SAMPLE_RATE_HZ // 1_000_000
-            cur += [levels.of(name)] * n
-            bits += [(1 << markers["window"]) | (1 << markers[name])] * n
+        for _ in range(batch):
+            phase("forward")
+            phase("backward")
+        phase("optim")
     n_idle = idle_ms * SAMPLE_RATE_HZ // 1000
     cur += [levels.idle_uA] * n_idle
     bits += [0] * n_idle
