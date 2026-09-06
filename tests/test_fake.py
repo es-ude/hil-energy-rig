@@ -88,3 +88,24 @@ def test_off_log_written(_mode):
         m.power_on()
     be.force_off(ENTRY)
     assert _mode.read_text().splitlines() == ["off rig-f", "off rig-f"]
+
+
+def test_fake_batch_eight_structure(monkeypatch):
+    from rig import analysis as A
+    from rig.fake import FakeBackend
+    from rig.registry import RigEntry
+    from rig.uart import parse_banner, parse_wins, phase_cycles
+    monkeypatch.setenv("RIG_FAKE_MODE", "ok")
+    monkeypatch.setenv("RIG_FAKE_BATCH", "8")
+    entry = RigEntry("rig-f", "rp2350", "P", "K", 1, {}, backend="fake")
+    be = FakeBackend()
+    st = be._st(entry)
+    spec = parse_banner(st.banner())
+    assert spec.batch == 8
+    cur, bits = st.take(len(st.cur) * 2)
+    wins = A.find_windows(bits, 0)
+    a, b = wins[0]
+    assert len(A.phase_intervals(bits, 1, a, b)) == 80 and len(A.phase_intervals(bits, 3, a, b)) == 10
+    lines = st.wins_between(0, len(st.cur) * 2)
+    cyc = phase_cycles(parse_wins(lines), 10, 8, spec.markers)
+    assert cyc["forward"] == 2000 * 150 and cyc["optim"] == 500 * 150
