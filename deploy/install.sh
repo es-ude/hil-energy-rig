@@ -64,6 +64,25 @@ esac
 (cd "$DEST" && "$UV" sync --no-dev)
 chmod -R a+rX "$DEST" "$UV_PYTHON_INSTALL_DIR"   # rigd runs the venv as user rigd
 
+step "selftest firmware"
+# firmware/build*/ is not in git. rigctl selftest looks for
+# firmware/build/rig_selftest-<dut>.elf in $DEST; copy whatever is built here.
+# On this host build/ is the RP2040 (Pico 1) and build2/ the RP2350 (Pico 2)
+# configuration (README "Firmware bauen").
+mkdir -p "$DEST/firmware/build"
+for pair in "build2:rp2350" "build:rp2040"; do
+    dir=${pair%%:*}; dut=${pair##*:}
+    if [ -f "$SRC/firmware/$dir/rig_selftest.elf" ]; then
+        platform=$(grep -h '^PICO_PLATFORM:' "$SRC/firmware/$dir/CMakeCache.txt" 2>/dev/null | cut -d= -f2)
+        case "$platform" in
+            rp2040*)  dut=rp2040 ;;
+            rp2350*)  dut=rp2350 ;;
+        esac
+        install -m 644 "$SRC/firmware/$dir/rig_selftest.elf" "$DEST/firmware/build/rig_selftest-$dut.elf"
+        echo "rig_selftest-$dut.elf <- firmware/$dir"
+    fi
+done
+
 step "openocd for the rigd user"
 # rig-run (user rigd) shells out to openocd. The build on this host lives in
 # the admin's home (~/.local/opt/openocd, README "Toolchain"), which no other

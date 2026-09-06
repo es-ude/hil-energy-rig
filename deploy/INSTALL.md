@@ -103,3 +103,7 @@ old job directories by hand when that matters.
 read profile.d), so the symlink is what counts.
 
 Acceptance after every rewiring: `rigctl selftest rig-a` (bump `wiring` in the registry first).
+It flashes `/opt/odt-energy-rig/firmware/build/rig_selftest-<dut>.elf`, which
+`install.sh` copies from the admin checkout's `firmware/build*/` (RP2040 and
+RP2350 builds, README "Firmware bauen"); rebuild there and rerun `install.sh`
+after a firmware change, or pass `--elf`.

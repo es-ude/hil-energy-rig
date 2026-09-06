@@ -16,8 +16,17 @@ from .results import read_energy_csv
 from .selftest import check_selftest, write_selftest_bundle
 from .spool import ERROR_FILE, Spool, SpoolError
 
-DEFAULT_SELFTEST_ELF = (pathlib.Path(__file__).resolve().parent.parent
-                        / "firmware" / "build" / "rig_selftest.elf")
+#: rigctl selftest without --elf looks here for rig_selftest-<dut>.elf, then
+#: rig_selftest.elf. deploy/install.sh copies the builds from the admin's
+#: checkout (firmware/build*/ is not in git).
+DEFAULT_SELFTEST_DIR = pathlib.Path(__file__).resolve().parent.parent / "firmware" / "build"
+
+
+def default_selftest_elf(dut: str, build_dir: pathlib.Path | None = None
+                         ) -> tuple[pathlib.Path | None, list[pathlib.Path]]:
+    build_dir = build_dir or DEFAULT_SELFTEST_DIR
+    candidates = [build_dir / f"rig_selftest-{dut}.elf", build_dir / "rig_selftest.elf"]
+    return next((c for c in candidates if c.is_file()), None), candidates
 
 
 def current_user() -> str:
@@ -105,13 +114,21 @@ def cmd_selftest(args, cfg, spool) -> int:
     except RegistryError as e:
         print(str(e), file=sys.stderr)
         return 2
-    if not args.elf.is_file():
-        print(f"selftest elf not found: {args.elf} (build firmware/ first)", file=sys.stderr)
+    elf = args.elf
+    if elf is None:
+        elf, tried = default_selftest_elf(entry.dut, DEFAULT_SELFTEST_DIR)
+        if elf is None:
+            print("selftest elf not found, tried: " + ", ".join(map(str, tried))
+                  + " (build firmware/ and rerun deploy/install.sh, or pass --elf)",
+                  file=sys.stderr)
+            return 2
+    elif not elf.is_file():
+        print(f"selftest elf not found: {elf}", file=sys.stderr)
         return 2
     user = current_user()
     dest = spool.staging / user / f"selftest-{dt.datetime.now():%Y%m%d-%H%M%S}"
     try:
-        write_selftest_bundle(dest, args.elf, entry, args.repeats)
+        write_selftest_bundle(dest, elf, entry, args.repeats)
         validate_bundle(dest, reg)
         job_id = spool.submit(dest, user)
     except (ManifestError, RegistryError, SpoolError, OSError) as e:
@@ -153,7 +170,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("cancel"); p.add_argument("job_id"); p.add_argument("--force", action="store_true")
     p.set_defaults(fn=cmd_cancel)
     p = sub.add_parser("selftest"); p.add_argument("rig_id")
-    p.add_argument("--elf", type=pathlib.Path, default=DEFAULT_SELFTEST_ELF)
+    p.add_argument("--elf", type=pathlib.Path, default=None,
+                   help=f"default: rig_selftest-<dut>.elf or rig_selftest.elf in {DEFAULT_SELFTEST_DIR}")
     p.add_argument("--repeats", type=int, default=10)
     p.add_argument("--wait", type=int, default=900)
     p.set_defaults(fn=cmd_selftest)

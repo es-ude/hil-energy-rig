@@ -201,3 +201,22 @@ def test_status_labels_failed_jobs_as_error(env, capsys):
     assert ctl.main(["status", jid]) == 0
     out = capsys.readouterr().out
     assert "error:     flash failed" in out and "note:" not in out
+
+
+def test_selftest_default_elf_is_per_dut(env, tmp_path, capsys, monkeypatch):
+    """No --elf: rig_selftest-<dut>.elf from the build dir, falling back to the
+    single-chip name; the error names what was looked for."""
+    build = tmp_path / "build"
+    monkeypatch.setattr(ctl, "DEFAULT_SELFTEST_DIR", build)
+    assert ctl.main(["selftest", "rig-f"]) == 2
+    err = capsys.readouterr().err
+    assert "rig_selftest-rp2350.elf" in err and "rig_selftest.elf" in err
+    build.mkdir()
+    (build / "rig_selftest.elf").write_bytes(b"\x7fELF")
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
+    assert ctl.main(["selftest", "rig-f", "--repeats", "2"]) == 0
+    capsys.readouterr()
+    (build / "rig_selftest-rp2350.elf").write_bytes(b"\x7fELF2")
+    assert ctl.main(["selftest", "rig-f", "--repeats", "2"]) == 0
+    jid = capsys.readouterr().out.split("selftest job ")[1].split()[0]
+    assert (env.done / jid / "rig_selftest.elf").read_bytes() == b"\x7fELF2"
