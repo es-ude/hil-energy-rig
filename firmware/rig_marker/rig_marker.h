@@ -41,6 +41,8 @@ typedef struct {
     uint16_t    batch;       /* forward/backward passes per optimizer step; 1 for the selftest */
 } rig_config_t;
 
+/* Designated initializers: C (any of C99/C11) or C++20 and later. A C++17
+ * caller has to fill rig_config_t field by field instead. */
 #define RIG_CONFIG_DEFAULTS { \
     .name = "rig", .config_id = "unknown", .extra_boot = 0, .extra_spec = 0, \
     .sys_clk_khz = RIG_DEFAULT_SYS_CLK_KHZ, \

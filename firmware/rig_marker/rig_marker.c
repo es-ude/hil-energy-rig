@@ -13,17 +13,31 @@ static uint64_t g_t0_us;
 static uint32_t g_c0, g_phase_c0[3], g_phase_cyc[3];
 static uint32_t g_epoch, g_step;
 
-/* snprintf reports the length that WOULD have been needed; clamp before the
- * write or the UART streams memory garbage into the measurement log. */
+/* 256, not 192: the spec line is the longest record -- steps/batch/config plus
+ * the caller's extra_spec plus the 56-byte markers= tail. A real config
+ * ("har_float32" with phase times, lr, hidden, seed) left barely 78 bytes of
+ * headroom at 192; 256 gives ~142.
+ *
+ * snprintf reports the length that WOULD have been needed; clamp before the
+ * write or the UART streams memory garbage into the measurement log. On
+ * truncation the format's own "\r\n" is what gets cut, so write it back
+ * unconditionally: a cut record must stay a SHORT line the host parser
+ * rejects, never one that swallows the next record. */
 static void emit(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void emit(const char *fmt, ...) {
-    static char buf[192];
+    static char buf[256];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     if (n < 0) return;
-    if (n > (int)sizeof buf - 1) n = (int)sizeof buf - 1;
+    if (n > (int)sizeof buf - 1) {
+        size_t len = sizeof buf - 1;
+        if (buf[len - 1] == '\r') len--;         /* never leave a bare CR behind */
+        rig_hw_uart_write(buf, len);
+        rig_hw_uart_write("\r\n", 2);
+        return;
+    }
     rig_hw_uart_write(buf, (size_t)n);
 }
 

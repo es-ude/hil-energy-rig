@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from rig.uart import parse_banner, parse_wins
+from rig.uart import SpecError, parse_banner, parse_wins
 
 LIB = pathlib.Path(__file__).resolve().parent.parent / "firmware" / "rig_marker"
 PROGRAM = r'''
@@ -35,18 +35,55 @@ int main(void) {
 '''
 
 
-@pytest.fixture(scope="module")
-def output(tmp_path_factory):
+# Well past the 256-byte record buffer: truncation must cut inside extra_spec.
+LONG_SPEC = ",".join(f"p{i:02d}=123456" for i in range(30))
+OVERLONG_PROGRAM = PROGRAM.replace('cfg.extra_spec = "forward_us=1,idle_ms=2";',
+                                   f'cfg.extra_spec = "{LONG_SPEC}";')
+# extra_boot set, extra_spec NULL: the other side of both optional-field branches.
+BOOT_EXTRA_PROGRAM = r'''
+#include <math.h>
+#include "rig_marker.h"
+int main(void) {
+    rig_config_t cfg = RIG_CONFIG_DEFAULTS;
+    cfg.name = "boot_test"; cfg.config_id = "cfg_b";
+    cfg.extra_boot = "git=deadbeef";
+    rig_init(&cfg);
+    rig_window_begin();
+    rig_phase_begin(RIG_FORWARD); rig_phase_end(RIG_FORWARD);
+    rig_window_end(0.25f);
+    return 0;
+}
+'''
+
+
+def build_and_run(d, name, program):
+    """Compile one program against the library and return its raw stdout."""
     cc = shutil.which("cc") or shutil.which("gcc")
     if not cc:
         pytest.skip("no C compiler")
-    d = tmp_path_factory.mktemp("rig_marker")
-    (d / "main.c").write_text(PROGRAM)
+    (d / f"{name}.c").write_text(program)
     subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", f"-I{LIB}",
-                    str(d / "main.c"), str(LIB / "rig_marker.c"), str(LIB / "rig_hw_host.c"),
-                    "-o", str(d / "t"), "-lm"], check=True)
+                    str(d / f"{name}.c"), str(LIB / "rig_marker.c"), str(LIB / "rig_hw_host.c"),
+                    "-o", str(d / name), "-lm"], check=True)
     # bytes, not text=True: universal newlines would turn \r\n into \n
-    return subprocess.run([str(d / "t")], capture_output=True, check=True).stdout.decode()
+    return subprocess.run([str(d / name)], capture_output=True, check=True).stdout.decode()
+
+
+@pytest.fixture(scope="module")
+def output(tmp_path_factory):
+    return build_and_run(tmp_path_factory.mktemp("rig_marker"), "main", PROGRAM)
+
+
+@pytest.fixture(scope="module")
+def boot_extra_output(tmp_path_factory):
+    return build_and_run(tmp_path_factory.mktemp("rig_boot_extra"), "boot_extra",
+                         BOOT_EXTRA_PROGRAM)
+
+
+@pytest.fixture(scope="module")
+def overlong_output(tmp_path_factory):
+    return build_and_run(tmp_path_factory.mktemp("rig_overlong"), "overlong",
+                         OVERLONG_PROGRAM)
 
 
 def test_boot_and_spec_lines(output):
@@ -71,3 +108,28 @@ def test_win_lines(output):
 
 def test_lines_end_with_crlf(output):
     assert output.count("\r\n") == 4 and not output.startswith("\r\n")
+
+
+def test_extra_boot_without_extra_spec(boot_extra_output):
+    """The other branch of both optional fields: boot gets a suffix, spec does not."""
+    lines = boot_extra_output.splitlines()
+    assert lines[0] == "boot,boot_test,chip=host,sys_clk_khz=0,dwt_cyccnt=no,git=deadbeef"
+    assert lines[1] == ("spec,steps_per_window=1,batch=1,config=cfg_b,"
+                        "markers=D0:window|D1:forward|D2:backward|D3:optim")
+    spec = parse_banner(lines)
+    assert spec.config == "cfg_b" and spec.batch == 1 and spec.phase_us == {}
+    assert parse_wins(lines)[0].loss == 0.25
+
+
+def test_overlong_spec_does_not_swallow_the_next_record(overlong_output):
+    """A record too long for the buffer must stay a short line: it keeps its
+    CRLF, so it cannot merge with -- and hide -- the win line after it."""
+    assert overlong_output.count("\r\n") == 4          # boot + spec + 2 win records
+    wins = parse_wins(overlong_output.splitlines())
+    assert [w.nr for w in wins] == [0, 1]
+    assert [w.loss for w in wins] == [1.5, None]
+    try:
+        spec = parse_banner(overlong_output.splitlines())
+    except SpecError:
+        return                                          # truncated banner, loudly rejected
+    assert spec.markers == {"window": 0, "forward": 1, "backward": 2, "optim": 3}
