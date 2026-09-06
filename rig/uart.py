@@ -139,7 +139,10 @@ class SerialUart:
         self._error: Exception | None = None
 
     def __enter__(self) -> "SerialUart":
-        self.ser = serial.Serial(self.port, self.baud, timeout=0.2)
+        # exclusive: TIOCEXCL, so a hand tool started mid-job is refused instead
+        # of stealing bytes (seen 2026-09-06: the job died with 'multiple access
+        # on port?'). The PPK2 side does the same in Ppk2Rig.open.
+        self.ser = serial.Serial(self.port, self.baud, timeout=0.2, exclusive=True)
         return self
 
     def __exit__(self, *exc) -> None:

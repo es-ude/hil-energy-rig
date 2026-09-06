@@ -25,7 +25,9 @@ def read_lines(port: str, baud: int, seconds: float, log,
     vollstaendig und ohne Altlast davor ankommt.
     """
     lines: list[str] = []
-    with serial.Serial(port, baud, timeout=0.2) as ser:
+    # exclusive: waehrend ein Messjob laeuft, wird dieses Werkzeug abgewiesen
+    # statt dem Job die Zeilen wegzulesen (rig/uart.py macht dasselbe).
+    with serial.Serial(port, baud, timeout=0.2, exclusive=True) as ser:
         dropped = drain(ser)
         if dropped:
             log.info("%d Byte Altlast aus dem Puffer verworfen", dropped)

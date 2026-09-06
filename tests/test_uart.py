@@ -117,3 +117,22 @@ def test_serial_uart_exit_closes_on_reader_error():
     # Verify port was closed despite the error
     assert fake.closed is True
     assert u.ser is None
+
+
+def test_serial_uart_opens_port_exclusively(monkeypatch):
+    """2026-09-06 on the hardware: a second reader on the probe UART made the
+    running job die with 'device reports readiness to read but returned no
+    data (multiple access on port?)'. TIOCEXCL keeps hand tools out."""
+    calls = []
+
+    class FakeSerial:
+        def __init__(self, port, baud, **kw):
+            calls.append((port, baud, kw))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("rig.uart.serial.Serial", FakeSerial)
+    with SerialUart("/dev/x", 115200):
+        pass
+    assert calls and calls[0][2].get("exclusive") is True
