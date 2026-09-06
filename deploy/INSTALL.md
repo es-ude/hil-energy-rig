@@ -98,6 +98,8 @@ Raw traces in `done/` and `failed/` are pruned by `rigd` after
 so `du -sh /srv/rig/spool/done` grows slowly but forever. Archive or remove
 old job directories by hand when that matters.
 
-Add `/opt/odt-energy-rig/.venv/bin` to `PATH` in `/etc/profile.d/odt-rig.sh` so `rigctl` works bare.
+`rigctl` works bare through the symlink `/usr/local/bin/rigctl`; the
+`/etc/profile.d/odt-rig.sh` PATH entry only reaches bash logins (zsh does not
+read profile.d), so the symlink is what counts.
 
 Acceptance after every rewiring: `rigctl selftest rig-a` (bump `wiring` in the registry first).

@@ -92,7 +92,8 @@ step "systemd, notify hook, PATH"
 install -m 644 "$SRC"/deploy/systemd/*.service /etc/systemd/system/
 install -m 755 "$SRC/deploy/rig-mail" /usr/local/bin/rig-mail
 install -m 755 "$SRC/deploy/rig-telegram" /usr/local/bin/rig-telegram
-install -m 644 "$SRC/deploy/odt-rig.sh" /etc/profile.d/odt-rig.sh
+install -m 644 "$SRC/deploy/odt-rig.sh" /etc/profile.d/odt-rig.sh   # bash logins
+ln -sfn "$DEST/.venv/bin/rigctl" /usr/local/bin/rigctl              # every shell (zsh skips profile.d)
 systemctl daemon-reload
 systemctl enable --now rigd
 systemctl restart rigd                         # pick up new code after a pull
