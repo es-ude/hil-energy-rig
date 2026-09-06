@@ -136,3 +136,58 @@ def test_serial_uart_opens_port_exclusively(monkeypatch):
     with SerialUart("/dev/x", 115200):
         pass
     assert calls and calls[0][2].get("exclusive") is True
+
+
+from rig.uart import (PHASE_CYC_KEYS, WinLine, expected_occurrences, phase_cycles)
+
+SPEC2 = ("spec,steps_per_window=10,batch=8,config=har_float32,"
+         "markers=D0:window|D1:forward|D2:backward|D3:optim")
+WIN2 = ("win,7,10,412345,61851750,fwd_cyc=24000000,bwd_cyc=32000000,"
+        "opt_cyc=1500000,epoch=2,step=27,loss=1.2345")
+
+
+def test_parse_banner_config_and_batch():
+    spec = parse_banner([BOOT, SPEC2])
+    assert spec.config == "har_float32" and spec.batch == 8
+    assert spec.phase_us == {} and spec.idle_ms == 0
+
+
+def test_parse_banner_defaults_without_config_and_batch():
+    spec = parse_banner([BOOT, SPEC])
+    assert spec.config is None and spec.batch == 1
+
+
+def test_parse_wins_keeps_positional_and_collects_extras():
+    w = parse_wins([WIN2, "win,8,10,412300,61845000"])
+    assert (w[0].nr, w[0].steps, w[0].us, w[0].cyc) == (7, 10, 412345, 61851750)
+    assert w[0].extra["fwd_cyc"] == "24000000" and w[0].loss == 1.2345
+    assert w[0].cycles("bwd_cyc") == 32000000 and w[0].cycles("opt_cyc") == 1500000
+    assert w[1].extra == {} and w[1].loss is None and w[1].cycles("fwd_cyc") is None
+    assert parse_wins(["win,9,10,1,1,loss=nan"])[0].loss is None
+
+
+def test_expected_occurrences():
+    assert expected_occurrences("forward", 10, 8) == 80
+    assert expected_occurrences("backward", 10, 8) == 80
+    assert expected_occurrences("optim", 10, 8) == 10
+    assert expected_occurrences("window", 10, 8) == 1
+    assert expected_occurrences("other", 10, 8) == 10
+    assert expected_occurrences("forward", 10, 1) == 10
+
+
+def test_phase_cycles_per_occurrence():
+    wins = [WinLine(1, 10, 412345, 61851750, {"fwd_cyc": "24000000", "bwd_cyc": "32000000",
+                                              "opt_cyc": "1500000"}),
+            WinLine(2, 10, 412345, 61851752, {"fwd_cyc": "24000080", "bwd_cyc": "32000000",
+                                              "opt_cyc": "1500010"})]
+    markers = {"window": 0, "forward": 1, "backward": 2, "optim": 3}
+    cyc = phase_cycles(wins, steps=10, batch=8, markers=markers)
+    assert cyc["window"] == 61851751.0
+    assert cyc["forward"] == (24000000 + 24000080) / 2 / 80
+    assert cyc["backward"] == 32000000 / 80 and cyc["optim"] == 1500005 / 10
+
+
+def test_phase_cycles_without_extras_gives_window_only():
+    cyc = phase_cycles([WinLine(1, 10, 50038, 7505710, {})], 10, 1,
+                       {"window": 0, "forward": 1})
+    assert cyc == {"window": 7505710.0}

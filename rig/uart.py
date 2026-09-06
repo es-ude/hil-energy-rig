@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 import threading
 import time
 
@@ -39,6 +40,9 @@ def _kv(fields: list[str]) -> dict[str, str]:
     return {k: v for k, _, v in (f.partition("=") for f in fields) if v != ""}
 
 
+PHASE_CYC_KEYS = {"forward": "fwd_cyc", "backward": "bwd_cyc", "optim": "opt_cyc"}
+
+
 @dataclasses.dataclass(frozen=True)
 class FirmwareSpec:
     name: str
@@ -49,6 +53,8 @@ class FirmwareSpec:
     markers: dict[str, int]
     phase_us: dict[str, int]
     idle_ms: int
+    config: str | None = None      # firmware's config id (spec line), None if unreported
+    batch: int = 1                 # forward/backward passes per optimizer step
 
     def window_ms(self) -> float:
         return self.steps_per_window * sum(self.phase_us.values()) / 1000.0 + self.idle_ms
@@ -82,6 +88,8 @@ def parse_banner(lines: list[str]) -> FirmwareSpec:
             markers=markers,
             phase_us=phase_us,
             idle_ms=int(s.get("idle_ms", 0)),
+            config=s.get("config"),
+            batch=int(s.get("batch", 1)),
         )
     except (KeyError, ValueError) as e:
         raise SpecError(f"malformed banner: {e}: {boot['raw']} / {spec['raw']}") from None
@@ -90,12 +98,39 @@ def parse_banner(lines: list[str]) -> FirmwareSpec:
     return fs
 
 
+def expected_occurrences(name: str, steps: int, batch: int) -> int:
+    """How often a marker goes high per window: forward/backward once per
+    sample (steps*batch), optim once per step, the window itself once."""
+    if name == WINDOW_MARKER:
+        return 1
+    if name in ("forward", "backward"):
+        return steps * batch
+    return steps
+
+
 @dataclasses.dataclass(frozen=True)
 class WinLine:
     nr: int
     steps: int
     us: int
     cyc: int
+    extra: dict[str, str] = dataclasses.field(default_factory=dict)
+
+    @property
+    def loss(self) -> float | None:
+        """None when absent, unparsable or NaN (the selftest sends loss=nan:
+        it has no loss, and 'nan < nan' must not read as 'did not decrease')."""
+        try:
+            v = float(self.extra["loss"])
+        except (KeyError, ValueError):
+            return None
+        return None if math.isnan(v) else v
+
+    def cycles(self, key: str) -> int | None:
+        try:
+            return int(self.extra[key])
+        except (KeyError, ValueError):
+            return None
 
 
 def parse_wins(lines: list[str]) -> list[WinLine]:
@@ -104,9 +139,36 @@ def parse_wins(lines: list[str]) -> list[WinLine]:
         if p["key"] != "win" or len(p["fields"]) < 4:
             continue
         try:
-            out.append(WinLine(*(int(f) for f in p["fields"][:4])))
+            nr, steps, us, cyc = (int(f) for f in p["fields"][:4])
         except ValueError:
             continue
+        out.append(WinLine(nr, steps, us, cyc, _kv(p["fields"][4:])))
+    return out
+
+
+def _median(xs: list[float]) -> float:
+    xs = sorted(xs)
+    n = len(xs)
+    return (xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2) if xs else float("nan")
+
+
+def phase_cycles(wins: list[WinLine], steps: int, batch: int,
+                 markers: dict[str, int]) -> dict[str, float]:
+    """Median DWT cycles per OCCURRENCE of each marker, from the win lines:
+    per-window sums divided by expected_occurrences(). Only names the
+    firmware actually reported (window: always, from the positional field)."""
+    out: dict[str, float] = {}
+    if not wins:
+        return out
+    out[WINDOW_MARKER] = _median([float(w.cyc) for w in wins])
+    for name in markers:
+        key = PHASE_CYC_KEYS.get(name)
+        if key is None:
+            continue
+        vals = [w.cycles(key) for w in wins]
+        vals = [float(v) for v in vals if v is not None]
+        if vals:
+            out[name] = _median(vals) / expected_occurrences(name, steps, batch)
     return out
 
 
