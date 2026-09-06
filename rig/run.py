@@ -44,6 +44,8 @@ def check_spec(spec: FirmwareSpec, manifest: Manifest, entry: RigEntry) -> None:
     if spec.steps_per_window != manifest.n_steps:
         raise RunError(f"firmware steps_per_window={spec.steps_per_window} but "
                        f"manifest n_steps={manifest.n_steps}: wrong or stale .elf?")
+    if spec.batch < 1:            # divisor of the per-phase occurrence counts
+        raise RunError(f"firmware reports batch={spec.batch}, must be >= 1")
     if spec.config is not None and spec.config != manifest.config_id:
         raise RunError(f"firmware config {spec.config} but manifest config_id "
                        f"{manifest.config_id}: wrong or stale .elf?")

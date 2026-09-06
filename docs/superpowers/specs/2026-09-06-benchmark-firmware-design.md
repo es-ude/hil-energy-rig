@@ -293,10 +293,13 @@ empty list, 1 otherwise, output in the `rigctl selftest` style:
   for forward and backward, `steps_per_window` for optim (`batch` from the
   spec line, 1 when absent)
 - `|uart_dt_pct| <= 0.1`
-- per phase with `cyc` present: `|cyc * 1000 / sys_clk_khz - t_us| <= 0.5 %`
-  of `t_us` (cycles at `sys_clk_khz` kHz give microseconds as
-  `cyc * 1000 / sys_clk_khz`; the selftest today shows the two clocks within
-  0.006 %)
+- per phase with `cyc` present: `|cyc * 1000 / sys_clk_khz - t_us| <=
+  max(0.5 % of t_us, 2 sample periods = 20 us)` (cycles at `sys_clk_khz` kHz
+  give microseconds as `cyc * 1000 / sys_clk_khz`; the selftest today shows
+  the two clocks within 0.006 %). The floor is needed because `t_us` comes
+  from the PPK2 at 100 kHz and is therefore quantized to 10 us: on a 500 us
+  phase 0.5 % is 2.5 us, a quarter of one sample, so the percentage alone
+  would flag the sampling grid rather than the DUT.
 - when `loss` present: last window loss `<` first window loss in each
   repeat; with fewer than 3 windows this check is skipped with a note
 - window energy balance: `sum(phase e_uJ * n) <= e_window_uJ * 1.01`

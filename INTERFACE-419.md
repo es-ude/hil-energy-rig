@@ -1,9 +1,10 @@
 # Schnittstelle Firmware <-> Messrig (Entwurf fuer es-ude/OnDeviceTraining#419)
 
 Dieser Entwurf ist nicht ausgedacht, sondern gegen eine laufende
-Implementierung ausgemessen: `firmware/rig_selftest.c` setzt ihn um, die
-Host-Auswertung in `rig/analysis.py` (rig-run) loest ihn mit 0,00 %
-Abweichung bei den Phasendauern auf. Stand 2026-09-01, DUT Raspberry Pi Pico 2 (RP2350).
+Implementierung ausgemessen: `firmware/rig_marker/` ist die Referenz auf der
+Firmware-Seite, `firmware/rig_selftest.c` setzt sie ein, die Host-Auswertung
+in `rig/analysis.py` (rig-run) loest ihn mit 0,00 % Abweichung bei den
+Phasendauern auf. Stand 2026-09-06, DUT Raspberry Pi Pico 2 (RP2350).
 
 ## 1. Marker-GPIOs
 
@@ -56,12 +57,15 @@ gefiltert.
 
 `win` wird je Messfenster genau einmal gesendet, in der Idle-Phase danach.
 Die vier Positionsfelder sind seit 2026-09-01 unveraendert; alles danach sind
-`key=value`-Felder, die der Host nach Namen liest. `<cyc>` sind die Zyklen des
-ganzen Fensters, `fwd_cyc`/`bwd_cyc`/`opt_cyc` die Summen je Phase ueber das
-Fenster (Forward und Backward kommen `steps*batch` mal vor, Optimizer `steps`
-mal), `loss` ist der mittlere Verlust des Fensters (`nan`, wenn es keinen
-gibt). `batch` ist Teil des Vertrags: der Host prueft die Vorkommen je Phase
-dagegen (`rigctl check`). `config` muss dem `config_id` des Manifests
+`key=value`-Felder, die der Host nach Namen liest. `<us>` ist die Dauer des
+Messfensters in Mikrosekunden, gemessen in der Zeitbasis der Firmware -- die
+zweite, vom PPK2 unabhaengige Uhr, gegen die der Host die Markerdauer prueft
+(`uart_dt_pct`). `<cyc>` sind die Zyklen des ganzen Fensters,
+`fwd_cyc`/`bwd_cyc`/`opt_cyc` die Summen je Phase ueber das Fenster (Forward
+und Backward kommen `steps*batch` mal vor, Optimizer `steps` mal), `loss` ist
+der mittlere Verlust des Fensters (`nan`, wenn es keinen gibt). `batch` ist
+Teil des Vertrags: der Host prueft die Vorkommen je Phase dagegen
+(`rigctl check`). `config` muss dem `config_id` des Manifests
 entsprechen, sonst bricht rig-run ab.
 
 `firmware/rig_marker/` implementiert das alles; eine Firmware ruft
@@ -106,10 +110,13 @@ Je Messfenster:
 Validiert am 2026-09-01: Energiebilanz je Fenster 3,0874 mJ gesamt gegen
 3,0870 mJ Summe der Phasen, also 0,01 % nicht zugeordnet.
 
-Angeschnittene Intervalle am Fensterrand werden verworfen -- die erste
-Forward- und die letzte Optimizer-Phase haben kein vollstaendiges Flankenpaar
-im Fenster. Deshalb liefert `phase_energies()` `e_each_mJ` mit `n` zusaetzlich
-zu `e_total_mJ`; fuer mJ/Step ist der Median je Vorkommen die richtige Groesse.
+Es wird **jedes** Vorkommen gezaehlt, auch das erste und das letzte im
+Fenster: der Host nimmt beim Phasen-Split je ein Sample Kontext auf beiden
+Seiten, damit auch die randnahen Flankenpaare vollstaendig sind. Je Fenster
+sind das Forward und Backward `steps * batch` mal, Optimizer `steps` mal --
+genau die Zahlen, gegen die `rigctl check` die Vorkommen prueft; eine
+Abweichung um eins ist ein Fehler, keine Randerscheinung. Fuer mJ/Step ist
+nicht die Summe, sondern der **Median je Vorkommen** die richtige Groesse.
 
 Entscheidungen fallen **nur auf dem Aggregat** ueber mindestens 10
 Wiederholungen je Messpunkt, nie auf einer einzelnen Wiederholung.

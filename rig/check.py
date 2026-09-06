@@ -5,11 +5,15 @@ from __future__ import annotations
 import csv
 import pathlib
 
+from .analysis import SAMPLE_RATE_HZ
 from .uart import WINDOW_MARKER, WinLine, expected_occurrences, parse_wins
 
 MIN_WINDOWS = 3
 UART_DT_MAX_PCT = 0.1
 CYC_TOL_PCT = 0.5
+# t_us comes from the PPK2 at 100 kHz, so it is quantized to 10 us: below two
+# sample periods a percentage band would flag the sampling grid, not the DUT.
+CYC_TOL_MIN_US = 2 * 1e6 / SAMPLE_RATE_HZ
 BALANCE_TOL = 1.01
 
 
@@ -18,8 +22,9 @@ def read_uart_csv(path: pathlib.Path) -> dict[int, list[WinLine]]:
     by_rep: dict[int, list[str]] = {}
     with path.open(newline="") as fh:
         for row in csv.DictReader(fh):
-            # A short row gives None for the missing cells (DictReader), a long one
-            # a list under restkey: skip both, a truncated uart.csv is not a crash.
+            # A short row gives None for the missing cells (DictReader); a long
+            # one puts the extras under the None key and keeps the named ones.
+            # Skip whatever has no usable 'line': a truncated uart.csv is not a crash.
             line = row.get("line")
             if not isinstance(line, str):
                 continue
@@ -69,9 +74,11 @@ def check_job(rows: list[dict], meta: dict,
             t_us, cyc, e = _num(row["t_us"]), _num(row.get("cyc")), _num(row["e_uJ"])
             if cyc and t_us:                      # 0 = no cycle counter, not a measurement
                 us_from_cyc = cyc * 1000.0 / clk
-                if abs(us_from_cyc - t_us) > t_us * CYC_TOL_PCT / 100:
+                tol = max(t_us * CYC_TOL_PCT / 100, CYC_TOL_MIN_US)
+                if abs(us_from_cyc - t_us) > tol:
                     problems.append(f"repeat {rep}: {name}: cycles say {us_from_cyc:.1f} us, "
-                                    f"marker says {t_us:.1f} us (limit {CYC_TOL_PCT} %)")
+                                    f"marker says {t_us:.1f} us (limit {tol:.1f} us = "
+                                    f"max({CYC_TOL_PCT} %, {CYC_TOL_MIN_US:.0f} us))")
             if e is not None:
                 e_phases += e * n
         e_win = _num(win["e_uJ"])

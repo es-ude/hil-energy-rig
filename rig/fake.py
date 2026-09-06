@@ -43,7 +43,7 @@ class _State:
         self.mode = _mode()
         self.steps = 7 if self.mode == "spec-mismatch" else 10
         self.batch = int(os.environ.get("RIG_FAKE_BATCH", "1"))
-        # program() appends the manifest's config id; a stale .elf prefixes it
+        # program() sets it to the manifest's config id; a stale .elf prefixes it
         self.config = "stale_" if self.mode == "config-mismatch" else ""
         self.chip = entry.dut
         self.cur, self.bits = build_period(steps=self.steps, batch=self.batch)
@@ -62,8 +62,11 @@ class _State:
         self.pos += n
         return self.cur[idx], self.bits[idx]
 
+    def clk_khz(self) -> int:
+        return 150000 if self.chip == "rp2350" else 125000
+
     def banner(self) -> list[str]:
-        clk = 150000 if self.chip == "rp2350" else 125000
+        clk = self.clk_khz()
         return [
             f"boot,rig_fake,chip={self.chip},work=float32,sys_clk_khz={clk},dwt_cyccnt=yes",
             f"spec,steps_per_window={self.steps},batch={self.batch},config={self.config},"
@@ -74,16 +77,17 @@ class _State:
     def wins_between(self, a: int, b: int) -> list[str]:
         """One 'win' line per window that ENDED in sample range [a, b)."""
         us = self.window_len * 1_000_000 // SAMPLE_RATE_HZ
+        cpu = self.clk_khz() // 1000            # cycles per us, as banner() reports it
         occ = self.steps * self.batch           # forward/backward per window
         out = []
         first = a // self.period
         for k in range(first, b // self.period + 1):
             end = k * self.period + self.window_len
             if a <= end < b:
-                out.append(f"win,{k},{self.steps},{us},{us * 150},"
-                           f"fwd_cyc={PHASE_US['forward'] * 150 * occ},"
-                           f"bwd_cyc={PHASE_US['backward'] * 150 * occ},"
-                           f"opt_cyc={PHASE_US['optim'] * 150 * self.steps},"
+                out.append(f"win,{k},{self.steps},{us},{us * cpu},"
+                           f"fwd_cyc={PHASE_US['forward'] * cpu * occ},"
+                           f"bwd_cyc={PHASE_US['backward'] * cpu * occ},"
+                           f"opt_cyc={PHASE_US['optim'] * cpu * self.steps},"
                            f"epoch={k // 8},step={k * self.steps},loss={2.0 / (k + 1):.6g}")
         return out
 
@@ -135,9 +139,11 @@ class FakeFlasher:
         try:                                   # echo the submitter's config id like a
             import tomllib                     # real firmware would echo its build config
             m = tomllib.loads((pathlib.Path(elf).parent / "manifest.toml").read_text())
-            self.st.config += m["firmware"]["config_id"]
+            cid = m["firmware"]["config_id"]
         except (OSError, ValueError, KeyError):
-            self.st.config += "unknown"
+            cid = "unknown"
+        # assign, never append: reprogramming must not stack "stale_stale_c"
+        self.st.config = ("stale_" if self.st.mode == "config-mismatch" else "") + cid
 
 
 class FakeUart:

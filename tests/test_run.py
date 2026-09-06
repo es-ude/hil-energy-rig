@@ -169,6 +169,17 @@ def test_meta_records_config_batch_and_cycles(job):
     assert fwd["cyc"] == pytest.approx(2000 * 150, rel=1e-6)     # 2000 us at 150 MHz
 
 
+def test_batch_zero_is_rejected(job):
+    """batch divides the per-phase occurrence counts (phase_cycles) and drives
+    the expected counts in rigctl check: 0 must not reach either."""
+    from rig.uart import FirmwareSpec
+    spec = FirmwareSpec(name="fw", chip="rp2350", sys_clk_khz=150000, dwt_cyccnt=True,
+                        steps_per_window=10, markers={"window": 0}, phase_us={},
+                        idle_ms=50, config="c", batch=0)
+    with pytest.raises(RUN.RunError, match="batch"):
+        RUN.check_spec(spec, RUN.load_manifest(job), ENTRY)
+
+
 def test_no_dwt_leaves_cycles_empty(job, monkeypatch):
     """dwt_cyccnt=no in the boot line (RP2040): zeros from the firmware must
     not become 'cyc' values that rigctl check would then reject."""

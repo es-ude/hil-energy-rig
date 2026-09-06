@@ -62,6 +62,29 @@ def test_cycles_disagree_with_marker_duration():
                for p in check_job(rows(fwd_cyc=310000.0), META, wins()))
 
 
+def _cyc_rows(t_us, us_from_cyc):
+    """A passing job whose 'optim' phase lasts t_us while its cycle count
+    claims us_from_cyc. Only the cycle check looks at either number."""
+    r = rows()
+    for x in r:
+        if x["phase"] == "optim":
+            x["t_us"] = t_us
+            x["cyc"] = us_from_cyc * META["sys_clk_khz"] / 1000.0
+    return r
+
+
+def test_cycle_tolerance_has_a_floor_of_two_sample_periods():
+    # t_us comes from the PPK2 at 100 kHz, so it is quantized to 10 us: on a
+    # 500 us phase 0.5 % is 2.5 us, a quarter of a sample. The 20 us floor decides.
+    assert check_job(_cyc_rows(500.0, 512.0), META, wins()) == []          # 12 us
+    bad = check_job(_cyc_rows(500.0, 525.0), META, wins())                 # 25 us
+    assert any("optim" in p and "cycles" in p and "limit 20.0 us" in p for p in bad)
+    # A window-long phase is far above the floor, so 0.5 % decides again.
+    assert check_job(_cyc_rows(50000.0, 50200.0), META, wins()) == []      # 0.4 %
+    assert any("optim" in p and "cycles" in p
+               for p in check_job(_cyc_rows(50000.0, 50300.0), META, wins()))  # 0.6 %
+
+
 def test_missing_or_zero_cycles_are_not_a_problem():
     r = rows()
     for x in r:
