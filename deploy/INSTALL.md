@@ -30,6 +30,11 @@ sudo git clone <repo> /opt/odt-energy-rig && cd /opt/odt-energy-rig
 sudo env UV_PYTHON_INSTALL_DIR=/opt/uv-python "$(command -v uv)" python install 3.13
 sudo env UV_PYTHON_INSTALL_DIR=/opt/uv-python "$(command -v uv)" sync --no-dev
 
+# openocd must be reachable for the rigd user: the build in ~leo/.local/opt/openocd
+# is not. Copy it (it finds its scripts relative to the binary):
+sudo cp -a ~leo/.local/opt/openocd /opt/openocd && sudo chown -R root:root /opt/openocd
+sudo ln -sfn /opt/openocd/bin/openocd /usr/local/bin/openocd
+
 # udev, systemd
 sudo rm -f /etc/udev/rules.d/60-odt-rig.rules     # Vorgaengerdatei, falls vorhanden
 sudo install -m 644 udev/70-odt-rig.rules /etc/udev/rules.d/

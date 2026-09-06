@@ -64,6 +64,25 @@ esac
 (cd "$DEST" && "$UV" sync --no-dev)
 chmod -R a+rX "$DEST" "$UV_PYTHON_INSTALL_DIR"   # rigd runs the venv as user rigd
 
+step "openocd for the rigd user"
+# rig-run (user rigd) shells out to openocd. The build on this host lives in
+# the admin's home (~/.local/opt/openocd, README "Toolchain"), which no other
+# user can read. Copy the tree to /opt; openocd finds its scripts relative to
+# the binary, so the copy works without rebuilding.
+ADMIN_HOME=$(getent passwd "$ADMIN" | cut -d: -f6)
+if [ -x /usr/bin/openocd ]; then
+    echo "system openocd found: /usr/bin/openocd"
+elif [ -x "$ADMIN_HOME/.local/opt/openocd/bin/openocd" ]; then
+    rm -rf /opt/openocd
+    cp -a "$ADMIN_HOME/.local/opt/openocd" /opt/openocd
+    chown -R root:root /opt/openocd
+    chmod -R a+rX /opt/openocd
+    ln -sfn /opt/openocd/bin/openocd /usr/local/bin/openocd
+    /usr/local/bin/openocd --version 2>&1 | head -1
+else
+    echo "WARNING: no openocd found (neither /usr/bin nor $ADMIN_HOME/.local/opt); rig-run will fail" >&2
+fi
+
 step "udev"
 rm -f /etc/udev/rules.d/60-odt-rig.rules
 install -m 644 "$SRC/udev/70-odt-rig.rules" /etc/udev/rules.d/
