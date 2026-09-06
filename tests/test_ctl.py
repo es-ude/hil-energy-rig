@@ -178,3 +178,26 @@ def test_current_user_ignores_spoofed_environment(monkeypatch):
     monkeypatch.setenv("USER", "pwn}; puts HACKED; {")
     monkeypatch.setenv("LNAME", "pwn}; puts HACKED; {")
     assert ctl.current_user() == real
+
+
+def test_status_labels_notes_on_done_jobs_as_note_not_error(env, capsys):
+    """spool.finish writes error.txt for a successful job too when it has
+    something to note (job.toml lost mid-run). That is a note, not a failure."""
+    ctl.main(["submit", str(bundle(env))])
+    jid = capsys.readouterr().out.strip()
+    run_dir = env.claim(jid, "rig-f", wiring=1)
+    (run_dir / "job.toml").unlink()
+    env.finish("rig-f", jid, ok=True)
+    assert ctl.main(["status", jid]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("done") and "note:" in out and "error:" not in out
+
+
+def test_status_labels_failed_jobs_as_error(env, capsys):
+    ctl.main(["submit", str(bundle(env))])
+    jid = capsys.readouterr().out.strip()
+    env.claim(jid, "rig-f", wiring=1)
+    env.finish("rig-f", jid, ok=False, error="flash failed")
+    assert ctl.main(["status", jid]) == 0
+    out = capsys.readouterr().out
+    assert "error:     flash failed" in out and "note:" not in out

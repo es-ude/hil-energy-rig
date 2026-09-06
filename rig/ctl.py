@@ -62,7 +62,10 @@ def cmd_status(args, cfg, spool) -> int:
             print(f"{key + ':':<10} {info.job[key]}")
     err = info.path / ERROR_FILE
     if err.exists():
-        print("error:     " + err.read_text().strip().splitlines()[0])
+        # spool.finish writes error.txt for a successful job too when it has
+        # something to note (job.toml lost mid-run): a note, not a failure.
+        label = "error:" if info.state == "failed" else "note: "
+        print(f"{label}     " + err.read_text().strip().splitlines()[0])
     return 0
 
 
