@@ -147,8 +147,7 @@ Results, written by `rig-run` into the job dir:
 
 ```
 results/
-  energy.csv       # per repeat × phase + aggregate; versioned header (schema=1);
-                   # column layout provisional until #419 pins it
+  energy.csv       # per repeat × phase + aggregate; schema=2 (+cyc, 2026-09-06)
   uart.csv         # raw UART lines
   trace_<n>.npz    # per repeat: current samples + digital bits (raw evidence;
                    # deleted by rigd after trace_retention_days, default 30)
@@ -306,7 +305,8 @@ Three tiers; only one needs hardware:
 5. Mail delivery path from the workstation — **sidestepped 2026-09-06**:
    notifications go through Telegram (`deploy/rig-telegram`); `rig-mail`
    stays as the alternative if a relay ever becomes available.
-6. Final `energy.csv` column layout: pinned by the #419 firmware work.
+6. Final `energy.csv` column layout — **pinned 2026-09-06** as schema 2
+   (spec docs/superpowers/specs/2026-09-06-benchmark-firmware-design.md §6.2).
 
 ## 10. Out of scope
 

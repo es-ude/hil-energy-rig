@@ -50,6 +50,29 @@ Logs und CSVs landen mit Zeitstempel in `logs/`.
     cmake --build build
     # -> build/rig_selftest.elf
 
+## rig_marker: Marker und UART aus der Firmware
+
+`firmware/rig_marker/` ist die Bibliothek, mit der eine Benchmark-Firmware
+an das Rig andockt (Spec `docs/superpowers/specs/2026-09-06-benchmark-firmware-design.md`).
+Sie setzt die Marker-GPIOs, sendet `boot`/`spec`/`win` und zaehlt DWT-Zyklen
+je Phase. Die Selbsttest-Firmware benutzt sie selbst, `rigctl selftest`
+validiert damit die Bibliothek bei jedem Lauf. Host-Backend (`cc`, stdout)
+fuer Tests ohne Hardware: `tests/test_rig_marker_host.py`.
+
+    rig_config_t cfg = RIG_CONFIG_DEFAULTS;
+    cfg.name = "har_benchmark"; cfg.config_id = "har_float32";
+    cfg.steps_per_window = 10; cfg.batch = 8;
+    rig_init(&cfg);
+    rig_window_begin();
+      rig_phase_begin(RIG_FORWARD); ... rig_phase_end(RIG_FORWARD);
+      ...
+    rig_window_end(mean_loss);
+
+Ergebnisse: `energy.csv` (schema 2) traegt je Phase `cyc`, die DWT-Zyklen je
+Vorkommen. `rigctl check <job-id>` prueft einen fertigen Job auf
+Plausibilitaet (Vorkommen je Phase, UART-Quervergleich, Zyklen gegen
+Markerdauer, sinkender loss, Energiebilanz).
+
 ## Toolchain auf diesem Host
 
 | Werkzeug | Version / Ort |
