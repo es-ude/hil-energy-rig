@@ -1,6 +1,8 @@
 # Benchmark firmware for the energy rig — marker library, ODT hook, HAR example
 
-Status: design approved in conversation 2026-09-06, awaiting adversarial review.
+Status: design approved in conversation 2026-09-06; adversarial review (Codex,
+plan mode) done the same day, three findings folded in (§3.1 channel numbers,
+§5.3/§6 occurrence counts per phase, §6.3 cycle formula).
 Scope: three repositories. Issues: odt-energy-rig #17 (library), #10 (energy.csv
 layout), es-ude/OnDeviceTraining #419 (benchmark target).
 
@@ -53,13 +55,15 @@ typedef struct {
     const char *name;        /* boot line: firmware name, e.g. "har_benchmark" */
     const char *config_id;   /* spec line: "har_float32", "har_sym8", "rig_selftest" */
     uint32_t    sys_clk_khz; /* rig_init calls set_sys_clock_khz(sys_clk_khz, true) */
-    uint8_t     pin_window, pin_forward, pin_backward, pin_optim;  /* defaults 2,3,4,5 */
+    uint8_t     pin_window, pin_forward, pin_backward, pin_optim;  /* GPIOs, defaults 2,3,4,5 */
+    uint8_t     d_window, d_forward, d_backward, d_optim;          /* PPK2 logic channels, defaults 0,1,2,3 */
     uint16_t    steps_per_window;
-    uint16_t    batch;       /* samples per step; informational, echoed in spec */
+    uint16_t    batch;       /* forward/backward passes per optimizer step; 1 for the selftest */
 } rig_config_t;
 
 #define RIG_CONFIG_DEFAULTS { .sys_clk_khz = RIG_DEFAULT_SYS_CLK_KHZ, \
-        .pin_window = 2, .pin_forward = 3, .pin_backward = 4, .pin_optim = 5 }
+        .pin_window = 2, .pin_forward = 3, .pin_backward = 4, .pin_optim = 5, \
+        .d_window = 0, .d_forward = 1, .d_backward = 2, .d_optim = 3, .batch = 1 }
 
 void rig_init(const rig_config_t *cfg);
 void rig_window_begin(void);
@@ -85,9 +89,15 @@ boot,<name>,chip=<rp2350|rp2040>,sys_clk_khz=<n>,dwt_cyccnt=<yes|no>
 spec,steps_per_window=<N>,batch=<B>,config=<config_id>,markers=D0:window|D1:forward|D2:backward|D3:optim
 ```
 
-Marker channel numbers in `markers=` follow the pins: `Dn` is `pin - 2`, so
-custom pins produce a matching spec line. The rig rejects markers that the
-registry's `logic_map` has no wire for (existing check in `run.py`).
+Marker channel numbers in `markers=` come from `d_*` in the config, never
+from the pin numbers: which PPK2 channel a GPIO lands on is a wiring fact,
+not arithmetic. The rig cross-checks `markers=` against the registry's
+`logic_map` (existing check in `run.py`: a marker on a channel with no wire
+is a `RunError`); a `d_*` value that contradicts the actual wiring shows up
+there or as a phase with zero occurrences in `rigctl check`.
+
+`batch` is contractual, not informational: it tells the host how many
+forward and backward occurrences to expect per step (§6.2, §6.3).
 
 `rig_window_begin`: latch `t0` (`get_absolute_time`) and `DWT_CYCCNT`, zero
 the three per-phase cycle accumulators, `gpio_put(pin_window, 1)`.
@@ -107,7 +117,9 @@ win,<nr>,<steps>,<us>,<cyc>,fwd_cyc=<n>,bwd_cyc=<n>,opt_cyc=<n>,epoch=<e>,step=<
 The first four fields are the existing positional `win` record (unchanged, so
 old parsers and old CSVs keep working); the rest are `key=value` fields the
 tolerant host parser picks up by name. `<cyc>` is the whole window,
-`fwd_cyc` etc. the per-phase sums over the window, `epoch`/`step` whatever
+`fwd_cyc` etc. the per-phase sums over the window (over all
+`steps × batch` forward/backward occurrences and `steps` optimizer
+occurrences), `epoch`/`step` whatever
 `rig_set_epoch` last set, `loss` printed with `%.6g` (`nan` allowed).
 `<nr>` counts windows since boot.
 
@@ -214,6 +226,13 @@ example may touch `HAR_X` directly.
    Samples cycle through the subset; `epoch` increments each time index
    wraps; `step` counts optimizer steps since boot.
 
+Occurrence counts per window follow from this loop and are what the host
+expects: forward and backward `steps × batch` times each (80 at the
+defaults), optimizer `steps` times (10). Each forward or backward occurrence
+is one sample, a few ms on the Pico 2, comfortably above the ~500 us floor.
+The selftest firmware is the `batch = 1` case, where all three counts equal
+`steps`.
+
 The window loss must trend down over the first epochs; that is the sanity
 check (§6), not a parity check against PyTorch.
 
@@ -253,8 +272,10 @@ timeout_s = 300
 ### 6.2 energy.csv schema 2
 
 Columns: `schema, repeat, phase, n, t_us, e_uJ, i_uA, e_step_uJ, uart_dt_pct,
-cyc`. `cyc` on phase rows is the median per-occurrence cycles from the UART
-(`fwd_cyc / steps` etc.), on the window row the median window cycles, empty
+cyc`. `cyc` on phase rows is the median per-occurrence cycles from the UART:
+`fwd_cyc / (steps × batch)` and `bwd_cyc / (steps × batch)` for forward and
+backward, `opt_cyc / steps` for the optimizer; on the window row the median
+window cycles; empty
 when the firmware reports none (RP2040, selftest before this change). Old
 schema-1 readers that select by column name keep working; `SCHEMA = 2`.
 `read_energy_csv` accepts both. This pins #10 once the first HAR run
@@ -267,11 +288,15 @@ empty list, 1 otherwise, output in the `rigctl selftest` style:
 
 - job state `done`
 - `windows >= 3` in every repeat
-- every marker in `meta.markers` except `window` has a phase row with
-  `n == steps_per_window`
+- every marker in `meta.markers` except `window` has a phase row whose `n`
+  matches the expected occurrences per window: `steps_per_window × batch`
+  for forward and backward, `steps_per_window` for optim (`batch` from the
+  spec line, 1 when absent)
 - `|uart_dt_pct| <= 0.1`
-- per phase with `cyc` present: `|cyc / sys_clk_khz / 1000 - t_us| <= 0.5 %`
-  of `t_us`
+- per phase with `cyc` present: `|cyc * 1000 / sys_clk_khz - t_us| <= 0.5 %`
+  of `t_us` (cycles at `sys_clk_khz` kHz give microseconds as
+  `cyc * 1000 / sys_clk_khz`; the selftest today shows the two clocks within
+  0.006 %)
 - when `loss` present: last window loss `<` first window loss in each
   repeat; with fewer than 3 windows this check is skipped with a note
 - window energy balance: `sum(phase e_uJ * n) <= e_window_uJ * 1.01`
@@ -282,8 +307,9 @@ verdict for any benchmark job.
 ### 6.4 Fake backend
 
 `FakeBackend` emits the new `spec` and `win` fields (config from the
-manifest, per-phase cycles consistent with the synthetic phase durations at
-150 MHz, a decreasing loss) so `test_e2e_fake` covers parser, schema 2 and
+manifest, `batch` from a fake-mode knob so both the `batch = 1` and the
+`batch = 8` occurrence structure are exercised, per-phase cycles consistent
+with the synthetic phase durations at 150 MHz, a decreasing loss) so `test_e2e_fake` covers parser, schema 2 and
 `rigctl check` without hardware.
 
 ## 7. Testing
