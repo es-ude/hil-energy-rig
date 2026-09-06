@@ -28,7 +28,7 @@ dut = "rp2350"
 n_steps = 10
 repeats = 2
 timeout_s = {timeout}
-seconds_per_repeat = 0.3
+seconds_per_repeat = 2.0
 '''
 
 
@@ -112,8 +112,33 @@ def test_full_chain_done(world):
         assert wait_state(env, jid, "done")
         rows = read_energy_csv(spool / "done" / jid / "results" / "energy.csv")
         assert any(row["repeat"] == "agg" and row["phase"] == "window" for row in rows)
+        r = rigctl(env, "check", jid)
+        assert r.returncode == 0, r.stdout + r.stderr
         assert "rig-f" in rigctl(env, "list").stdout
         assert "off rig-f" in contents(tmp / "off.log")
+    finally:
+        stop_rigd(d)
+
+
+def test_full_chain_batch_eight(world):
+    tmp, spool, env, _ = world
+    # No RIG_RUN_FAST: fast mode shortens rig-run's D0 warmup to 0.2 s, and at
+    # batch 8 D0 stays high for the first 365 ms of the trace -- no edge, so the
+    # logic-VCC guard would abort the run. The production 1.0 s warmup spans the
+    # 415 ms period. Costs one settle second, nothing else.
+    env = {k: v for k, v in env.items() if k != "RIG_RUN_FAST"}
+    env["RIG_FAKE_BATCH"] = "8"
+    d = start_rigd(env)
+    try:
+        wait_ready(spool)
+        jid = rigctl(env, "submit", str(bundle(spool))).stdout.strip()
+        assert wait_state(env, jid, "done")
+        rows = read_energy_csv(spool / "done" / jid / "results" / "energy.csv")
+        fwd = next(r for r in rows if r["repeat"] == "agg" and r["phase"] == "forward")
+        opt = next(r for r in rows if r["repeat"] == "agg" and r["phase"] == "optim")
+        assert fwd["n"] == 80 and opt["n"] == 10 and fwd["cyc"] == 300000.0
+        r = rigctl(env, "check", jid)
+        assert r.returncode == 0, r.stdout + r.stderr
     finally:
         stop_rigd(d)
 
