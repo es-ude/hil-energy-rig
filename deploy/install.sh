@@ -51,8 +51,18 @@ else
     # The GitHub remote is private and root has no key: clone from this checkout.
     git clone -q "$SRC" "$DEST"
 fi
+# The project needs Python 3.13, newer than the system's. uv downloads one,
+# and as root it would put it under /root, unreadable for the rigd service
+# user (systemd then fails with 203/EXEC). Keep it in a world-readable place.
+export UV_PYTHON_INSTALL_DIR=/opt/uv-python
+export UV_CACHE_DIR=/var/cache/uv
+mkdir -p "$UV_PYTHON_INSTALL_DIR" "$UV_CACHE_DIR"
+"$UV" python install 3.13
+case "$(readlink -f "$DEST/.venv/bin/python" 2>/dev/null)" in
+    /root/*|/home/*) rm -rf "$DEST/.venv" ;;          # venv from a previous, private interpreter
+esac
 (cd "$DEST" && "$UV" sync --no-dev)
-chmod -R a+rX "$DEST"                          # rigd runs the venv as user rigd
+chmod -R a+rX "$DEST" "$UV_PYTHON_INSTALL_DIR"   # rigd runs the venv as user rigd
 
 step "udev"
 rm -f /etc/udev/rules.d/60-odt-rig.rules

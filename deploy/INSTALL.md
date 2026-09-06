@@ -26,7 +26,9 @@ sudo mkdir -p /etc/odt-rig && sudo install -m 644 deploy/rigd.toml.example /etc/
 # code + venv -- uv liegt meist in ~/.local/bin und damit ausserhalb von
 # root's secure_path, deshalb der absolute Pfad
 sudo git clone <repo> /opt/odt-energy-rig && cd /opt/odt-energy-rig
-sudo "$(command -v uv)" sync --no-dev
+# Python 3.13 must be readable by the rigd user: not under /root (203/EXEC otherwise)
+sudo env UV_PYTHON_INSTALL_DIR=/opt/uv-python "$(command -v uv)" python install 3.13
+sudo env UV_PYTHON_INSTALL_DIR=/opt/uv-python "$(command -v uv)" sync --no-dev
 
 # udev, systemd
 sudo rm -f /etc/udev/rules.d/60-odt-rig.rules     # Vorgaengerdatei, falls vorhanden
