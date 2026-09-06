@@ -85,6 +85,7 @@ def test_parse_wins_keeps_positional_and_collects_extras():
     assert w[0].extra["fwd_cyc"] == "24000000" and w[0].loss == 1.2345
     assert w[0].cycles("bwd_cyc") == 32000000 and w[0].cycles("opt_cyc") == 1500000
     assert w[1].extra == {} and w[1].loss is None and w[1].cycles("fwd_cyc") is None
+    assert parse_wins(["win,9,10,1,1,loss=nan"])[0].loss is None
 
 
 def test_expected_occurrences():
@@ -152,7 +153,7 @@ and in `parse_banner`, inside the `try`, extend the `FirmwareSpec(...)` call:
             batch=int(s.get("batch", 1)),
 ```
 
-Add after `parse_banner`:
+Add `import math` to the imports, and after `parse_banner`:
 
 ```python
 def expected_occurrences(name: str, steps: int, batch: int) -> int:
@@ -175,10 +176,13 @@ class WinLine:
 
     @property
     def loss(self) -> float | None:
+        """None when absent, unparsable or NaN (the selftest sends loss=nan:
+        it has no loss, and 'nan < nan' must not read as 'did not decrease')."""
         try:
-            return float(self.extra["loss"])
+            v = float(self.extra["loss"])
         except (KeyError, ValueError):
             return None
+        return None if math.isnan(v) else v
 
     def cycles(self, key: str) -> int | None:
         try:
@@ -496,6 +500,18 @@ def test_meta_records_config_batch_and_cycles(job):
     rows = read_energy_csv(job / "results" / "energy.csv")
     fwd = next(r for r in rows if r["repeat"] == "agg" and r["phase"] == "forward")
     assert fwd["cyc"] == pytest.approx(2000 * 150, rel=1e-6)     # 2000 us at 150 MHz
+
+
+def test_no_dwt_leaves_cycles_empty(job, monkeypatch):
+    """dwt_cyccnt=no in the boot line (RP2040): zeros from the firmware must
+    not become 'cyc' values that rigctl check would then reject."""
+    import rig.fake as F
+    orig = F._State.banner
+    monkeypatch.setattr(F._State, "banner",
+                        lambda self: [l.replace("dwt_cyccnt=yes", "dwt_cyccnt=no") for l in orig(self)])
+    RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+    rows = read_energy_csv(job / "results" / "energy.csv")
+    assert all(r["cyc"] == "" for r in rows)
 ```
 
 The fake's windows are 0.1 s apart (50 ms window + 50 ms idle) and the
@@ -582,7 +598,10 @@ and in `banner()` the spec line becomes:
             lines = uart.stop()
             wins = parse_wins(lines)
             uart_us = statistics.median(w.us for w in wins) if wins else None
-            cyc = phase_cycles(wins, spec.steps_per_window, spec.batch, spec.markers)
+            # No cycle counter (RP2040): the firmware sends zeros, which are not
+            # measurements. Leave cyc empty instead of failing rigctl check.
+            cyc = (phase_cycles(wins, spec.steps_per_window, spec.batch, spec.markers)
+                   if spec.dwt_cyccnt else {})
             r = analysis.analyze_repeat(cur, bits, spec.markers,          # 6.
                                         spec.steps_per_window, rep, uart_us, cyc)
             with_loss = [w.loss for w in wins if w.loss is not None]
@@ -751,11 +770,12 @@ def test_cycles_disagree_with_marker_duration():
                for p in check_job(rows(fwd_cyc=310000.0), META, wins()))
 
 
-def test_missing_cycles_are_not_a_problem():
+def test_missing_or_zero_cycles_are_not_a_problem():
     r = rows()
     for x in r:
         x["cyc"] = ""
     assert check_job(r, META, wins()) == []
+    assert check_job(rows(fwd_cyc=0.0), META, wins()) == []     # RP2040: no DWT
 
 
 def test_loss_must_decrease():
@@ -871,7 +891,7 @@ def check_job(rows: list[dict], meta: dict,
             if n != exp:
                 problems.append(f"repeat {rep}: {name}: {n} per window, expected {exp}")
             t_us, cyc, e = _num(row["t_us"]), _num(row.get("cyc")), _num(row["e_uJ"])
-            if cyc is not None and t_us:
+            if cyc and t_us:                      # 0 = no cycle counter, not a measurement
                 us_from_cyc = cyc * 1000.0 / clk
                 if abs(us_from_cyc - t_us) > t_us * CYC_TOL_PCT / 100:
                     problems.append(f"repeat {rep}: {name}: cycles say {us_from_cyc:.1f} us, "
@@ -1059,7 +1079,8 @@ def output(tmp_path_factory):
     subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", f"-I{LIB}",
                     str(d / "main.c"), str(LIB / "rig_marker.c"), str(LIB / "rig_hw_host.c"),
                     "-o", str(d / "t"), "-lm"], check=True)
-    return subprocess.run([str(d / "t")], capture_output=True, text=True, check=True).stdout
+    # bytes, not text=True: universal newlines would turn \r\n into \n
+    return subprocess.run([str(d / "t")], capture_output=True, check=True).stdout.decode()
 
 
 def test_boot_and_spec_lines(output):
@@ -1594,6 +1615,8 @@ The tag is what the base project pins in its `FetchContent` (spec §5.1). Issue 
 ## Self-review
 
 **Spec coverage.** §3.1 API → Task 8 (header incl. `extra_boot`/`extra_spec`, a spec addition needed to keep the selftest's fields; flagged in the header comment). §3.2 behaviour → Tasks 8, 9. §3.3 rules → header comment. §6.1 parser and run checks → Tasks 1, 4. §6.2 schema 2 → Task 3. §6.3 `rigctl check` → Task 6. §6.4 fake → Tasks 4, 5, 7. §7 tiers unit/fake E2E/hardware → Tasks 1-7, 7, 9 step 5. §4 and §5 are the other repos' plans.
+
+**Adversarial review (Codex, 2026-09-06).** Three findings folded in: `WinLine.loss` is `None` for NaN (selftest sends `loss=nan`); cycles are only derived when the boot line says `dwt_cyccnt=yes` and `check_job` treats 0 as unknown (RP2040); the host test captures bytes so CRLF survives.
 
 **Placeholders.** None; every step has code. Task 4 step 1 carries one conditional ("if the fixture's config_id differs") that the executor resolves by reading the fixture.
 
