@@ -230,3 +230,27 @@ def test_spool_permission_error_is_a_message_not_a_traceback(env, capsys):
     finally:
         env.queue.chmod(0o700)
     assert "rigusers" in capsys.readouterr().err
+
+
+def test_check_passes_on_done_job(env, capsys):
+    ctl.main(["submit", str(bundle(env))])
+    jid = capsys.readouterr().out.strip()
+    env.claim(jid, "rig-f", wiring=1)
+    d = env.finish("rig-f", jid, ok=True)
+    _write_energy_csv(d / "results" / "energy.csv")
+    (d / "results" / "meta.toml").write_text(
+        'steps_per_window = 10\nsys_clk_khz = 150000\nbatch = 1\n'
+        '[markers]\nwindow = "D0"\nforward = "D1"\nbackward = "D2"\noptim = "D3"\n')
+    (d / "results" / "uart.csv").write_text("repeat,line\n")
+    assert ctl.main(["check", jid]) == 0
+    assert "check PASSED" in capsys.readouterr().out
+
+
+def test_check_reports_problems_and_unknown(env, capsys):
+    assert ctl.main(["check", "nope"]) == 2
+    ctl.main(["submit", str(bundle(env))])
+    jid = capsys.readouterr().out.strip()
+    env.claim(jid, "rig-f", wiring=1)
+    env.finish("rig-f", jid, ok=False, error="x")
+    assert ctl.main(["check", jid]) == 1
+    assert "failed" in capsys.readouterr().out

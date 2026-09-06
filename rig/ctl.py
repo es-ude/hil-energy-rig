@@ -8,7 +8,9 @@ import pathlib
 import pwd
 import sys
 import time
+import tomllib
 
+from .check import check_job, read_uart_csv
 from .config import ConfigError, load_config
 from .manifest import ManifestError, validate_bundle
 from .registry import RegistryError, load_registry
@@ -160,6 +162,34 @@ def cmd_selftest(args, cfg, spool) -> int:
     return 0
 
 
+def cmd_check(args, cfg, spool) -> int:
+    info = spool.find(args.job_id)
+    if info is None:
+        print(f"unknown job {args.job_id}", file=sys.stderr)
+        return 2
+    if info.state != "done":
+        err = info.path / ERROR_FILE
+        detail = err.read_text().strip().splitlines()[0] if err.exists() else ""
+        print(f"check: job is {info.state}: {detail}")
+        return 1
+    res = info.path / "results"
+    try:
+        rows = read_energy_csv(res / "energy.csv")
+        meta = tomllib.loads((res / "meta.toml").read_text())
+        wins = read_uart_csv(res / "uart.csv") if (res / "uart.csv").exists() else {}
+        problems = check_job(rows, meta, wins)
+    except (OSError, ValueError, KeyError) as e:
+        print(f"check: cannot read results of {args.job_id}: {e}", file=sys.stderr)
+        return 1
+    if problems:
+        print(f"check FAILED for {args.job_id}:")
+        for p in problems:
+            print(f"  - {p}")
+        return 1
+    print(f"check PASSED: {info.path}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="rigctl")
     ap.add_argument("--config", type=pathlib.Path, default=None)
@@ -175,6 +205,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repeats", type=int, default=10)
     p.add_argument("--wait", type=int, default=900)
     p.set_defaults(fn=cmd_selftest)
+    p = sub.add_parser("check", help="plausibility verdict for a done benchmark job")
+    p.add_argument("job_id"); p.set_defaults(fn=cmd_check)
     return ap
 
 
