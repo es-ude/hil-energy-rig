@@ -32,6 +32,7 @@ if [ "${RIG_INSTALL_STAGE:-}" != 2 ]; then
     step "source from GitHub into $DEST"
     if [ ! -d "$DEST/.git" ]; then
         rm -rf "$DEST"
+        install -d -o "$ADMIN" "$DEST"         # /opt is root's; the admin clones into an empty dir
         as_admin git clone -q "$REPO" "$DEST"
     fi
     chown -R "$ADMIN" "$DEST"                  # git runs as the admin (SSH key), root installs
@@ -40,7 +41,7 @@ if [ "${RIG_INSTALL_STAGE:-}" != 2 ]; then
         echo "$DEST has local changes; git stash or checkout there first" >&2
         exit 1
     fi
-    as_admin git -C "$DEST" fetch -q --tags --prune origin
+    as_admin git -C "$DEST" fetch -q --tags --prune --prune-tags origin   # a tag withdrawn on GitHub goes away here too
     if [ -z "$REF" ]; then
         REF=$(as_admin git -C "$DEST" tag -l 'v[0-9]*' | sort -V | tail -n 1)
         [ -n "$REF" ] || { echo "no v* tag on origin; pass a ref (e.g. master)" >&2; exit 1; }
