@@ -133,7 +133,8 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
         d0 = spec.markers[analysis.WINDOW]
         if not analysis.has_activity(bits, d0):
             raise RunError(f"D{d0} shows no edges within {WARMUP_S} s: "
-                           "check logic-port VCC (pin 36 -> PPK2 VCC)")
+                           "check logic-port VCC (pin 36 -> PPK2 VCC), "
+                           f"or a window longer than {WARMUP_S} s (see issue #18)")
         losses_first: list[float] = []
         losses_last: list[float] = []
         for rep in range(manifest.repeats):

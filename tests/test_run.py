@@ -74,7 +74,7 @@ def test_run_job_turns_output_off_on_success(job, tmp_path):
 
 @pytest.mark.parametrize("mode,msg,opened", [
     ("wrong-chip", "rp2040", True),
-    ("no-d0", "logic-port VCC", True),
+    ("no-d0", r"logic-port VCC.*or a window longer than", True),
     ("spec-mismatch", "steps_per_window", True),
     ("config-mismatch", "config", True),
     ("unhealthy", "unhealthy", False),      # preflight fails before the meter opens
