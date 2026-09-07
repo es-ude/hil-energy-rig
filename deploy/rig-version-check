@@ -1,0 +1,72 @@
+#!/bin/bash
+# rig-version-check: compare the newest v* tag on GitHub with the installed
+# version and send one Telegram message per new tag through rigd's notify
+# hook. Never installs anything. Run daily by rig-version-check.timer as root
+# (the token file is root:rigd); git talks to GitHub as the admin, who has the
+# SSH key. State for `rigctl version` goes to /srv/rig/version-check.toml.
+#
+# Test hooks (all optional): RIG_VC_ENV (install.env path; when set no root
+# check), RIG_VC_STATE, RIG_VC_LS_REMOTE (command printing ls-remote lines),
+# RIG_VC_INSTALLED (version without v), RIG_VC_HOOK (notify hook command line).
+set -euo pipefail
+
+ENV_FILE=${RIG_VC_ENV:-/etc/odt-rig/install.env}
+STATE=${RIG_VC_STATE:-/srv/rig/version-check.toml}
+
+if [ -z "${RIG_VC_ENV:-}" ] && [ "$(id -u)" -ne 0 ]; then
+    echo "run as root (systemd rig-version-check.service)" >&2
+    exit 1
+fi
+[ -f "$ENV_FILE" ] || { echo "$ENV_FILE missing: run install.sh first" >&2; exit 1; }
+# shellcheck disable=SC1090
+. "$ENV_FILE"                                  # ADMIN, DEST
+: "${ADMIN:?}" "${DEST:?}"
+
+now=$(date -Iseconds)
+prev_latest=$(sed -n 's/^latest_tag = "\(.*\)"/\1/p' "$STATE" 2>/dev/null || true)
+notified=$(sed -n 's/^notified_tag = "\(.*\)"/\1/p' "$STATE" 2>/dev/null || true)
+
+if [ -n "${RIG_VC_INSTALLED:-}" ]; then
+    installed="v$RIG_VC_INSTALLED"
+else
+    installed="v$("$DEST/.venv/bin/python" -c 'import rig; print(rig.__version__)')"
+fi
+
+if [ -n "${RIG_VC_LS_REMOTE:-}" ]; then
+    remote=$($RIG_VC_LS_REMOTE 2>/dev/null) || remote=""
+else
+    remote=$(sudo -u "$ADMIN" -H git -C "$DEST" ls-remote --tags origin 2>/dev/null) || remote=""
+fi
+latest=$(printf '%s\n' "$remote" | sed -n 's#.*refs/tags/\(v[0-9][^^]*\)$#\1#p' | sort -V | tail -n 1)
+if [ -z "$latest" ]; then
+    echo "GitHub not reachable, keeping latest_tag=${prev_latest:-unknown}" >&2
+    latest=$prev_latest
+fi
+
+if [ -n "$latest" ] && [ "$latest" != "$installed" ] && [ "$notified" != "$latest" ]; then
+    if [ -n "${RIG_VC_HOOK:-}" ]; then
+        hook=$RIG_VC_HOOK
+    else
+        hook=$("$DEST/.venv/bin/python" -c 'from rig.config import load_config; print(load_config().notify_hook or "")')
+    fi
+    if [ -n "$hook" ]; then
+        text="$latest on GitHub, installed $installed: sudo rig-install"
+        # shellcheck disable=SC2086
+        if $hook update-available "$(hostname)" "$text"; then
+            notified=$latest
+        else
+            echo "notify hook failed, will retry next run" >&2
+        fi
+    fi
+fi
+
+tmp=$(mktemp "$(dirname "$STATE")/.version-check.XXXXXX")
+{
+    if [ -n "$latest" ]; then printf 'latest_tag = "%s"\n' "$latest"; fi
+    printf 'installed = "%s"\n' "$installed"
+    printf 'checked = "%s"\n' "$now"
+    if [ -n "$notified" ]; then printf 'notified_tag = "%s"\n' "$notified"; fi
+} > "$tmp"
+chmod 644 "$tmp"
+mv -f "$tmp" "$STATE"
+echo "latest=${latest:-unknown} installed=$installed notified=${notified:-none}"

@@ -1,7 +1,10 @@
 # Deploying rigd on the workstation
 
-Short version: `sudo bash deploy/install.sh` does everything below, is safe to
-rerun, and is also the update path after a `git pull`. Log out and back in once
+Short version: `sudo bash deploy/install.sh` does everything below and is safe
+to rerun. It installs from GitHub, never from the checkout it is started in:
+the newest `v*` tag by default, or the ref given as first argument
+(`sudo rig-install master` for a pre-release). After the first run the same
+script is `sudo rig-install` from anywhere. Log out and back in once
 afterwards so the new group memberships apply. The long version:
 
 ```sh
@@ -103,6 +106,19 @@ read profile.d), so the symlink is what counts.
 
 Acceptance after every rewiring: `rigctl selftest rig-a` (bump `wiring` in the registry first).
 It flashes `/opt/odt-energy-rig/firmware/build/rig_selftest-<dut>.elf`, which
-`install.sh` copies from the admin checkout's `firmware/build*/` (RP2040 and
-RP2350 builds, README "Firmware bauen"); rebuild there and rerun `install.sh`
-after a firmware change, or pass `--elf`.
+`install.sh` builds from the fetched sources for both DUTs (toolchain and
+pico-sdk of the admin, `PICO_SDK_PATH` default `~/work/pico-sdk`); the
+`.stamp` next to each elf records tag and build time. Pass `--elf` for a
+one-off build from elsewhere.
+
+## Versions
+
+`rigctl version` prints the installed version with its git describe, the
+selftest elfs with their stamps, and the newest tag on GitHub as last seen by
+`rig-version-check`. That checker runs daily from
+`rig-version-check.timer` as root, reads `/etc/odt-rig/install.env`
+(`ADMIN`, `DEST`, `REF`, written by `install.sh`), asks GitHub for the newest
+`v*` tag as the admin, writes `/srv/rig/version-check.toml`, and sends one
+Telegram message per new tag through rigd's `notify_hook`. It never installs
+anything: updating is `sudo rig-install`, and a rigd restart kills a running
+job, so it stays a decision of the admin.

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 
+from . import __version__
 from .backends import get_backend
 from .config import Config, ConfigError, load_config
 from .logging_setup import file_logger
@@ -258,7 +259,7 @@ class Daemon:
         signal.signal(signal.SIGINT, stop)
         self.recover()
         self.health_sweep()
-        self.log.info("rigd up: %d rigs, spool %s", len(self.registry.rigs), self.spool.root)
+        self.log.info("rigd v%s up: %d rigs, spool %s", __version__, len(self.registry.rigs), self.spool.root)
         while not self._stop:
             try:
                 self.tick()

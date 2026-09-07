@@ -38,10 +38,15 @@ Logs und CSVs landen mit Zeitstempel in `logs/`.
 * Der PPK2-Ausgang startet immer aus; `Ppk2Rig` schaltet ihn auf jedem
   Exit-Pfad wieder ab.
 * Release: Version in `pyproject.toml` und `rig/__init__.py` bumpen (ein
-  Test haelt beide gleich), auf `master` pushen. Der Workflow
+  Test haelt beide gleich), `uv lock`, auf `master` pushen. Der Workflow
   `.github/workflows/release.yml` laesst die Tests laufen und legt dann Tag
   `v<version>` und ein GitHub-Release an, falls der Tag noch fehlt. Das
   Base-Project pinnt diesen Tag per FetchContent.
+* Deployment: `sudo rig-install` holt den neuesten Tag von GitHub nach
+  `/opt/odt-energy-rig` (`sudo rig-install master` fuer einen Vorabstand).
+  `rigctl version` zeigt installierte Version, Firmware-Stempel und den
+  neuesten Tag; ein taeglicher Timer meldet neue Tags per Telegram, deployt
+  aber nie von selbst (`deploy/INSTALL.md`, Abschnitt Versions).
 
 ## Tests
 
@@ -54,6 +59,10 @@ Logs und CSVs landen mit Zeitstempel in `logs/`.
     cmake -S . -B build -G Ninja -DPICO_SDK_PATH=/home/leo/work/pico-sdk
     cmake --build build
     # -> build/rig_selftest.elf
+
+Fuer das Deployment baut `deploy/install.sh` die Selbsttest-Firmware selbst
+aus den von GitHub geholten Quellen (beide DUTs); der Handbau hier ist nur
+fuer die Entwicklung.
 
 ## rig_marker: Marker und UART aus der Firmware
 

@@ -12,6 +12,7 @@ import time
 import tomllib
 
 from .check import check_job, read_uart_csv
+from . import version
 from .config import ConfigError, load_config
 from .manifest import ManifestError, validate_bundle
 from .registry import RegistryError, load_registry
@@ -193,6 +194,12 @@ def cmd_check(args, cfg, spool) -> int:
     return 0
 
 
+def cmd_version(args, cfg, spool) -> int:
+    for line in version.describe(args.install_dir, args.state):
+        print(line)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="rigctl")
     ap.add_argument("--config", type=pathlib.Path, default=None)
@@ -210,6 +217,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_selftest)
     p = sub.add_parser("check", help="plausibility verdict for a done benchmark job")
     p.add_argument("job_id"); p.set_defaults(fn=cmd_check)
+    p = sub.add_parser("version", help="installed version, selftest elfs, newest tag on GitHub")
+    p.add_argument("--install-dir", type=pathlib.Path, default=version.DEFAULT_INSTALL_DIR)
+    p.add_argument("--state", type=pathlib.Path, default=version.DEFAULT_STATE,
+                   help="state file written by rig-version-check")
+    p.set_defaults(fn=cmd_version)
     return ap
 
 

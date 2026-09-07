@@ -1,0 +1,8 @@
+[Unit]
+Description=ODT energy rig: compare installed version with newest GitHub tag
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/rig-version-check

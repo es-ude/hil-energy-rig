@@ -346,3 +346,12 @@ def test_retention_zero_keeps_traces(world):
     p = _old_trace(spool)
     d.health_sweep()
     assert p.exists()
+
+
+def test_run_logs_its_version_at_startup(world, caplog):
+    import rig
+    d, spool, hook, tmp = world
+    d._stop = True                          # run() logs "up", then leaves the loop at once
+    with caplog.at_level(logging.INFO, logger="rigd-test"):
+        d.run()
+    assert f"rigd v{rig.__version__} up: 2 rigs" in caplog.text

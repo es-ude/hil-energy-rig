@@ -1,12 +1,15 @@
 #!/bin/bash
-# One-shot deployment of the rig spooler on the workstation (deploy/INSTALL.md
-# as a script). Idempotent: rerunning it after a git pull is the update path.
+# Deployment of the rig spooler on the workstation (deploy/INSTALL.md as a
+# script). Installs FROM GITHUB, never from the checkout it is started in:
+# by default the newest v* tag, or the ref given as the first argument.
+# Idempotent: rerunning it is the update path.
 #
-#   sudo bash deploy/install.sh              # from a checkout of the repo
+#   sudo bash deploy/install.sh [ref]        # first time, from any checkout
+#   sudo rig-install [ref]                   # afterwards, from anywhere
 #
-# Assumes: this file lives in the repo checkout to deploy from, `uv` is
-# installed for the invoking user, the devices' serial numbers in
-# deploy/rigs.toml.example are this workstation's (they are, as of 2026-09-02).
+# Assumes: `uv` is installed for the invoking user, who also has the SSH key
+# for the (private) GitHub repo; the arm-none-eabi toolchain and the pico-sdk
+# (PICO_SDK_PATH, default ~/work/pico-sdk) for the selftest firmware.
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -14,13 +17,43 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
-SRC=$(cd "$(dirname "$0")/.." && pwd)          # the checkout we deploy from
 DEST=/opt/odt-energy-rig
+REPO=git@github.com:LeoBuron/odt-energy-rig.git
 ADMIN=${SUDO_USER:-leo}                        # the human in group rig, leo
+REF=${1:-}                                     # empty: newest v* tag
+ADMIN_HOME=$(getent passwd "$ADMIN" | cut -d: -f6)
+as_admin() { sudo -u "$ADMIN" -H "$@"; }
 UV=$(sudo -u "$ADMIN" -i bash -lc 'command -v uv' 2>/dev/null || true)
 [ -n "$UV" ] || { echo "uv not found for $ADMIN (install: https://docs.astral.sh/uv/)" >&2; exit 1; }
 
 step() { printf '\n== %s\n' "$*"; }
+
+if [ "${RIG_INSTALL_STAGE:-}" != 2 ]; then
+    step "source from GitHub into $DEST"
+    if [ ! -d "$DEST/.git" ]; then
+        rm -rf "$DEST"
+        as_admin git clone -q "$REPO" "$DEST"
+    fi
+    chown -R "$ADMIN" "$DEST"                  # git runs as the admin (SSH key), root installs
+    as_admin git -C "$DEST" remote set-url origin "$REPO"   # older installs cloned from the checkout
+    if [ -n "$(as_admin git -C "$DEST" status --porcelain)" ]; then
+        echo "$DEST has local changes; git stash or checkout there first" >&2
+        exit 1
+    fi
+    as_admin git -C "$DEST" fetch -q --tags --prune origin
+    if [ -z "$REF" ]; then
+        REF=$(as_admin git -C "$DEST" tag -l 'v[0-9]*' | sort -V | tail -n 1)
+        [ -n "$REF" ] || { echo "no v* tag on origin; pass a ref (e.g. master)" >&2; exit 1; }
+    fi
+    if as_admin git -C "$DEST" show-ref -q --verify "refs/remotes/origin/$REF"; then
+        as_admin git -C "$DEST" checkout -q -B "$REF" "origin/$REF"
+    else
+        as_admin git -C "$DEST" checkout -q --detach "$REF"
+    fi
+    echo "$DEST at $(as_admin git -C "$DEST" describe --tags --always) ($REF)"
+    RIG_INSTALL_STAGE=2 exec bash "$DEST/deploy/install.sh" "$REF"   # the fetched version of this script
+fi
+SRC=$DEST                                      # every file below comes from the fetched tree
 
 step "groups and users"
 groupadd -f rig
@@ -44,13 +77,7 @@ step "config (existing files are left alone)"
 mkdir -p /etc/odt-rig
 [ -e /etc/odt-rig/rigd.toml ] || install -m 644 "$SRC/deploy/rigd.toml.example" /etc/odt-rig/rigd.toml
 
-step "code and venv in $DEST"
-if [ -d "$DEST/.git" ]; then
-    git -C "$DEST" pull --ff-only
-else
-    # The GitHub remote is private and root has no key: clone from this checkout.
-    git clone -q "$SRC" "$DEST"
-fi
+step "venv in $DEST"
 # The project needs Python 3.13, newer than the system's. uv downloads one,
 # and as root it would put it under /root, unreadable for the rigd service
 # user (systemd then fails with 203/EXEC). Keep it in a world-readable place.
@@ -65,30 +92,33 @@ esac
 chmod -R a+rX "$DEST" "$UV_PYTHON_INSTALL_DIR"   # rigd runs the venv as user rigd
 
 step "selftest firmware"
-# firmware/build*/ is not in git. rigctl selftest looks for
-# firmware/build/rig_selftest-<dut>.elf in $DEST; copy whatever is built here.
-# On this host build/ is the RP2040 (Pico 1) and build2/ the RP2350 (Pico 2)
-# configuration (README "Firmware bauen").
+# Built from the fetched sources, one configuration per DUT, as the admin
+# (toolchain and pico-sdk are theirs). rigctl selftest looks for
+# firmware/build/rig_selftest-<dut>.elf; the .stamp next to it is what
+# `rigctl version` prints. No toolchain: keep whatever elfs are there.
+PICO_SDK_PATH=${PICO_SDK_PATH:-$ADMIN_HOME/work/pico-sdk}
 mkdir -p "$DEST/firmware/build"
-for pair in "build2:rp2350" "build:rp2040"; do
-    dir=${pair%%:*}; dut=${pair##*:}
-    if [ -f "$SRC/firmware/$dir/rig_selftest.elf" ]; then
-        platform=$(grep -h '^PICO_PLATFORM:' "$SRC/firmware/$dir/CMakeCache.txt" 2>/dev/null | cut -d= -f2)
-        case "$platform" in
-            rp2040*)  dut=rp2040 ;;
-            rp2350*)  dut=rp2350 ;;
-        esac
-        install -m 644 "$SRC/firmware/$dir/rig_selftest.elf" "$DEST/firmware/build/rig_selftest-$dut.elf"
-        echo "rig_selftest-$dut.elf <- firmware/$dir"
-    fi
-done
+if [ -d "$PICO_SDK_PATH" ] && command -v arm-none-eabi-gcc >/dev/null && command -v cmake >/dev/null; then
+    stamp="$(as_admin git -C "$DEST" describe --tags --always --dirty) $(date -Iseconds)"
+    for pair in "pico2:rp2350" "pico:rp2040"; do
+        board=${pair%%:*}; dut=${pair##*:}
+        bdir="$DEST/firmware/build-$dut"
+        as_admin cmake -S "$DEST/firmware" -B "$bdir" -G Ninja -DPICO_SDK_PATH="$PICO_SDK_PATH" \
+            -DPICO_BOARD="$board" >/dev/null
+        as_admin cmake --build "$bdir" --target rig_selftest >/dev/null
+        install -m 644 "$bdir/rig_selftest.elf" "$DEST/firmware/build/rig_selftest-$dut.elf"
+        echo "$stamp" > "$DEST/firmware/build/rig_selftest-$dut.elf.stamp"
+        echo "rig_selftest-$dut.elf <- $board, $stamp"
+    done
+else
+    echo "WARNING: no pico-sdk at $PICO_SDK_PATH or no arm-none-eabi-gcc/cmake: selftest elfs not rebuilt" >&2
+fi
 
 step "openocd for the rigd user"
 # rig-run (user rigd) shells out to openocd. The build on this host lives in
 # the admin's home (~/.local/opt/openocd, README "Toolchain"), which no other
 # user can read. Copy the tree to /opt; openocd finds its scripts relative to
 # the binary, so the copy works without rebuilding.
-ADMIN_HOME=$(getent passwd "$ADMIN" | cut -d: -f6)
 if [ -x /usr/bin/openocd ]; then
     echo "system openocd found: /usr/bin/openocd"
 elif [ -x "$ADMIN_HOME/.local/opt/openocd/bin/openocd" ]; then
@@ -108,20 +138,26 @@ install -m 644 "$SRC/udev/70-odt-rig.rules" /etc/udev/rules.d/
 udevadm control --reload-rules && udevadm trigger
 
 step "systemd, notify hook, PATH"
-install -m 644 "$SRC"/deploy/systemd/*.service /etc/systemd/system/
+install -m 644 "$SRC"/deploy/systemd/*.service "$SRC"/deploy/systemd/*.timer /etc/systemd/system/
 install -m 755 "$SRC/deploy/rig-mail" /usr/local/bin/rig-mail
 install -m 755 "$SRC/deploy/rig-telegram" /usr/local/bin/rig-telegram
+install -m 755 "$SRC/deploy/rig-version-check" /usr/local/bin/rig-version-check
+ln -sfn "$DEST/deploy/install.sh" /usr/local/bin/rig-install
+printf 'ADMIN=%s\nDEST=%s\nREF=%s\n' "$ADMIN" "$DEST" "$REF" > /etc/odt-rig/install.env   # read by rig-version-check
+chmod 644 /etc/odt-rig/install.env
 install -m 644 "$SRC/deploy/odt-rig.sh" /etc/profile.d/odt-rig.sh   # bash logins
 ln -sfn "$DEST/.venv/bin/rigctl" /usr/local/bin/rigctl              # every shell (zsh skips profile.d)
 systemctl daemon-reload
 systemctl enable --now rigd
-systemctl restart rigd                         # pick up new code after a pull
+systemctl restart rigd                         # pick up the new code
+systemctl enable --now rig-version-check.timer
 
 step "acceptance"
 sleep 2
 ls -l /dev/rig/ 2>/dev/null || echo "(no /dev/rig yet: PPK2 or probe not plugged in?)"
 systemctl --no-pager --lines=0 status rigd || true
 tail -n 5 /srv/rig/logs/rigd.log 2>/dev/null || true
+/usr/local/bin/rigctl version || true
 echo
 echo "done. $ADMIN must log out and back in once for the new groups (rig, rigusers) to apply."
 echo "then: rigctl selftest rig-a"
