@@ -35,8 +35,8 @@ for d in queue running done failed; do
 done
 chmod 755 /srv/rig /srv/rig/spool /srv/rig/spool/staging
 chown rigd:rigd /srv/rig/logs
-# a staging dir for the admin; students get theirs with:
-#   install -d -m 0700 -o <student> -g <student> /srv/rig/spool/staging/<student>
+# a staging dir for the admin; students get theirs with deploy/add-rig-user.sh:
+#   sudo bash deploy/add-rig-user.sh <student>
 install -d -m 0700 -o "$ADMIN" -g "$(id -gn "$ADMIN")" /srv/rig/spool/staging/"$ADMIN"
 
 step "config (existing files are left alone)"

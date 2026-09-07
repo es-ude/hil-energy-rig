@@ -10,7 +10,7 @@ sudo groupadd -f rig        # device access: rigd + leo
 sudo groupadd -f rigusers   # queue access: submitters + rigd
 sudo useradd -r -M -d /srv/rig -s /usr/sbin/nologin -G rig,rigusers rigd
 sudo usermod -aG rig,rigusers leo
-sudo usermod -aG rigusers <student>          # per submitter
+sudo bash deploy/add-rig-user.sh <student>   # per submitter: group + staging dir
 
 # spool layout (spec §4/§7)
 sudo mkdir -p /srv/rig/registry /srv/rig/logs /srv/rig/spool/staging
@@ -18,7 +18,6 @@ for d in queue running done failed; do
   sudo install -d -m 2770 -o root -g rigusers /srv/rig/spool/$d
 done
 sudo chmod 755 /srv/rig /srv/rig/spool /srv/rig/spool/staging
-sudo install -d -m 0700 -o <student> -g <student> /srv/rig/spool/staging/<student>
 sudo chown rigd:rigd /srv/rig/logs
 sudo install -m 644 -o root deploy/rigs.toml.example /srv/rig/registry/rigs.toml   # then edit
 sudo mkdir -p /etc/odt-rig && sudo install -m 644 deploy/rigd.toml.example /etc/odt-rig/rigd.toml
