@@ -37,6 +37,11 @@ Logs und CSVs landen mit Zeitstempel in `logs/`.
   Probe (`2e8a:000c`) und PPK2 (`1915:c00a`) enumerieren beide als CDC-ACM.
 * Der PPK2-Ausgang startet immer aus; `Ppk2Rig` schaltet ihn auf jedem
   Exit-Pfad wieder ab.
+* Release: Version in `pyproject.toml` und `rig/__init__.py` bumpen (ein
+  Test haelt beide gleich), auf `master` pushen. Der Workflow
+  `.github/workflows/release.yml` laesst die Tests laufen und legt dann Tag
+  `v<version>` und ein GitHub-Release an, falls der Tag noch fehlt. Das
+  Base-Project pinnt diesen Tag per FetchContent.
 
 ## Tests
 
