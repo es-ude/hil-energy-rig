@@ -1,6 +1,9 @@
 # Benchmark firmware for the energy rig — marker library, ODT hook, HAR example
 
-Status: design approved in conversation 2026-09-06; adversarial review (Codex,
+Status: Part 1 released as odt-energy-rig v0.2.1 (2026-09-07); Part 2 merged
+into OnDeviceTraining develop as 09e36f9b1859 (issues #429/#432, PRs #431/#434),
+API identical to §4; §5.3 amended 2026-09-07 with the mean-gradient scale ODT
+applies before the optimizer step. Design approved in conversation 2026-09-06; adversarial review (Codex,
 plan mode) done the same day, three findings folded in (§3.1 channel numbers,
 §5.3/§6 occurrence counts per phase, §6.3 cycle formula).
 Scope: three repositories. Issues: odt-energy-rig #17 (library), #10 (energy.csv
@@ -219,8 +222,14 @@ example may touch `HAR_X` directly.
    `rig_phase_begin/end`.
 4. Forever: `rig_set_epoch(epoch, step)`; `rig_window_begin()`; for
    `steps_per_window` steps: 8 times `calculateGradsSequential` on the next
-   sample (grads accumulate, as the macro-batch loader does today), then one
-   optimizer step through the public API; mean loss over the window;
+   sample (grads accumulate, as the macro-batch loader does today), then
+   `scaleOptimizerGradients(computeMeanScaleCE(8, label))` (the loss uses
+   `REDUCTION_MEAN`, ODT sums raw per-sample grads; without the scale the
+   update is 8x too large, see `TrainingEpochDefault.c`), then
+   `optimizerStep(optimizer)` from `Optimizer.h` (the only entry point that
+   fires the optimizer hook; the raw vtable call fires nothing), then zero the
+   grads; the scale and the zeroing sit outside the OPTIMIZER phase, so the
+   occurrence counts below are unchanged; mean loss over the window;
    `rig_window_end(mean_loss)`; `sleep_ms(IDLE_MS)` with IDLE_MS 20 so the
    host sees a clean gap between windows.
    Samples cycle through the subset; `epoch` increments each time index
@@ -234,7 +243,10 @@ The selftest firmware is the `batch = 1` case, where all three counts equal
 `steps`.
 
 The window loss must trend down over the first epochs; that is the sanity
-check (§6), not a parity check against PyTorch.
+check (§6), not a parity check against PyTorch. ODT's HAR example trains
+with macro-batch 64 (lr 0.01, momentum 0.9, weight decay 0, seed 42); batch
+8 with the same hyperparameters is a different regime, fine for the trend
+check, not comparable to the example's curves.
 
 Expected timing (to be measured, drives manifest values): a few ms per
 sample forward+backward on the Pico 2, so a step of 8 is tens of ms and a
