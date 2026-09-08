@@ -195,6 +195,7 @@ class SerialUart:
         self.port, self.baud = port, baud
         self.ser: serial.Serial | None = None
         self._lines: list[str] = []
+        self._t: list[float] = []          # wall clock per line of the last batch
         self._buf = b""
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -229,9 +230,15 @@ class SerialUart:
             line = raw.decode("utf-8", errors="replace").strip()
             if line:
                 into.append(line)
+                self._t.append(time.time())
+
+    def stamps(self) -> list[float]:
+        """Receive times (time.time()) of the lines the last read_for()/stop() returned."""
+        return list(self._t)
 
     def read_for(self, seconds: float) -> list[str]:
         out: list[str] = []
+        self._t = []
         t_end = time.monotonic() + seconds
         while time.monotonic() < t_end:
             self._pump(out)
@@ -242,6 +249,7 @@ class SerialUart:
             raise RuntimeError("SerialUart.start() called while a reader is running; call stop() first")
         self._error = None
         self._lines = []
+        self._t = []
         self._stop.clear()
 
         def run():

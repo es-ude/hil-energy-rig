@@ -74,10 +74,12 @@ def uart_warnings(results: list[RepeatResult]) -> list[str]:
             if not math.isnan(r.uart_dt_pct) and abs(r.uart_dt_pct) > UART_DT_WARN_PCT]
 
 
-def write_uart_csv(path: pathlib.Path, lines: list[tuple[int, str]]) -> None:
+def write_uart_csv(path: pathlib.Path, lines: list[tuple[str, str, str]]) -> None:
+    """Every UART line of the job: (phase, receive time, line). phase is the
+    repeat number, or banner / warmup / tail for what arrived outside a repeat."""
     with path.open("w", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["repeat", "line"])
+        w.writerow(["repeat", "t", "line"])
         w.writerows(lines)
 
 

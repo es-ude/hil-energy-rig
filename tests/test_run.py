@@ -206,3 +206,19 @@ def test_d0_guard_names_the_repeat_length(job, tmp_path, monkeypatch):
     monkeypatch.setenv("RIG_FAKE_MODE", "no-d0")
     with pytest.raises(RUN.RunError, match=r"no edges within 0\.4 s.*longer than one repeat \(0\.35 s\)"):
         RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+
+
+def test_uart_csv_keeps_every_line_with_a_timestamp(job, tmp_path):
+    """#21: banner, warm-up and post-run lines are logged too, each stamped."""
+    import csv
+    RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+    rows = list(csv.DictReader((job / "results" / "uart.csv").open()))
+    assert set(rows[0]) == {"repeat", "t", "line"}
+    phases = [r["repeat"] for r in rows]
+    assert phases[0] == "banner" and rows[0]["line"].startswith("boot,")
+    assert rows[1]["line"].startswith("spec,")
+    assert "warmup" in phases and phases.index("warmup") < phases.index("0")
+    assert any(r["repeat"] == "warmup" and r["line"].startswith("win,") for r in rows)
+    assert phases[-1] == "tail"
+    assert all(len(r["t"]) >= 19 for r in rows)                  # ISO wall clock with ms
+    assert [r for r in rows if r["repeat"] == "2"]                # repeats are still numbered

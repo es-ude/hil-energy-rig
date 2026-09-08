@@ -51,10 +51,12 @@ def test_uart_warning_threshold():
 
 def test_uart_csv(tmp_path):
     p = tmp_path / "uart.csv"
-    R.write_uart_csv(p, [(0, "win,1,10,50038,7505710"), (1, "junk, with, commas")])
+    R.write_uart_csv(p, [("banner", "2026-09-08T12:42:52.001", "boot,x,chip=rp2350"),
+                         ("0", "2026-09-08T12:43:01.500", "win,1,10,50038,7505710"),
+                         ("1", "2026-09-08T12:43:11.500", "junk, with, commas")])
     lines = p.read_text().splitlines()
-    assert lines[0] == "repeat,line"
-    assert lines[1] == '0,"win,1,10,50038,7505710"'
+    assert lines[0] == "repeat,t,line"
+    assert lines[2] == '0,2026-09-08T12:43:01.500,"win,1,10,50038,7505710"'
 
 
 def test_trace_and_meta(tmp_path):

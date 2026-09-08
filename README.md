@@ -28,7 +28,12 @@ Die USB-Buchse des Pico bleibt leer.
 | `rigd` / `rigctl` / `rig-run` | Spooler, CLI und Executor -- siehe `docs/DESIGN.md`, Installation in `deploy/INSTALL.md` |
 | `rig/`             | gemeinsame Module: Geraetesuche per VID/PID, PPK2-Wrapper, Logging |
 
-Logs und CSVs landen mit Zeitstempel in `logs/`.
+Logs und CSVs landen mit Zeitstempel in `logs/`. Ergebnisse eines Jobs liegen
+unter `/srv/rig/spool/done/<job-id>/results/`: `energy.csv` (Energie, Dauer,
+Strom, Zyklen je Phase und Repeat, Schema 2), `uart.csv` (jede UART-Zeile des
+Jobs mit Empfangszeit; `repeat` ist die Repeat-Nummer oder `banner`, `warmup`,
+`tail`), `meta.toml`, `run.log`, `trace_<n>.npz` (rohe PPK2-Samples, nach
+`trace_retention_days` geloescht).
 
 ## Konventionen
 

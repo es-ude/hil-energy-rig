@@ -171,7 +171,11 @@ class FakeUart:
         pass
 
     def read_for(self, seconds: float) -> list[str]:
-        return self.st.banner() if self.st.programmed else []
+        self._last = self.st.banner() if self.st.programmed else []
+        return self._last
+
+    def stamps(self) -> list[float]:
+        return [time.time()] * len(getattr(self, "_last", []))
 
     def start(self):
         self.st.uart_start = self.st.pos
@@ -181,6 +185,7 @@ class FakeUart:
             return []
         lines = self.st.wins_between(self.st.uart_start, self.st.pos)
         self.st.uart_start = None
+        self._last = lines
         return lines
 
 

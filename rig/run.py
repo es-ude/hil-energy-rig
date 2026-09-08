@@ -26,6 +26,7 @@ from .uart import FirmwareSpec, SpecError, parse_banner, parse_wins, phase_cycle
 SETTLE_S = 1.0        # power-on -> SWD; shorter fails with 'multidrop' errors
 BANNER_S = 2.0        # time to collect boot + spec after the post-flash reset
 WARMUP_S = 1.0        # first samples after start are discarded
+TAIL_S = 0.3          # UART lines still arriving after the last repeat are logged too
 DEFAULT_REGISTRY = "/srv/rig/registry/rigs.toml"
 EXPECTED_SYS_CLK_KHZ = {"rp2350": 150000, "rp2040": 125000}
 if os.environ.get("RIG_RUN_FAST"):          # tests only: skip hardware settle waits
@@ -103,7 +104,11 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
         raise RunError(f"preflight: {err}")
 
     repeat_results: list[analysis.RepeatResult] = []
-    uart_lines: list[tuple[int, str]] = []
+    uart_lines: list[tuple[str, str, str]] = []
+
+    def keep(phase: str, lines: list[str], stamps: list[float]) -> None:
+        for line, t in zip(lines, stamps):
+            uart_lines.append((phase, dt.datetime.fromtimestamp(t).isoformat(timespec="milliseconds"), line))
     # 1./8. meter + uart are context managers: stop + output off + close on
     # every exit path (Ppk2Rig.close does exactly that).
     with backend.meter(entry) as meter, backend.uart(entry) as uart:
@@ -118,7 +123,9 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
             raise RunError(f"detected chip {chip}, registry says {entry.rig_id} is {entry.dut}")
         flasher.program(elf)
         log.info("flashed %s", elf.name)
-        spec = parse_banner(uart.read_for(BANNER_S))              # 4.
+        banner = uart.read_for(BANNER_S)                          # 4.
+        keep("banner", banner, uart.stamps())
+        spec = parse_banner(banner)
         check_spec(spec, manifest, entry)
         meta.update(chip=spec.chip, sys_clk_khz=spec.sys_clk_khz,
                     dwt_cyccnt=spec.dwt_cyccnt, firmware=spec.name,
@@ -135,6 +142,7 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
         # needs anyway. Everything collected here is warm-up and discarded.
         d0 = spec.markers[analysis.WINDOW]
         waited = 0.0
+        uart.start()
         while True:
             _, bits = meter.collect(WARMUP_S)
             waited += WARMUP_S
@@ -144,6 +152,7 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
                 raise RunError(f"D{d0} shows no edges within {waited:.2g} s: "
                                "check logic-port VCC (pin 36 -> PPK2 VCC), or the window is "
                                f"longer than one repeat ({manifest.seconds_per_repeat} s)")
+        keep("warmup", uart.stop(), uart.stamps())
         losses_first: list[float] = []
         losses_last: list[float] = []
         for rep in range(manifest.repeats):
@@ -164,11 +173,12 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
                 losses_last.append(with_loss[-1])
             results.write_trace(res_dir / f"trace_{rep}.npz", cur, bits)
             repeat_results.append(r)
-            uart_lines += [(rep, l) for l in lines]
+            keep(str(rep), lines, uart.stamps())
             log.info("repeat %d: %d windows, E_step=%.3f uJ, I=%.1f uA, "
                      "uart dt %+.3f %%, %d samples", rep, r.windows, r.e_step_uJ,
                      r.i_mean_uA, r.uart_dt_pct, r.samples)
         meter.stop()
+        keep("tail", uart.read_for(TAIL_S), uart.stamps())     # what the DUT said after the last repeat
 
     for w in results.uart_warnings(repeat_results):
         log.warning("%s", w)
