@@ -35,7 +35,8 @@ Jobs mit Empfangszeit; `repeat` ist die Repeat-Nummer oder `banner`, `warmup`,
 `tail`), `meta.toml`, `run.log`, `trace_<n>.npz` (rohe PPK2-Samples, nach
 `trace_retention_days` geloescht). `rigctl plot <job-id> [--repeat n]` macht
 aus einem Trace eine eigenstaendige HTML-Seite in voller Aufloesung (Strom je
-Sample, Phasen als Baender, zoombar; Plotly per CDN, ~5 MB je Repeat).
+Sample, Phasen als Baender, zoombar; Plotly per CDN, ~5 MB je Repeat) im
+aktuellen Verzeichnis, `--out` waehlt einen anderen Pfad.
 
 ## Konventionen
 

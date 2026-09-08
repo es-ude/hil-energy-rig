@@ -287,15 +287,21 @@ def test_check_on_corrupt_results_is_a_message_not_a_traceback(env, capsys):
     assert "cannot read results" in capsys.readouterr().err
 
 
-def test_plot_writes_an_html_page_next_to_the_results(env, capsys):
+def test_plot_writes_an_html_page_into_the_current_directory(env, capsys, tmp_path, monkeypatch):
+    """results/ is rigd's and read-only for submitters, so the page goes to cwd."""
     from rig import results as R
     from rig.synth import build_period
     jid, d = _done_job_with_results(env, capsys, "p", META_TOML)
     cur, bits = build_period(steps=2)
     R.write_trace(d / "results" / "trace_0.npz", cur, bits)
+    here = tmp_path / "here"
+    here.mkdir()
+    monkeypatch.chdir(here)
     assert ctl.main(["plot", jid]) == 0
     out = capsys.readouterr().out.strip()
-    assert out.endswith("results/plot_0.html") and pathlib.Path(out).stat().st_size > 1000
+    assert out == str(here / f"{jid}_plot_0.html") and pathlib.Path(out).stat().st_size > 1000
+    assert ctl.main(["plot", jid, "--out", str(tmp_path / "nope" / "x.html")]) == 1
+    assert "cannot write" in capsys.readouterr().err
     assert ctl.main(["plot", jid, "--repeat", "3"]) == 1          # no trace_3.npz
     assert "trace_3.npz" in capsys.readouterr().err
     assert ctl.main(["plot", "nope"]) == 2

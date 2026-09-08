@@ -211,8 +211,13 @@ def cmd_plot(args, cfg, spool) -> int:
     except (OSError, ValueError, KeyError) as e:
         print(f"plot: cannot read meta.toml of {args.job_id}: {e}", file=sys.stderr)
         return 1
-    out = args.out or res / f"plot_{args.repeat}.html"
-    out.write_text(plot.build_html(trace, markers, f"{args.job_id} repeat {args.repeat}"))
+    # results/ belongs to rigd and is read-only for submitters: write here, not there.
+    out = args.out or pathlib.Path.cwd() / f"{args.job_id}_plot_{args.repeat}.html"
+    try:
+        out.write_text(plot.build_html(trace, markers, f"{args.job_id} repeat {args.repeat}"))
+    except OSError as e:
+        print(f"plot: cannot write {out}: {e}", file=sys.stderr)
+        return 1
     print(out)
     return 0
 
@@ -243,7 +248,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("plot", help="raw trace of one repeat as a zoomable HTML page")
     p.add_argument("job_id")
     p.add_argument("--repeat", type=int, default=0)
-    p.add_argument("--out", type=pathlib.Path, default=None, help="default: results/plot_<repeat>.html")
+    p.add_argument("--out", type=pathlib.Path, default=None, help="default: ./<job-id>_plot_<repeat>.html")
     p.set_defaults(fn=cmd_plot)
     p = sub.add_parser("version", help="installed version, selftest elfs, newest tag on GitHub")
     p.add_argument("--install-dir", type=pathlib.Path, default=version.DEFAULT_INSTALL_DIR)
