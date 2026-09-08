@@ -126,6 +126,20 @@ class WinLine:
             return None
         return None if math.isnan(v) else v
 
+    @property
+    def acc(self) -> float | None:
+        """Window accuracy in [0, 1] from acc=<hits>/<n> (INTERFACE-419.md §3).
+        Only that form: a bare number is what a truncated field looks like.
+        None when absent, malformed, n == 0 or out of range; never raises."""
+        hits, sep, n = self.extra.get("acc", "").partition("/")
+        if not sep:
+            return None
+        try:
+            v = int(hits) / int(n)
+        except (ValueError, ArithmeticError):      # garbage, n == 0, int too big for a float
+            return None
+        return v if 0.0 <= v <= 1.0 else None
+
     def cycles(self, key: str) -> int | None:
         try:
             return int(self.extra[key])

@@ -354,3 +354,7 @@ README (numbers) and closes #10 and #17; #419 closes on the ODT side.
   place of DWT (already handled by `dwt_cyccnt=no`) and a `PICO1` bundle.
 - Release mechanics: the base project pins a tag of odt-energy-rig; bumping
   it is a one-line change there.
+- Accuracy per window (#20, v0.2.8): `rig_window_end_ex(loss, "acc=<hits>/<n>")`
+  appends `key=value` fields after `loss=`; the host records `acc_first`/
+  `acc_last` in `meta.toml`, `rigctl check` does not judge them. The base
+  project counts argmax hits over the window's `steps x batch` samples.

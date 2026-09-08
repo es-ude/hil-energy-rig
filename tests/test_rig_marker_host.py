@@ -1,6 +1,7 @@
 """Compiles the library with the host backend and checks the record format.
 Needs a C compiler; skipped where none is on PATH."""
 import pathlib
+import re
 import shutil
 import subprocess
 
@@ -28,7 +29,8 @@ int main(void) {
             }
             rig_phase_begin(RIG_OPTIM); rig_phase_end(RIG_OPTIM);
         }
-        rig_window_end(w == 0 ? 1.5f : NAN);
+        if (w == 0) rig_window_end_ex(1.5f, "acc=6/8");
+        else        rig_window_end(NAN);
     }
     return 0;
 }
@@ -39,6 +41,11 @@ int main(void) {
 LONG_SPEC = ",".join(f"p{i:02d}=123456" for i in range(30))
 OVERLONG_PROGRAM = PROGRAM.replace('cfg.extra_spec = "forward_us=1,idle_ms=2";',
                                    f'cfg.extra_spec = "{LONG_SPEC}";')
+# A win extra far past the buffer: acc= is the last field and must be cut, not
+# half-written ("acc=6" would read as a plausible number to a lenient parser).
+LONG_EXTRA = ",".join(f"e{i:02d}=123456" for i in range(20)) + ",acc=61/64"
+OVERLONG_WIN_PROGRAM = PROGRAM.replace('rig_window_end_ex(1.5f, "acc=6/8")',
+                                       f'rig_window_end_ex(1.5f, "{LONG_EXTRA}")')
 # extra_boot set, extra_spec NULL: the other side of both optional-field branches.
 BOOT_EXTRA_PROGRAM = r'''
 #include <math.h>
@@ -50,7 +57,7 @@ int main(void) {
     rig_init(&cfg);
     rig_window_begin();
     rig_phase_begin(RIG_FORWARD); rig_phase_end(RIG_FORWARD);
-    rig_window_end(0.25f);
+    rig_window_end_ex(0.25f, "");       /* empty extra: same record as rig_window_end */
     return 0;
 }
 '''
@@ -81,6 +88,12 @@ def boot_extra_output(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
+def overlong_win_output(tmp_path_factory):
+    return build_and_run(tmp_path_factory.mktemp("rig_overlong_win"), "overlong_win",
+                         OVERLONG_WIN_PROGRAM)
+
+
+@pytest.fixture(scope="module")
 def overlong_output(tmp_path_factory):
     return build_and_run(tmp_path_factory.mktemp("rig_overlong"), "overlong",
                          OVERLONG_PROGRAM)
@@ -101,6 +114,9 @@ def test_win_lines(output):
     assert wins[0].extra["epoch"] == "7" and wins[0].extra["step"] == "40"
     assert wins[1].extra["step"] == "41"
     assert wins[0].loss == 1.5 and wins[1].extra["loss"] == "nan"
+    assert output.splitlines()[2].endswith(",loss=1.5,acc=6/8")
+    assert wins[0].extra["acc"] == "6/8" and wins[0].acc == 0.75
+    assert "acc" not in wins[1].extra and wins[1].acc is None
     for w in wins:
         assert w.cyc == 0 and w.cycles("fwd_cyc") == 0 and w.cycles("opt_cyc") == 0
         assert w.us >= 0
@@ -118,7 +134,7 @@ def test_extra_boot_without_extra_spec(boot_extra_output):
                         "markers=D0:window|D1:forward|D2:backward|D3:optim")
     spec = parse_banner(lines)
     assert spec.config == "cfg_b" and spec.batch == 1 and spec.phase_us == {}
-    assert parse_wins(lines)[0].loss == 0.25
+    assert lines[2].endswith(",loss=0.25") and parse_wins(lines)[0].loss == 0.25
 
 
 def test_overlong_spec_does_not_swallow_the_next_record(overlong_output):
@@ -133,3 +149,16 @@ def test_overlong_spec_does_not_swallow_the_next_record(overlong_output):
     except SpecError:
         return                                          # truncated banner, loudly rejected
     assert spec.markers == {"window": 0, "forward": 1, "backward": 2, "optim": 3}
+
+
+def test_overlong_win_extra_is_cut_at_a_field_boundary(overlong_win_output):
+    """The truncated win record ends after a COMPLETE key=value field: the host
+    must never see 'acc=6' where the firmware wrote 'acc=61/64'."""
+    assert overlong_win_output.count("\r\n") == 4
+    win = overlong_win_output.splitlines()[2]
+    assert win.startswith("win,0,2,") and len(win) < 256
+    fields = win.split(",")[5:]                     # after key + 4 positional
+    assert all(f.startswith(("fwd_cyc=", "bwd_cyc=", "opt_cyc=", "epoch=", "step=", "loss="))
+               or re.fullmatch(r"e\d\d=123456", f) for f in fields), fields
+    wins = parse_wins(overlong_win_output.splitlines())
+    assert [w.loss for w in wins] == [1.5, None] and wins[0].acc is None

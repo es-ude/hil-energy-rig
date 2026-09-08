@@ -166,6 +166,21 @@ def test_parse_wins_keeps_positional_and_collects_extras():
     assert parse_wins(["win,9,10,1,1,loss=nan"])[0].loss is None
 
 
+def test_win_acc_is_hits_over_n_in_unit_range_and_never_raises():
+    """The contract (INTERFACE-419 §3) is acc=<hits>/<n>, nothing else: a bare
+    number is what a truncated 'acc=6/8' looks like ('acc=6'), so it is None,
+    not 6.0. Out of [0, 1], nan, n=0, garbage, absent: None. Never raises --
+    one bad UART line must not abort a run (parse_tolerant's contract)."""
+    def acc(field):
+        return parse_wins([f"win,1,10,1,1,loss=1.0,{field}"])[0].acc
+    assert acc("acc=6/8") == 0.75 and acc("acc=0/8") == 0.0 and acc("acc=8/8") == 1.0
+    assert acc("acc=0.75") is None and acc("acc=6") is None
+    assert acc("acc=9/8") is None and acc("acc=-1/8") is None and acc("acc=1/2/3") is None
+    assert acc("acc=nan") is None and acc("acc=inf") is None and acc("acc=6/0") is None
+    assert acc("acc=x/y") is None and acc("acc=") is None and acc("other=1") is None
+    assert acc("acc=" + "1" * 400 + "/1") is None          # OverflowError, not a traceback
+
+
 def test_expected_occurrences():
     assert expected_occurrences("forward", 10, 8) == 80
     assert expected_occurrences("backward", 10, 8) == 80

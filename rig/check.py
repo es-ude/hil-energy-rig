@@ -3,7 +3,8 @@
 
 Some measurements are legitimately absent and are skipped: cycle counts (the
 RP2040 has no DWT counter) and the loss series (the selftest does not report
-one). A missing UART duration is not in that class -- it means no win lines
+one). The window accuracy (meta.toml acc_first/acc_last) is never judged: at
+8 samples per window it is information, not evidence. A missing UART duration is not in that class -- it means no win lines
 arrived, so §6.3's |uart_dt_pct| <= 0.1 could not be verified at all."""
 from __future__ import annotations
 

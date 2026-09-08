@@ -3,7 +3,7 @@
  * Four GPIO markers on the PPK2 logic port plus three UART records:
  *   boot,<name>,chip=<c>,sys_clk_khz=<n>,dwt_cyccnt=<yes|no>
  *   spec,steps_per_window=<N>,batch=<B>,config=<id>[,<extra_spec>],markers=D<w>:window|D<f>:forward|D<b>:backward|D<o>:optim
- *   win,<nr>,<steps>,<us>,<cyc>,fwd_cyc=<n>,bwd_cyc=<n>,opt_cyc=<n>,epoch=<e>,step=<s>,loss=<f>
+ *   win,<nr>,<steps>,<us>,<cyc>,fwd_cyc=<n>,bwd_cyc=<n>,opt_cyc=<n>,epoch=<e>,step=<s>,loss=<f>[,<extra>]
  *
  * The library guarantees: UART only outside windows (D0 low before the win
  * line is written), LED off after boot, one wire per phase.
@@ -53,6 +53,14 @@ typedef struct {
 void rig_init(const rig_config_t *cfg);
 void rig_window_begin(void);
 void rig_window_end(float loss);        /* NAN when the firmware has no loss */
+/* Same, plus optional "key=value,..." appended after loss= (NULL or "" for
+ * none). Convention for accuracy: "acc=<hits>/<n>" over the window's samples;
+ * the host turns it into acc_first/acc_last in meta.toml. Rules for extra:
+ * at most 80 bytes (the record buffer holds 256, the fixed part of the win
+ * line up to ~165 -- a longer extra gets cut at a field boundary), no CR/LF,
+ * and none of the fixed keys (loss, epoch, step, *_cyc: the last one wins on
+ * the host). */
+void rig_window_end_ex(float loss, const char *extra);
 void rig_phase_begin(rig_phase_t p);
 void rig_phase_end(rig_phase_t p);
 void rig_set_epoch(uint32_t epoch, uint32_t step);

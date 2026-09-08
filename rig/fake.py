@@ -18,7 +18,7 @@ from .registry import RigEntry
 from .synth import MARKERS, PHASE_US, SAMPLE_RATE_HZ, build_period
 
 MODES = ("ok", "unhealthy", "wrong-chip", "no-d0", "spec-mismatch",
-         "config-mismatch", "hang", "slow-window")
+         "config-mismatch", "hang", "slow-window", "no-acc")
 SLOW_WINDOW_SILENCE_S = 0.5     # slow-window: D0 flat this long after start (#18)
 
 
@@ -99,7 +99,9 @@ class _State:
                            f"fwd_cyc={PHASE_US['forward'] * cpu * occ},"
                            f"bwd_cyc={PHASE_US['backward'] * cpu * occ},"
                            f"opt_cyc={PHASE_US['optim'] * cpu * self.steps},"
-                           f"epoch={k // 8},step={k * self.steps},loss={2.0 / (k + 1):.6g}")
+                           f"epoch={k // 8},step={k * self.steps},loss={2.0 / (k + 1):.6g}"
+                           + ("" if self.mode == "no-acc" else
+                              f",acc={occ * k // (k + 4)}/{occ}"))   # hits over the window's samples, rising
         return out
 
 

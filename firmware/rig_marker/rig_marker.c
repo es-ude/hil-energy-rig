@@ -22,7 +22,9 @@ static uint32_t g_epoch, g_step;
  * write or the UART streams memory garbage into the measurement log. On
  * truncation the format's own "\r\n" is what gets cut, so write it back
  * unconditionally: a cut record must stay a SHORT line the host parser
- * rejects, never one that swallows the next record. */
+ * rejects, never one that swallows the next record. The cut goes back to the
+ * last ',' so the line ends after a COMPLETE field: "acc=61/64" cut to
+ * "acc=6" would read as a number, not as damage. */
 static void emit(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void emit(const char *fmt, ...) {
     static char buf[256];
@@ -33,7 +35,8 @@ static void emit(const char *fmt, ...) {
     if (n < 0) return;
     if (n > (int)sizeof buf - 1) {
         size_t len = sizeof buf - 1;
-        if (buf[len - 1] == '\r') len--;         /* never leave a bare CR behind */
+        while (len > 0 && buf[len - 1] != ',') len--;
+        if (len > 0) len--;                      /* drop the ',' too */
         rig_hw_uart_write(buf, len);
         rig_hw_uart_write("\r\n", 2);
         return;
@@ -81,14 +84,17 @@ void rig_phase_end(rig_phase_t p) {
     g_phase_cyc[p] += rig_hw_cycles() - g_phase_c0[p];
 }
 
-void rig_window_end(float loss) {
+void rig_window_end_ex(float loss, const char *extra) {
     rig_hw_gpio(g_cfg.pin_window, 0);            /* D0 low FIRST, then talk */
     uint32_t cyc = rig_hw_cycles() - g_c0;
     uint64_t us = rig_hw_now_us() - g_t0_us;
-    emit("win,%lu,%u,%llu,%lu,fwd_cyc=%lu,bwd_cyc=%lu,opt_cyc=%lu,epoch=%lu,step=%lu,loss=%.6g\r\n",
+    int has_extra = extra && *extra;
+    emit("win,%lu,%u,%llu,%lu,fwd_cyc=%lu,bwd_cyc=%lu,opt_cyc=%lu,epoch=%lu,step=%lu,loss=%.6g%s%s\r\n",
          (unsigned long)g_window_nr++, (unsigned)g_cfg.steps_per_window,
          (unsigned long long)us, (unsigned long)cyc,
          (unsigned long)g_phase_cyc[RIG_FORWARD], (unsigned long)g_phase_cyc[RIG_BACKWARD],
          (unsigned long)g_phase_cyc[RIG_OPTIM], (unsigned long)g_epoch, (unsigned long)g_step,
-         (double)loss);
+         (double)loss, has_extra ? "," : "", has_extra ? extra : "");
 }
+
+void rig_window_end(float loss) { rig_window_end_ex(loss, 0); }

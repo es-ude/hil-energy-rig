@@ -89,12 +89,14 @@ fuer Tests ohne Hardware: `tests/test_rig_marker_host.py`.
     rig_window_begin();
       rig_phase_begin(RIG_FORWARD); ... rig_phase_end(RIG_FORWARD);
       ...
-    rig_window_end(mean_loss);
+    rig_window_end(mean_loss);      /* oder rig_window_end_ex(mean_loss, "acc=6/8") */
 
 Ergebnisse: `energy.csv` (schema 2) traegt je Phase `cyc`, die DWT-Zyklen je
-Vorkommen. `rigctl check <job-id>` prueft einen fertigen Job auf
-Plausibilitaet (Vorkommen je Phase, UART-Quervergleich, Zyklen gegen
-Markerdauer, sinkender loss, Energiebilanz).
+Vorkommen. `meta.toml` traegt je Repeat `loss_first`/`loss_last` und, wenn
+die Firmware `acc=<treffer>/<n>` mitsendet, `acc_first`/`acc_last`.
+`rigctl check <job-id>` prueft einen fertigen Job auf Plausibilitaet
+(Vorkommen je Phase, UART-Quervergleich, Zyklen gegen Markerdauer, sinkender
+loss, Energiebilanz).
 
 ## Toolchain auf diesem Host
 

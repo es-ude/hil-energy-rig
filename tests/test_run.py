@@ -164,6 +164,17 @@ def test_meta_records_config_batch_and_cycles(job):
     meta = tomllib.loads((job / "results" / "meta.toml").read_text())
     assert meta["config"] == "c" and meta["batch"] == 1
     assert len(meta["loss_first"]) == 3 and meta["loss_last"][0] < meta["loss_first"][0]
+    assert len(meta["acc_first"]) == 3 and meta["acc_last"][0] > meta["acc_first"][0]
+    assert all(0.0 <= a <= 1.0 for a in meta["acc_first"] + meta["acc_last"])
+
+
+def test_meta_without_acc_when_the_firmware_sends_none(job, monkeypatch):
+    """The selftest firmware reports loss=nan and no acc: neither key in meta.toml."""
+    import tomllib
+    monkeypatch.setenv("RIG_FAKE_MODE", "no-acc")
+    RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+    meta = tomllib.loads((job / "results" / "meta.toml").read_text())
+    assert "acc_first" not in meta and "acc_last" not in meta and "loss_first" in meta
     rows = read_energy_csv(job / "results" / "energy.csv")
     fwd = next(r for r in rows if r["repeat"] == "agg" and r["phase"] == "forward")
     assert fwd["cyc"] == pytest.approx(2000 * 150, rel=1e-6)     # 2000 us at 150 MHz

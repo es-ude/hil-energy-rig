@@ -53,7 +53,7 @@ gefiltert.
 
     boot,<name>,chip=<rp2040|rp2350>,sys_clk_khz=<n>,dwt_cyccnt=<yes|no>[,<extra>]
     spec,steps_per_window=<N>,batch=<B>,config=<id>[,<extra>],markers=D<w>:window|D<f>:forward|D<b>:backward|D<o>:optim
-    win,<nr>,<steps>,<us>,<cyc>,fwd_cyc=<n>,bwd_cyc=<n>,opt_cyc=<n>,epoch=<e>,step=<s>,loss=<f>
+    win,<nr>,<steps>,<us>,<cyc>,fwd_cyc=<n>,bwd_cyc=<n>,opt_cyc=<n>,epoch=<e>,step=<s>,loss=<f>[,<extra>]
 
 `win` wird je Messfenster genau einmal gesendet, in der Idle-Phase danach.
 Die vier Positionsfelder sind seit 2026-09-01 unveraendert; alles danach sind
@@ -63,13 +63,20 @@ zweite, vom PPK2 unabhaengige Uhr, gegen die der Host die Markerdauer prueft
 (`uart_dt_pct`). `<cyc>` sind die Zyklen des ganzen Fensters,
 `fwd_cyc`/`bwd_cyc`/`opt_cyc` die Summen je Phase ueber das Fenster (Forward
 und Backward kommen `steps*batch` mal vor, Optimizer `steps` mal), `loss` ist
-der mittlere Verlust des Fensters (`nan`, wenn es keinen gibt). `batch` ist
-Teil des Vertrags: der Host prueft die Vorkommen je Phase dagegen
+der mittlere Verlust des Fensters (`nan`, wenn es keinen gibt). `<extra>` sind
+weitere `key=value`-Felder der Firmware (`rig_window_end_ex`): hoechstens
+80 Byte, ohne CR/LF, ohne die festen Keys. Vereinbart ist
+`acc=<treffer>/<n>`, die Trainingsgenauigkeit ueber die `steps*batch`
+Samples des Fensters (argmax gegen Label); nur diese Form, eine nackte Zahl
+verwirft der Host. Er schreibt sie als `acc_first`/`acc_last` je Repeat in
+`meta.toml`, analog zu `loss_first`/`loss_last`; `rigctl check` bewertet sie
+nicht (bei 8 Samples je Fenster zu grob). `batch` ist Teil des Vertrags: der Host prueft die Vorkommen je Phase dagegen
 (`rigctl check`). `config` muss dem `config_id` des Manifests
 entsprechen, sonst bricht rig-run ab.
 
 `firmware/rig_marker/` implementiert das alles; eine Firmware ruft
-`rig_init`, `rig_window_begin/end`, `rig_phase_begin/end`.
+`rig_init`, `rig_window_begin/end` (oder `rig_window_end_ex(loss, "acc=6/8")`),
+`rig_phase_begin/end`.
 
 ## 4. DWT-Zyklenzaehler
 

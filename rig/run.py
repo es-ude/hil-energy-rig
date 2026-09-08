@@ -155,6 +155,8 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
         keep("warmup", uart.stop(), uart.stamps())
         losses_first: list[float] = []
         losses_last: list[float] = []
+        accs_first: list[float] = []
+        accs_last: list[float] = []
         for rep in range(manifest.repeats):
             uart.start()
             cur, bits = meter.collect(manifest.seconds_per_repeat)
@@ -171,6 +173,10 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
             if with_loss:
                 losses_first.append(with_loss[0])
                 losses_last.append(with_loss[-1])
+            with_acc = [w.acc for w in wins if w.acc is not None]
+            if with_acc:
+                accs_first.append(with_acc[0])
+                accs_last.append(with_acc[-1])
             results.write_trace(res_dir / f"trace_{rep}.npz", cur, bits)
             repeat_results.append(r)
             keep(str(rep), lines, uart.stamps())
@@ -186,6 +192,8 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
     results.write_uart_csv(res_dir / "uart.csv", uart_lines)
     if losses_first:
         meta["loss_first"], meta["loss_last"] = losses_first, losses_last
+    if accs_first:                          # information only; rigctl check does not judge it
+        meta["acc_first"], meta["acc_last"] = accs_first, accs_last
     meta["finished"] = _now()
     results.write_meta(res_dir / "meta.toml", meta)
     agg = analysis.aggregate(repeat_results)
