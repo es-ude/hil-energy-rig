@@ -28,6 +28,15 @@ def git_describe(install_dir: pathlib.Path) -> str | None:
     return r.stdout.strip() or None
 
 
+def _key(tag: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in tag.lstrip("v").split(".") if x.isdigit())
+
+
+def newer(a: str, b: str) -> bool:
+    """True when tag a is a newer version than tag b (numeric, not string order)."""
+    return _key(a) > _key(b)
+
+
 def read_state(path: pathlib.Path) -> dict:
     try:
         return tomllib.loads(path.read_text())
@@ -47,10 +56,14 @@ def describe(install_dir: pathlib.Path, state_path: pathlib.Path) -> list[str]:
             lines.append(f"{elf.name}: built {built} (no stamp)")
     state = read_state(state_path)
     latest = state.get("latest_tag")
+    installed = f"v{__version__}"
     if latest:
         lines.append(f"newest tag on GitHub: {latest} (checked {state.get('checked', '?')})")
-        if latest != f"v{__version__}":
+        if newer(latest, installed):
             lines.append("update available: sudo rig-install")
+        elif newer(installed, latest):
+            lines.append("(that check is older than the installed version; "
+                         "sudo systemctl start rig-version-check refreshes it)")
     else:
         lines.append("newest tag: unknown (rig-version-check has not run)")
     return lines

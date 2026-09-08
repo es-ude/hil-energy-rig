@@ -82,3 +82,20 @@ def test_rigctl_version_prints_and_exits_zero(tmp_path, monkeypatch, capsys):
     rc = ctl.main(["version", "--install-dir", str(inst), "--state", str(tmp_path / "none.toml")])
     out = capsys.readouterr().out
     assert rc == 0 and out.startswith(f"installed v{rig.__version__}")
+
+
+def test_stale_state_older_than_install_is_not_an_update(tmp_path):
+    """The nightly check ran before the install: its tag is older than what is
+    installed. That is a stale state file, not an available update."""
+    from rig import version as V
+    state = tmp_path / "state.toml"
+    state.write_text('latest_tag = "v0.0.1"\nchecked = "2026-09-08T00:16:23"\n')
+    lines = V.describe(_install(tmp_path), state)
+    assert not any("update available" in l for l in lines)
+    assert any("older than the installed version" in l for l in lines)
+
+
+def test_version_order_not_string_order(tmp_path):
+    from rig import version as V
+    assert V.newer("v0.10.0", "v0.9.9") and not V.newer("v0.9.9", "v0.10.0")
+    assert not V.newer("v0.2.2", "v0.2.2")

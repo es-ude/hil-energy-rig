@@ -152,6 +152,7 @@ systemctl daemon-reload
 systemctl enable --now rigd
 systemctl restart rigd                         # pick up the new code
 systemctl enable --now rig-version-check.timer
+systemctl start rig-version-check.service      # refresh the state rigctl version reads
 
 step "acceptance"
 sleep 2
