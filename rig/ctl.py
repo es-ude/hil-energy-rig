@@ -12,7 +12,7 @@ import time
 import tomllib
 
 from .check import check_job, read_uart_csv
-from . import plot, version
+from . import version
 from .config import ConfigError, load_config
 from .manifest import ManifestError, validate_bundle
 from .registry import RegistryError, load_registry
@@ -194,34 +194,6 @@ def cmd_check(args, cfg, spool) -> int:
     return 0
 
 
-def cmd_plot(args, cfg, spool) -> int:
-    info = spool.find(args.job_id)
-    if info is None:
-        print(f"unknown job {args.job_id}", file=sys.stderr)
-        return 2
-    res = info.path / "results"
-    trace = res / f"trace_{args.repeat}.npz"
-    if not trace.is_file():
-        print(f"plot: no {trace.name} in {res} (raw traces are deleted after "
-              "trace_retention_days)", file=sys.stderr)
-        return 1
-    try:
-        meta = tomllib.loads((res / "meta.toml").read_text())
-        markers = {name: int(str(ch).lstrip("Dd")) for name, ch in meta["markers"].items()}
-    except (OSError, ValueError, KeyError) as e:
-        print(f"plot: cannot read meta.toml of {args.job_id}: {e}", file=sys.stderr)
-        return 1
-    # results/ belongs to rigd and is read-only for submitters: write here, not there.
-    out = args.out or pathlib.Path.cwd() / f"{args.job_id}_plot_{args.repeat}.html"
-    try:
-        out.write_text(plot.build_html(trace, markers, f"{args.job_id} repeat {args.repeat}"))
-    except OSError as e:
-        print(f"plot: cannot write {out}: {e}", file=sys.stderr)
-        return 1
-    print(out)
-    return 0
-
-
 def cmd_version(args, cfg, spool) -> int:
     for line in version.describe(args.install_dir, args.state):
         print(line)
@@ -245,11 +217,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_selftest)
     p = sub.add_parser("check", help="plausibility verdict for a done benchmark job")
     p.add_argument("job_id"); p.set_defaults(fn=cmd_check)
-    p = sub.add_parser("plot", help="raw trace of one repeat as a zoomable HTML page")
-    p.add_argument("job_id")
-    p.add_argument("--repeat", type=int, default=0)
-    p.add_argument("--out", type=pathlib.Path, default=None, help="default: ./<job-id>_plot_<repeat>.html")
-    p.set_defaults(fn=cmd_plot)
     p = sub.add_parser("version", help="installed version, selftest elfs, newest tag on GitHub")
     p.add_argument("--install-dir", type=pathlib.Path, default=version.DEFAULT_INSTALL_DIR)
     p.add_argument("--state", type=pathlib.Path, default=version.DEFAULT_STATE,

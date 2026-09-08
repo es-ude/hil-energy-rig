@@ -33,10 +33,11 @@ unter `/srv/rig/spool/done/<job-id>/results/`: `energy.csv` (Energie, Dauer,
 Strom, Zyklen je Phase und Repeat, Schema 2), `uart.csv` (jede UART-Zeile des
 Jobs mit Empfangszeit; `repeat` ist die Repeat-Nummer oder `banner`, `warmup`,
 `tail`), `meta.toml`, `run.log`, `trace_<n>.npz` (rohe PPK2-Samples, nach
-`trace_retention_days` geloescht). `rigctl plot <job-id> [--repeat n]` macht
-aus einem Trace eine eigenstaendige HTML-Seite in voller Aufloesung (Strom je
-Sample, Phasen als Baender, zoombar; Plotly per CDN, ~5 MB je Repeat) im
-aktuellen Verzeichnis, `--out` waehlt einen anderen Pfad.
+`trace_retention_days` geloescht). Plots aus diesen Dateien gehoeren nicht
+hierher, sondern zum Benchmark (OnDeviceTraining-base-project); das Rig
+haelt nur die Formate stabil: `energy.csv` traegt die Schemanummer, `uart.csv`
+die Spalten `repeat,t,line`, `trace_<n>.npz` die Arrays `current_uA`
+(float32, uA je Sample), `bits` (uint8, D0..D7 als Bitmaske) und `dt_s`.
 
 ## Konventionen
 
