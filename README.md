@@ -107,6 +107,31 @@ Gegenprobe, dass die Configs gefunden werden:
     $ openocd -c "puts [find target/rp2350.cfg]; shutdown"
     /home/leo/.local/opt/openocd/bin/../share/openocd/scripts/target/rp2350.cfg
 
+## HAR-Benchmark, erster Lauf (2026-09-08, DUT: Pico 2 / RP2350, 150 MHz)
+
+Firmware `har_benchmark` aus OnDeviceTraining-base-project (PR #2, Commit
+3eb20f6a, ODT 09e36f9b, rig_marker v0.2.1), 64 HAR-Samples im Flash,
+Batch 8, ein Optimizer-Schritt pro Fenster, 10 Repeats zu 10 s, rig v0.2.3.
+Beide Jobs `rigctl check` PASSED: Vorkommen 8/8/1 je Fenster, UART gegen
+Marker innerhalb 0,003 %, Zyklen gegen Markerdauer, Energiebilanz, Loss ueber
+den Job sinkend (float32 1,77 -> 0,57 nach 88 Schritten; sym8 1,76 -> 1,1..1,4
+nach 44 Schritten).
+
+| Phase (Aggregat ueber 10 Repeats) | FLOAT32 | SYM@8 |
+|---|---|---|
+| Forward, pro Sample | 41,4 ms, 2,67 mJ, 6,21 M Zyklen | 126,5 ms, 7,88 mJ, 18,97 M |
+| Backward, pro Sample | 98,3 ms, 6,12 mJ, 14,75 M | 137,0 ms, 8,46 mJ, 20,55 M |
+| Optimizer, pro Schritt | 1,83 ms, 0,12 mJ, 0,27 M | 140,8 ms, 8,49 mJ, 21,12 M |
+| Fenster = 1 Schritt (8 Samples) | 1,123 s, 70,6 mJ, 168,4 M | 2,251 s, 139,4 mJ, 337,7 M |
+| Fenster je Repeat | 7..8 | 3..4 |
+
+Jobs: `20260908-124234-leo-264c` (float32), `20260908-124554-leo-4c3f` (sym8),
+unter `/srv/rig/spool/done/`. Beobachtungen: die Optimizer-Phase von float32
+liegt mit 1,83 ms klar ueber der 500-us-Grenze der Marker; bei sym8 kostet der
+Optimizer-Schritt mit Requantisierung so viel wie ein Backward-Sample. Das
+sym8-Fenster ist laenger als die alte 1-s-Wache (#18) und liefert bei 10 s je
+Repeat nur 3 bis 4 Fenster: fuer sym8 `seconds_per_repeat = 15` waehlen.
+
 ## Validierung des Rigs (2026-09-01, DUT: Pico 1 / RP2040)
 
 Alle Gates aus der Inbetriebnahme sind durchlaufen. Kernzahlen:
