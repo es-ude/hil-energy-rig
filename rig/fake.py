@@ -18,7 +18,8 @@ from .registry import RigEntry
 from .synth import MARKERS, PHASE_US, SAMPLE_RATE_HZ, build_period
 
 MODES = ("ok", "unhealthy", "wrong-chip", "no-d0", "spec-mismatch",
-         "config-mismatch", "hang")
+         "config-mismatch", "hang", "slow-window")
+SLOW_WINDOW_SILENCE_S = 0.5     # slow-window: D0 flat this long after start (#18)
 
 
 def _mode() -> str:
@@ -49,6 +50,8 @@ class _State:
         self.cur, self.bits = build_period(steps=self.steps, batch=self.batch)
         if self.mode == "no-d0":
             self.bits = np.zeros_like(self.bits)
+        # slow-window: this many flat samples before the periodic trace starts
+        self.lead = int(SLOW_WINDOW_SILENCE_S * SAMPLE_RATE_HZ) if self.mode == "slow-window" else 0
         self.pos = 0                    # sample position in the periodic trace
         self.period = len(self.cur)
         self.window_len = self.steps * (
@@ -58,6 +61,14 @@ class _State:
         self.uart_start: int | None = None
 
     def take(self, n: int) -> tuple[np.ndarray, np.ndarray]:
+        if self.lead:                   # a long first window: nothing on D0 yet
+            k = min(n, self.lead)
+            self.lead -= k
+            cur, bits = np.zeros(k, dtype=self.cur.dtype), np.zeros(k, dtype=self.bits.dtype)
+            if k == n:
+                return cur, bits
+            c2, b2 = self.take(n - k)
+            return np.concatenate([cur, c2]), np.concatenate([bits, b2])
         idx = (np.arange(n) + self.pos) % self.period
         self.pos += n
         return self.cur[idx], self.bits[idx]

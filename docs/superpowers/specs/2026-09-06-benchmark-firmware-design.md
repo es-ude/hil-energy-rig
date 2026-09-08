@@ -312,8 +312,13 @@ empty list, 1 otherwise, output in the `rigctl selftest` style:
   from the PPK2 at 100 kHz and is therefore quantized to 10 us: on a 500 us
   phase 0.5 % is 2.5 us, a quarter of one sample, so the percentage alone
   would flag the sampling grid rather than the DUT.
-- when `loss` present: last window loss `<` first window loss in each
-  repeat; with fewer than 3 windows this check is skipped with a note
+- when `loss` present: the loss is judged across the job, not per repeat
+  (changed 2026-09-08, rig issue #19): the mean window loss of the last
+  repeat must be below that of the first repeat; with a single repeat its
+  second half must be below its first. At one step per window the loss is an
+  8-sample mean and rises as often as it falls between neighbouring windows,
+  so a per-repeat last `<` first was a coin toss. Repeats with fewer than 3
+  loss values are left out; no loss at all is a skip.
 - window energy balance: `sum(phase e_uJ * n) <= e_window_uJ * 1.01`
 
 `rigctl selftest` keeps its own stricter bands; `check` is the generic

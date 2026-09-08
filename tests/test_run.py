@@ -74,7 +74,7 @@ def test_run_job_turns_output_off_on_success(job, tmp_path):
 
 @pytest.mark.parametrize("mode,msg,opened", [
     ("wrong-chip", "rp2040", True),
-    ("no-d0", r"logic-port VCC.*or a window longer than", True),
+    ("no-d0", r"logic-port VCC.*longer than one repeat", True),
     ("spec-mismatch", "steps_per_window", True),
     ("config-mismatch", "config", True),
     ("unhealthy", "unhealthy", False),      # preflight fails before the meter opens
@@ -190,3 +190,19 @@ def test_no_dwt_leaves_cycles_empty(job, monkeypatch):
     RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
     rows = read_energy_csv(job / "results" / "energy.csv")
     assert all(r["cyc"] == "" for r in rows)
+
+
+def test_slow_window_survives_the_d0_guard(job, tmp_path, monkeypatch):
+    """#18: a window longer than WARMUP_S shows no edge in the first slice; the
+    guard keeps listening for up to one repeat instead of blaming the wiring."""
+    monkeypatch.setenv("RIG_FAKE_MODE", "slow-window")      # D0 silent for 0.5 s
+    (job / "manifest.toml").write_text(MANIFEST.replace("seconds_per_repeat = 0.35",
+                                                        "seconds_per_repeat = 1.0"))
+    RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+    assert (job / "results" / "energy.csv").exists()
+
+
+def test_d0_guard_names_the_repeat_length(job, tmp_path, monkeypatch):
+    monkeypatch.setenv("RIG_FAKE_MODE", "no-d0")
+    with pytest.raises(RUN.RunError, match=r"no edges within 0\.4 s.*longer than one repeat \(0\.35 s\)"):
+        RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))

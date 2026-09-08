@@ -129,12 +129,21 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
                  spec.name, spec.chip, spec.sys_clk_khz, spec.steps_per_window, spec.markers)
 
         meter.start()                                             # 5.
-        _, bits = meter.collect(WARMUP_S)
+        # D0 guard (#18): a window longer than WARMUP_S has no edge in the first
+        # slice, so keep listening for up to one repeat before blaming the wiring;
+        # a window longer than a repeat could not yield the >= 3 windows check
+        # needs anyway. Everything collected here is warm-up and discarded.
         d0 = spec.markers[analysis.WINDOW]
-        if not analysis.has_activity(bits, d0):
-            raise RunError(f"D{d0} shows no edges within {WARMUP_S} s: "
-                           "check logic-port VCC (pin 36 -> PPK2 VCC), "
-                           f"or a window longer than {WARMUP_S} s (see issue #18)")
+        waited = 0.0
+        while True:
+            _, bits = meter.collect(WARMUP_S)
+            waited += WARMUP_S
+            if analysis.has_activity(bits, d0):
+                break
+            if waited >= manifest.seconds_per_repeat:
+                raise RunError(f"D{d0} shows no edges within {waited:.2g} s: "
+                               "check logic-port VCC (pin 36 -> PPK2 VCC), or the window is "
+                               f"longer than one repeat ({manifest.seconds_per_repeat} s)")
         losses_first: list[float] = []
         losses_last: list[float] = []
         for rep in range(manifest.repeats):

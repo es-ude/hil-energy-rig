@@ -224,7 +224,10 @@ path).
    are medianed *per repeat*, and the repeats are what `results/energy.csv`
    lists. The capture is bounded by **counting samples, not wall-clock time**
    (the 96.7 % yield bug lives here, permanently buried). **D0 guard:** the
-   firmware announces its marker rate; if D0 shows no edges within ~1 s
+   firmware announces its marker rate; if D0 shows no edges within one
+   repeat (`seconds_per_repeat`, checked in 1 s slices; #18: a window
+   longer than the first slice is legitimate, one longer than a repeat could
+   never yield 3 windows)
    (constant 0 *or* 1) → abort with "check logic-port VCC" — a missing
    logic VCC otherwise yields plausible
    energy values with no phase attribution and no error.

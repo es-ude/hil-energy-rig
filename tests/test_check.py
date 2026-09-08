@@ -22,7 +22,8 @@ def rows(n_fwd=80, n_bwd=80, n_opt=10, dt=0.004, fwd_cyc=300000.0, e_fwd=124.5, 
 
 
 def wins(losses=(1.8, 1.5, 1.2)):
-    return {rep: [WinLine(i, 10, 412345, 61851750, {"loss": str(l)})
+    """The DUT trains on across repeats, so repeat 1 sits below repeat 0."""
+    return {rep: [WinLine(i, 10, 412345, 61851750, {"loss": str(l - 0.3 * rep)})
                   for i, l in enumerate(losses)] for rep in (0, 1)}
 
 
@@ -102,9 +103,31 @@ def test_missing_or_zero_cycles_are_not_a_problem():
 
 
 def test_loss_must_decrease():
-    assert any("loss" in p for p in check_job(rows(), META, wins((1.2, 1.5, 1.8))))
+    flat = {rep: wins()[0] for rep in (0, 1)}                   # no progress across repeats
+    assert any("loss" in p for p in check_job(rows(), META, flat))
     assert check_job(rows(), META, wins((1.2, 1.9))) == []      # < 3 windows: skipped
     assert check_job(rows(), META, {}) == []                    # no loss reported
+
+
+def _wins_per_rep(**per_rep):
+    return {int(k[1:]): [WinLine(i, 1, 13464, 0, {"loss": str(l)}) for i, l in enumerate(v)]
+            for k, v in per_rep.items()}
+
+
+def test_loss_trend_is_judged_across_the_job_not_per_repeat():
+    """At one step per window the window loss is an 8-sample mean and rises as
+    often as it falls within a repeat; over the job it must come down."""
+    noisy_but_down = _wins_per_rep(r0=(1.7, 1.9, 1.8), r1=(1.5, 1.6, 1.4))
+    assert check_job(rows(), META, noisy_but_down) == []
+    up = _wins_per_rep(r0=(1.5, 1.4, 1.3), r1=(1.6, 1.7, 1.8))
+    problems = check_job(rows(), META, up)
+    assert len(problems) == 1 and "across the job" in problems[0] and "1.4" in problems[0]
+
+
+def test_loss_trend_single_repeat_compares_halves():
+    assert check_job(rows(), META, _wins_per_rep(r0=(1.8, 1.9, 1.2, 1.3))) == []
+    assert check_job(rows(), META, _wins_per_rep(r0=(1.8, 1.5, 1.2))) == []
+    assert any("loss" in p for p in check_job(rows(), META, _wins_per_rep(r0=(1.2, 1.5, 1.8))))
 
 
 def test_energy_balance():

@@ -97,8 +97,37 @@ def check_job(rows: list[dict], meta: dict,
         if e_win and e_phases > e_win * BALANCE_TOL:
             problems.append(f"repeat {rep}: energy balance: phases sum to {e_phases:.1f} uJ, "
                             f"window is {e_win:.1f} uJ")
-        losses = [w.loss for w in wins_by_repeat.get(rep, []) if w.loss is not None]
-        if len(losses) >= MIN_WINDOWS and not losses[-1] < losses[0]:
-            problems.append(f"repeat {rep}: loss did not decrease ({losses[0]:.4g} -> "
-                            f"{losses[-1]:.4g} over {len(losses)} windows)")
+    problems += loss_trend(wins_by_repeat)
     return problems
+
+
+def _mean(xs: list[float]) -> float:
+    return sum(xs) / len(xs)
+
+
+def loss_trend(wins_by_repeat: dict[int, list[WinLine]]) -> list[str]:
+    """The window loss is a small-batch mean (8 samples at one step per window)
+    and rises as often as it falls from one window to the next, so a per-repeat
+    last < first is a coin toss. Judge the job: the mean window loss of the last
+    repeat must be below that of the first. With a single repeat, compare its
+    second half with its first. Repeats with fewer than MIN_WINDOWS losses are
+    left out; no losses at all (the selftest) is a skip."""
+    per_rep = {rep: [w.loss for w in wins if w.loss is not None]
+               for rep, wins in sorted(wins_by_repeat.items())}
+    per_rep = {rep: ls for rep, ls in per_rep.items() if len(ls) >= MIN_WINDOWS}
+    if not per_rep:
+        return []
+    reps = list(per_rep)
+    if len(reps) >= 2:
+        first, last = _mean(per_rep[reps[0]]), _mean(per_rep[reps[-1]])
+        if not last < first:
+            return [f"loss did not decrease across the job (mean {first:.4g} in repeat "
+                    f"{reps[0]} -> {last:.4g} in repeat {reps[-1]})"]
+        return []
+    ls = per_rep[reps[0]]
+    h = len(ls) // 2
+    first, last = _mean(ls[:h]), _mean(ls[-h:])
+    if not last < first:
+        return [f"repeat {reps[0]}: loss did not decrease ({first:.4g} -> {last:.4g}, "
+                f"halves of {len(ls)} windows)"]
+    return []
