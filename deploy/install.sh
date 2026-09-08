@@ -60,7 +60,9 @@ step "groups and users"
 groupadd -f rig
 groupadd -f rigusers
 id rigd >/dev/null 2>&1 || useradd -r -M -d /srv/rig -s /usr/sbin/nologin -G rig,rigusers rigd
+GROUPS_BEFORE=$(id -nG "$ADMIN")
 usermod -aG rig,rigusers "$ADMIN"
+RELOGIN=$([ "$(id -nG "$ADMIN")" = "$GROUPS_BEFORE" ] && echo no || echo yes)
 
 step "spool layout under /srv/rig"
 mkdir -p /srv/rig/registry /srv/rig/logs /srv/rig/spool/staging
@@ -161,5 +163,8 @@ systemctl --no-pager --lines=0 status rigd || true
 tail -n 5 /srv/rig/logs/rigd.log 2>/dev/null || true
 /usr/local/bin/rigctl version || true
 echo
-echo "done. $ADMIN must log out and back in once for the new groups (rig, rigusers) to apply."
-echo "then: rigctl selftest rig-a"
+if [ "$RELOGIN" = yes ]; then
+    echo "done. $ADMIN was added to rig/rigusers: log out and back in once, then: rigctl selftest rig-a"
+else
+    echo "done. groups unchanged, no re-login needed. then: rigctl selftest rig-a"
+fi
