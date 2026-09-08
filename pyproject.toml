@@ -1,6 +1,6 @@
 [project]
 name = "odt-energy-rig"
-version = "0.2.3"
+version = "0.2.4"
 description = "Host-side spooler and executor for the OnDeviceTraining HIL energy rig"
 readme = "README.md"
 requires-python = ">=3.13"
