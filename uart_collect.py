@@ -54,6 +54,10 @@ def read_lines(port: str, baud: int, seconds: float, log,
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", default=None, help="Default: Auto per VID/PID")
+    ap.add_argument("--probe-serial", default=None,
+                    help="Seriennummer der Debug Probe; Pflicht, sobald mehrere am Bus haengen")
+    ap.add_argument("--ppk2-serial", default=None,
+                    help="Seriennummer des PPK2 fuer --power; Pflicht, sobald mehrere am Bus haengen")
     ap.add_argument("--baud", type=int, default=DEFAULT_BAUD)
     ap.add_argument("--seconds", type=float, default=5.0)
     ap.add_argument("--power", action="store_true",
@@ -63,14 +67,15 @@ def main() -> int:
 
     log, _ = setup("uart_collect")
 
-    port = args.port or devices.find_probe_uart()
+    port = args.port or devices.find_probe_uart(args.probe_serial)
     log.info("UART: %s @ %d Bd, %.1f s", port, args.baud, args.seconds)
 
     rig = None
     try:
         on_ready = None
         if args.power:
-            rig = ppk2.Ppk2Rig(vdd_mv=3300).open()   # startet mit Ausgang aus
+            rig = ppk2.Ppk2Rig(devices.find_ppk2(args.ppk2_serial),
+                               vdd_mv=3300).open()   # startet mit Ausgang aus
 
             def on_ready():                          # erst leerraeumen, dann an
                 log.warning("Schalte 3,3 V EIN")

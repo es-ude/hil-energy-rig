@@ -28,6 +28,8 @@ def main() -> int:
     ap.add_argument("--seconds", type=float, default=2.0)
     ap.add_argument("--logic", action="store_true",
                     help="Logic-Kanaele D0..D7 auswerten (Gate 6e)")
+    ap.add_argument("--ppk2-serial", default=None,
+                    help="Seriennummer des PPK2; Pflicht, sobald mehrere am Bus haengen")
     args = ap.parse_args()
 
     log, _ = setup("smoke_ppk2")
@@ -41,7 +43,7 @@ def main() -> int:
     for p in devices.list_ports():
         log.info("  %s", p)
 
-    port = devices.find_ppk2()
+    port = devices.find_ppk2(args.ppk2_serial)
     log.info("PPK2 auf %s", port)
 
     with ppk2.Ppk2Rig(port, vdd_mv=3300) as rig:

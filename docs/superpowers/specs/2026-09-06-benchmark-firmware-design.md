@@ -340,7 +340,7 @@ with the synthetic phase durations at 150 MHz, a decreasing loss) so `test_e2e_f
 | Fake E2E | rig repo pytest | submit → rigd → rig-run (fake) → done/ → `rigctl check` exit 0 |
 | Unit | ODT ctest | six hook events in order, none when unset |
 | Host run | base project `HOST-Debug -DODT_EXAMPLE=har_benchmark` | runs, prints spec/win lines to stdout, loss decreases |
-| Hardware | rig | `rigctl selftest rig-a` PASSED (library validated); `rigctl submit` HAR FLOAT32 bundle → `rigctl check` exit 0; same for SYM@8 |
+| Hardware | rig | `rigctl selftest` on the Pico 2 (rig-a at the time, rig-b since 2026-09-15) PASSED (library validated); `rigctl submit` HAR FLOAT32 bundle → `rigctl check` exit 0; same for SYM@8 |
 
 The last row is the first end-to-end test. Its record goes to the rig
 README (numbers) and closes #10 and #17; #419 closes on the ODT side.

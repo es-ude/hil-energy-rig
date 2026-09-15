@@ -20,16 +20,17 @@ from .results import read_energy_csv
 from .selftest import check_selftest, write_selftest_bundle
 from .spool import ERROR_FILE, Spool, SpoolError
 
-#: rigctl selftest without --elf looks here for rig_selftest-<dut>.elf, then
-#: rig_selftest.elf. deploy/install.sh copies the builds from the admin's
-#: checkout (firmware/build*/ is not in git).
+#: rigctl selftest without --elf looks here for rig_selftest-<dut>.elf, with
+#: --hi for rig_selftest-<dut>-hi.elf (markers on GP6..GP9 -> D4..D7).
+#: deploy/install.sh builds and copies both per DUT (firmware/build*/ is not
+#: in git). No dut-agnostic fallback: two DUT types share the bench.
 DEFAULT_SELFTEST_DIR = pathlib.Path(__file__).resolve().parent.parent / "firmware" / "build"
 
 
-def default_selftest_elf(dut: str, build_dir: pathlib.Path | None = None
+def default_selftest_elf(dut: str, build_dir: pathlib.Path | None = None, hi: bool = False
                          ) -> tuple[pathlib.Path | None, list[pathlib.Path]]:
     build_dir = build_dir or DEFAULT_SELFTEST_DIR
-    candidates = [build_dir / f"rig_selftest-{dut}.elf", build_dir / "rig_selftest.elf"]
+    candidates = [build_dir / f"rig_selftest-{dut}{'-hi' if hi else ''}.elf"]
     return next((c for c in candidates if c.is_file()), None), candidates
 
 
@@ -120,15 +121,16 @@ def cmd_selftest(args, cfg, spool) -> int:
         return 2
     elf = args.elf
     if elf is None:
-        elf, tried = default_selftest_elf(entry.dut, DEFAULT_SELFTEST_DIR)
+        elf, tried = default_selftest_elf(entry.dut, DEFAULT_SELFTEST_DIR, hi=args.hi)
         if elf is None:
             print("selftest elf not found, tried: " + ", ".join(map(str, tried))
-                  + " (build firmware/ and rerun deploy/install.sh, or pass --elf)",
-                  file=sys.stderr)
+                  + " (rerun deploy/install.sh, or pass --elf)", file=sys.stderr)
             return 2
     elif not elf.is_file():
         print(f"selftest elf not found: {elf}", file=sys.stderr)
         return 2
+    stamp = elf.with_name(elf.name + ".stamp")     # which firmware a FAIL refers to
+    print(f"selftest elf {elf}" + (f" ({stamp.read_text().strip()})" if stamp.is_file() else ""))
     user = current_user()
     dest = spool.staging / user / f"selftest-{dt.datetime.now():%Y%m%d-%H%M%S}"
     try:
@@ -211,7 +213,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_cancel)
     p = sub.add_parser("selftest"); p.add_argument("rig_id")
     p.add_argument("--elf", type=pathlib.Path, default=None,
-                   help=f"default: rig_selftest-<dut>.elf or rig_selftest.elf in {DEFAULT_SELFTEST_DIR}")
+                   help=f"default: rig_selftest-<dut>[-hi].elf in {DEFAULT_SELFTEST_DIR}")
+    p.add_argument("--hi", action="store_true",
+                   help="markers on GP6..GP9 -> D4..D7 (rig_selftest-<dut>-hi.elf): "
+                        "verifies the upper four marker wires")
     p.add_argument("--repeats", type=int, default=10)
     p.add_argument("--wait", type=int, default=900)
     p.set_defaults(fn=cmd_selftest)

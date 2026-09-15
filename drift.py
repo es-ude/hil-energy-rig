@@ -37,6 +37,8 @@ def main() -> int:
     ap.add_argument("--window", type=float, default=2.0,
                     help="Laenge einer Stichprobe in Sekunden")
     ap.add_argument("--yes-power-on", action="store_true", required=True)
+    ap.add_argument("--ppk2-serial", default=None,
+                    help="Seriennummer des PPK2; Pflicht, sobald mehrere am Bus haengen")
     args = ap.parse_args()
 
     log, _ = setup("drift")
@@ -51,7 +53,8 @@ def main() -> int:
         cols.append(f"{ph}_e_uJ")
 
     rows = []
-    with ppk2.Ppk2Rig(vdd_mv=3300) as rig, out.open("w", newline="") as fh:
+    port = devices.find_ppk2(args.ppk2_serial)
+    with ppk2.Ppk2Rig(port, vdd_mv=3300) as rig, out.open("w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=cols)
         w.writeheader()
         log.warning("Schalte 3,3 V EIN fuer %.0f Minuten", args.minutes)

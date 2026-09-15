@@ -111,85 +111,98 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
             uart_lines.append((phase, dt.datetime.fromtimestamp(t).isoformat(timespec="milliseconds"), line))
     # 1./8. meter + uart are context managers: stop + output off + close on
     # every exit path (Ppk2Rig.close does exactly that).
-    with backend.meter(entry) as meter, backend.uart(entry) as uart:
-        meter.power_off()
-        log.info("power on, settle %.1f s", SETTLE_S)          # 3.
-        meter.power_on()
-        time.sleep(SETTLE_S)
-        uart.drain()
-        flasher = backend.flasher(entry)
-        chip = flasher.detect()
-        if chip != entry.dut:
-            raise RunError(f"detected chip {chip}, registry says {entry.rig_id} is {entry.dut}")
-        flasher.program(elf)
-        log.info("flashed %s", elf.name)
-        banner = uart.read_for(BANNER_S)                          # 4.
-        keep("banner", banner, uart.stamps())
-        spec = parse_banner(banner)
-        check_spec(spec, manifest, entry)
-        meta.update(chip=spec.chip, sys_clk_khz=spec.sys_clk_khz,
-                    dwt_cyccnt=spec.dwt_cyccnt, firmware=spec.name,
-                    steps_per_window=spec.steps_per_window,
-                    config=spec.config, batch=spec.batch,
-                    markers={k: f"D{v}" for k, v in spec.markers.items()})
-        log.info("firmware %s: chip=%s clk=%d kHz steps=%d markers=%s",
-                 spec.name, spec.chip, spec.sys_clk_khz, spec.steps_per_window, spec.markers)
+    try:
+        with backend.meter(entry) as meter, backend.uart(entry) as uart:
+            meter.power_off()
+            log.info("power on, settle %.1f s", SETTLE_S)          # 3.
+            meter.power_on()
+            time.sleep(SETTLE_S)
+            uart.drain()
+            flasher = backend.flasher(entry)
+            chip = flasher.detect()
+            if chip != entry.dut:
+                raise RunError(f"detected chip {chip}, registry says {entry.rig_id} is {entry.dut}")
+            flasher.program(elf)
+            log.info("flashed %s", elf.name)
+            banner = uart.read_for(BANNER_S)                          # 4.
+            keep("banner", banner, uart.stamps())
+            try:
+                spec = parse_banner(banner)
+            except SpecError:
+                log.error("banner did not parse; %d UART line(s) received: %r",
+                          len(banner), banner[:12])
+                raise
+            check_spec(spec, manifest, entry)
+            meta.update(chip=spec.chip, sys_clk_khz=spec.sys_clk_khz,
+                        dwt_cyccnt=spec.dwt_cyccnt, firmware=spec.name,
+                        steps_per_window=spec.steps_per_window,
+                        config=spec.config, batch=spec.batch,
+                        markers={k: f"D{v}" for k, v in spec.markers.items()})
+            log.info("firmware %s: chip=%s clk=%d kHz steps=%d markers=%s",
+                     spec.name, spec.chip, spec.sys_clk_khz, spec.steps_per_window, spec.markers)
 
-        meter.start()                                             # 5.
-        # D0 guard (#18): a window longer than WARMUP_S has no edge in the first
-        # slice, so keep listening for up to one repeat before blaming the wiring;
-        # a window longer than a repeat could not yield the >= 3 windows check
-        # needs anyway. Everything collected here is warm-up and discarded.
-        d0 = spec.markers[analysis.WINDOW]
-        waited = 0.0
-        uart.start()
-        while True:
-            _, bits = meter.collect(WARMUP_S)
-            waited += WARMUP_S
-            if analysis.has_activity(bits, d0):
-                break
-            if waited >= manifest.seconds_per_repeat:
-                raise RunError(f"D{d0} shows no edges within {waited:.2g} s: "
-                               "check logic-port VCC (pin 36 -> PPK2 VCC), or the window is "
-                               f"longer than one repeat ({manifest.seconds_per_repeat} s)")
-        keep("warmup", uart.stop(), uart.stamps())
-        losses_first: list[float] = []
-        losses_last: list[float] = []
-        accs_first: list[float] = []
-        accs_last: list[float] = []
-        for rep in range(manifest.repeats):
+            meter.start()                                             # 5.
+            # D0 guard (#18): a window longer than WARMUP_S has no edge in the first
+            # slice, so keep listening for up to one repeat before blaming the wiring;
+            # a window longer than a repeat could not yield the >= 3 windows check
+            # needs anyway. Everything collected here is warm-up and discarded.
+            d0 = spec.markers[analysis.WINDOW]
+            waited = 0.0
             uart.start()
-            cur, bits = meter.collect(manifest.seconds_per_repeat)
-            lines = uart.stop()
-            wins = parse_wins(lines)
-            uart_us = statistics.median(w.us for w in wins) if wins else None
-            # No cycle counter (RP2040): the firmware sends zeros, which are not
-            # measurements. Leave cyc empty instead of failing rigctl check.
-            cyc = (phase_cycles(wins, spec.steps_per_window, spec.batch, spec.markers)
-                   if spec.dwt_cyccnt else {})
-            r = analysis.analyze_repeat(cur, bits, spec.markers,          # 6.
-                                        spec.steps_per_window, rep, uart_us, cyc)
-            with_loss = [w.loss for w in wins if w.loss is not None]
-            if with_loss:
-                losses_first.append(with_loss[0])
-                losses_last.append(with_loss[-1])
-            with_acc = [w.acc for w in wins if w.acc is not None]
-            if with_acc:
-                accs_first.append(with_acc[0])
-                accs_last.append(with_acc[-1])
-            results.write_trace(res_dir / f"trace_{rep}.npz", cur, bits)
-            repeat_results.append(r)
-            keep(str(rep), lines, uart.stamps())
-            log.info("repeat %d: %d windows, E_step=%.3f uJ, I=%.1f uA, "
-                     "uart dt %+.3f %%, %d samples", rep, r.windows, r.e_step_uJ,
-                     r.i_mean_uA, r.uart_dt_pct, r.samples)
-        meter.stop()
-        keep("tail", uart.read_for(TAIL_S), uart.stamps())     # what the DUT said after the last repeat
+            while True:
+                _, bits = meter.collect(WARMUP_S)
+                waited += WARMUP_S
+                if analysis.has_activity(bits, d0):
+                    break
+                if waited >= manifest.seconds_per_repeat:
+                    raise RunError(f"D{d0} shows no edges within {waited:.2g} s: "
+                                   "check logic-port VCC (pin 36 -> PPK2 VCC), or the window is "
+                                   f"longer than one repeat ({manifest.seconds_per_repeat} s)")
+            keep("warmup", uart.stop(), uart.stamps())
+            losses_first: list[float] = []
+            losses_last: list[float] = []
+            accs_first: list[float] = []
+            accs_last: list[float] = []
+            for rep in range(manifest.repeats):
+                uart.start()
+                cur, bits = meter.collect(manifest.seconds_per_repeat)
+                lines = uart.stop()
+                wins = parse_wins(lines)
+                uart_us = statistics.median(w.us for w in wins) if wins else None
+                # No cycle counter (RP2040): the firmware sends zeros, which are not
+                # measurements. Leave cyc empty instead of failing rigctl check.
+                cyc = (phase_cycles(wins, spec.steps_per_window, spec.batch, spec.markers)
+                       if spec.dwt_cyccnt else {})
+                r = analysis.analyze_repeat(cur, bits, spec.markers,          # 6.
+                                            spec.steps_per_window, rep, uart_us, cyc)
+                with_loss = [w.loss for w in wins if w.loss is not None]
+                if with_loss:
+                    losses_first.append(with_loss[0])
+                    losses_last.append(with_loss[-1])
+                with_acc = [w.acc for w in wins if w.acc is not None]
+                if with_acc:
+                    accs_first.append(with_acc[0])
+                    accs_last.append(with_acc[-1])
+                results.write_trace(res_dir / f"trace_{rep}.npz", cur, bits)
+                repeat_results.append(r)
+                keep(str(rep), lines, uart.stamps())
+                log.info("repeat %d: %d windows, E_step=%.3f uJ, I=%.1f uA, "
+                         "uart dt %+.3f %%, %d samples", rep, r.windows, r.e_step_uJ,
+                         r.i_mean_uA, r.uart_dt_pct, r.samples)
+            meter.stop()
+            keep("tail", uart.read_for(TAIL_S), uart.stamps())     # what the DUT said after the last repeat
+    finally:
+        if uart_lines:      # a failed job keeps what the DUT said: wiring diagnosis
+            try:
+                results.write_uart_csv(res_dir / "uart.csv", uart_lines)
+            except OSError as e:
+                if sys.exc_info()[0] is None:      # success path: losing uart.csv IS the error
+                    raise
+                log.error("uart.csv not written: %s", e)   # keep the job's own error
 
     for w in results.uart_warnings(repeat_results):
         log.warning("%s", w)
     results.write_energy_csv(res_dir / "energy.csv", repeat_results)       # 7.
-    results.write_uart_csv(res_dir / "uart.csv", uart_lines)
     if losses_first:
         meta["loss_first"], meta["loss_last"] = losses_first, losses_last
     if accs_first:                          # information only; rigctl check does not judge it

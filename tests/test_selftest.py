@@ -7,6 +7,7 @@ from rig.selftest import check_selftest, selftest_timeout_s, write_selftest_bund
 
 ENTRY = RigEntry("rig-a", "rp2350", "P", "K", 1, {})
 BAND = RigEntry("rig-a", "rp2350", "P", "K", 1, {}, selftest_e_step_uJ=(100.0, 200.0))
+LOOSE = RigEntry("rig-a", "rp2040", "P", "K", 1, {}, selftest_spread_pct=0.5)
 REGISTRY = Registry({"rig-a": ENTRY})
 
 
@@ -88,3 +89,12 @@ def test_spread_limit_is_tight():
     e = tuple(150.0 * (1 + 0.004 * (i % 2)) for i in range(10))   # pstdev/median = 0.2 %
     assert any("spread" in p for p in check_selftest(rows(e_steps=e), ENTRY))
     assert check_selftest(rows(), ENTRY) == []
+
+
+def test_spread_limit_per_rig():
+    """The Pico (RP2040) spreads 0.18-0.20 % by itself (2026-09-15, four runs);
+    its registry entry widens the limit, the default stays tight."""
+    e = tuple(150.0 * (1 + 0.004 * (i % 2)) for i in range(10))          # 0.2 %
+    assert check_selftest(rows(e_steps=e), LOOSE) == []
+    e2 = tuple(150.0 * (1 + 0.012 * (i % 2)) for i in range(10))         # 0.6 %
+    assert any("spread" in p and "0.5" in p for p in check_selftest(rows(e_steps=e2), LOOSE))

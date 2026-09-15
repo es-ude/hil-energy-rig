@@ -41,13 +41,21 @@ of truth for "which node is wired how":
 
 ```toml
 [rig-a]
-dut          = "rp2350"            # matching key for jobs
-probe_serial = "E664A836A367AF37"  # CMSIS-DAP serial (present 2026-09-02)
-ppk2_serial  = "E0BC5A859854"
+dut          = "rp2040"            # matching key for jobs
+probe_serial = "E6647C740353882E"  # CMSIS-DAP serial (present 2026-09-15)
+ppk2_serial  = "D1B1D4A83E57"
 wiring       = 1                   # bumped on every rewiring; stamped into results
-logic_map    = { d0 = "GP2", d1 = "GP3", d2 = "GP4", d3 = "GP5" }
-notes        = "3V3 pin 36, logic-port VCC on pin 36, built 2026-09-01"
+logic_map    = { d0 = "GP2", d1 = "GP3", d2 = "GP4", d3 = "GP5", d4 = "GP6", d5 = "GP7", d6 = "GP8", d7 = "GP9" }
+notes        = "Pico (RP2040), 3V3 pin 36 -> PPK2 VOUT + logic VCC, connected 2026-09-15"
 ```
+
+Since 2026-09-15 the workstation has four rigs, named in connection order:
+rig-a Pico (RP2040), rig-b Pico 2 (RP2350), rig-c Pico W (RP2040), rig-d
+Pico 2 W (RP2350), each with its own probe and PPK2 and the same GP2..GP9 →
+D0..D7 wiring. Jobs in `done/` from before that date carry `rig_id = "rig-a"`
+for the Pico 2; their `meta.toml` records `dut` and both serials. The W boards
+share the `dut` key with their base board, so a job that must run on a
+specific board pins `rig_id` in its manifest.
 
 - **Device resolution at runtime, by USB VID/PID + serial + interface number —
   never cached ttyACM numbers** (they wander between plug events). The PPK2
@@ -111,7 +119,7 @@ config_id = "har_float32"
 
 [rig]
 dut = "rp2350"                # matching requirement
-# rig_id = "rig-a"            # optional: pin a specific rig
+# rig_id = "rig-b"            # optional: pin a specific rig (rig-b = Pico 2)
 
 [measurement]
 n_steps   = 100
@@ -127,7 +135,7 @@ timeout_s = 600               # hard watchdog for this job
 job_id = "20260902-141503-leo-a3f1"
 submitter = "leo"
 submitted = "…"   started = "…"   finished = "…"
-rig_id = "rig-a"
+rig_id = "rig-b"
 wiring = 1                    # stamped from the registry
 rigd_version = "0.1.0"
 ```
@@ -279,13 +287,25 @@ Three tiers; only one needs hardware:
    canonical reference job: known phase durations (2000/2500/500 µs), known
    energy bands. `rigctl selftest rig-a` checks a rig against these bands —
    acceptance test after every rewiring (`wiring` bump) and drift watchdog
-   in one. Measured on rig-a through the daemon (2026-09-06, three runs of
+   in one. Measured on the Pico 2 (rig-a at the time, rig-b since 2026-09-15)
+   through the daemon (2026-09-06, three runs of
    10 repeats): phases exactly 2000.0/2500.0/500.0 µs, 10 intervals per
    window, UART cross-check +0.004 %, E_step medians 309.8 / 310.6 / 310.6 µJ
    with 0.045 / 0.037 / 0.021 % spread within a run (first run after
    power-up reads ~0.25 % low). `SPREAD_TOL_PCT` is 0.1 %, the registry band
-   for rig-a `[305, 315]` µJ (±1.5 % around 310; 2026-09-01 hand runs gave
-   308.0 and 310.9).
+   for that board `[305, 315]` µJ (±1.5 % around 310; 2026-09-01 hand runs gave
+   308.0 and 310.9). Every rig gets its own band from its first selftest.
+   The Pico (RP2040, rig-a) spreads 0.18–0.20 % between repeats with no
+   warm-up trend (2026-09-15, four runs of 10 repeats), so its entry sets
+   `selftest_spread_pct = 0.5`; the code default stays 0.1 %.
+   With the selftest firmware's per-iteration deadline (2026-09-15, needed so
+   the RP2040 keeps 2000/2500/500 µs) the Pico 2 measures 297–298 µJ per step
+   instead of 307–310, so rig-b's band is `[293, 303]` µJ.
+   RP2040 boards read about 1.5–1.7 % low on their first run after power-up
+   (rig-c 2026-09-15: 405.9 µJ cold, then 412.8 and 411.3 µJ), so their
+   bands span −2.5 % / +2 % around the warm median; the Pico 2 dips ~0.25 %.
+   Bands after the rebuild (2026-09-15): rig-a 404–422, rig-b 293–303,
+   rig-c 402–420, rig-d 300–311 µJ; the Pico 2 W reads 2.7 % above the Pico 2.
 
 ## 9. Open items
 
@@ -301,8 +321,9 @@ Three tiers; only one needs hardware:
 3. Two probe serials observed 2026-09-01 — **resolved 2026-09-02**: two
    physical probes exist, one per DUT. `E6647C740353882E` was used with the
    Pico 1 (RP2040), `E664A836A367AF37` with the Pico 2 (RP2350; attached).
-   Label both physically; each registry entry pins its rig's probe serial
-   (the future Pico-1 soft-float contrast rig uses the former).
+   Label both physically; each registry entry pins its rig's probe serial.
+   Since 2026-09-15 the registry has four rigs in connection order (§3);
+   `E6647C740353882E` is rig-a, the Pico (RP2040).
 4. Probe firmware 1.0.1: openocd reports a "low-performance workaround" —
    update is a nice-to-have.
 5. Mail delivery path from the workstation — **sidestepped 2026-09-06**:

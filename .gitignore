@@ -11,6 +11,7 @@ wheels/
 logs/*.log
 logs/*.csv
 firmware/build*/
+firmware/*.log
 firmware/rig_*.elf
 
 # subagent-driven-development scratch

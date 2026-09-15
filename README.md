@@ -14,9 +14,14 @@ vier Rig-Kanaele validiert.
 
 Siehe `WIRING.md`. Kurzform:
 
-    PC --USB-- Debug Probe --SWD+UART-- Pico 2 <--3V3(Pin 36)-- PPK2 --USB-- PC
+    PC --USB-- Debug Probe --SWD+UART-- Pico <--3V3(Pin 36)-- PPK2 --USB-- PC
 
-Die USB-Buchse des Pico bleibt leer.
+Die USB-Buchse des Pico bleibt leer. Seit dem 2026-09-15 haengen vier Rigs
+am Rechner, benannt in Anschlussreihenfolge: rig-a Pico (RP2040), rig-b
+Pico 2 (RP2350), rig-c Pico W, rig-d Pico 2 W -- je Board eigene Probe und
+eigener PPK2, GP2..GP9 an D0..D7. Zuordnung in `/srv/rig/registry/rigs.toml`.
+Die W-Boards teilen sich die `dut` mit ihrem Basis-Board; wer ein bestimmtes
+Board braucht, pinnt `rig_id` im Manifest.
 
 ## Skripte
 
@@ -60,18 +65,25 @@ die Spalten `repeat,t,line`, `trace_<n>.npz` die Arrays `current_uA`
 ## Tests
 
     uv run pytest -q          # ohne Hardware, inkl. FakeRig-End-to-End
-    rigctl selftest rig-a     # mit Hardware: Referenzjob gegen Sollwerte
+    rigctl selftest rig-a     # mit Hardware: Referenzjob gegen Sollwerte (D0..D3)
+    rigctl selftest rig-a --hi  # D4..D7: Marker auf GP6..GP9 (rig_selftest-<dut>-hi.elf)
 
 ## Firmware bauen
 
     cd firmware
     cmake -S . -B build -G Ninja -DPICO_SDK_PATH=/home/leo/work/pico-sdk
     cmake --build build
-    # -> build/rig_selftest.elf
+    # -> build/rig_selftest.elf (PICO_BOARD=pico; -DPICO_BOARD=pico2 fuer den RP2350)
+    # Marker auf GP6..GP9 -> D4..D7 (Abnahme der oberen Kanaele):
+    cmake -S . -B build-hi-rp2040 -G Ninja -DPICO_SDK_PATH=/home/leo/work/pico-sdk -DRIG_SELFTEST_HI=1
+    cmake -S . -B build-hi-rp2350 -G Ninja -DPICO_SDK_PATH=/home/leo/work/pico-sdk -DRIG_SELFTEST_HI=1 -DPICO_BOARD=pico2
+    cmake --build build-hi-rp2040 && cmake --build build-hi-rp2350
+    # Handbauten laufen ueber rigctl selftest <rig> --elf <pfad>
 
 Fuer das Deployment baut `deploy/install.sh` die Selbsttest-Firmware selbst
-aus den von GitHub geholten Quellen (beide DUTs); der Handbau hier ist nur
-fuer die Entwicklung.
+aus den von GitHub geholten Quellen (beide DUTs, je einmal mit Markern auf
+GP2..GP5 und einmal auf GP6..GP9 fuer `rigctl selftest --hi`); der Handbau
+hier ist nur fuer die Entwicklung.
 
 ## rig_marker: Marker und UART aus der Firmware
 

@@ -11,6 +11,7 @@ afterwards so the new group memberships apply. The long version:
 # groups and users
 sudo groupadd -f rig        # device access: rigd + leo
 sudo groupadd -f rigusers   # queue access: submitters + rigd
+sudo groupadd -f rigd       # primary group of the rigd user; the unit and the token file rely on it
 sudo useradd -r -M -d /srv/rig -s /usr/sbin/nologin -G rig,rigusers rigd
 sudo usermod -aG rig,rigusers leo
 sudo bash deploy/add-rig-user.sh <student>   # per submitter: group + staging dir
@@ -104,12 +105,16 @@ old job directories by hand when that matters.
 `/etc/profile.d/odt-rig.sh` PATH entry only reaches bash logins (zsh does not
 read profile.d), so the symlink is what counts.
 
-Acceptance after every rewiring: `rigctl selftest rig-a` (bump `wiring` in the registry first).
-It flashes `/opt/odt-energy-rig/firmware/build/rig_selftest-<dut>.elf`, which
-`install.sh` builds from the fetched sources for both DUTs (toolchain and
-pico-sdk of the admin, `PICO_SDK_PATH` default `~/work/pico-sdk`); the
-`.stamp` next to each elf records tag and build time. Pass `--elf` for a
-one-off build from elsewhere.
+Acceptance after every rewiring: `rigctl selftest <rig>` for D0..D3 and
+`rigctl selftest <rig> --hi` for D4..D7 (bump `wiring` in the registry first).
+They flash `/opt/odt-energy-rig/firmware/build/rig_selftest-<dut>[-hi].elf`,
+which `install.sh` builds from the fetched sources for both DUTs (toolchain
+and pico-sdk of the admin, `PICO_SDK_PATH` default `~/work/pico-sdk`); the
+`.stamp` next to each elf records tag and build time, and `rigctl selftest`
+prints it before submitting. Pass `--elf` for a one-off build from elsewhere.
+The energy bands in the registry assume the selftest firmware with the
+per-iteration deadline (tags after 2026-09-15): the v0.2.8 elfs overshoot the
+phases on the RP2040 (2060/2540/610 us, ~431 uJ) and fail the timing check.
 
 ## Versions
 

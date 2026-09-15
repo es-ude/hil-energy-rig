@@ -15,7 +15,10 @@ EXPECTED_T_US = {"forward": 2000.0, "backward": 2500.0, "optim": 500.0}
 STEPS_PER_WINDOW = 10
 SECONDS_PER_REPEAT = 3.0
 T_TOL_PCT = 1.0
-SPREAD_TOL_PCT = 0.1     # observed 0.03-0.05 % on rig-a (2026-09-06)
+# Default; the registry overrides it per rig (selftest_spread_pct). Observed
+# 0.03-0.05 % on the Pico 2 (2026-09-06), 0.18-0.20 % on the Pico / RP2040
+# (2026-09-15, random between repeats, no warm-up trend).
+SPREAD_TOL_PCT = 0.1
 
 
 def check_selftest(rows: list[dict], entry: RigEntry) -> list[str]:
@@ -40,9 +43,10 @@ def check_selftest(rows: list[dict], entry: RigEntry) -> list[str]:
         return problems
     med = statistics.median(e)
     spread = 100.0 * statistics.pstdev(e) / med if med else float("inf")
-    if spread > SPREAD_TOL_PCT:
+    tol = entry.selftest_spread_pct or SPREAD_TOL_PCT
+    if spread > tol:
         problems.append(f"E_step spread {spread:.3f} % over {len(e)} repeats "
-                        f"(limit {SPREAD_TOL_PCT} %)")
+                        f"(limit {tol} %)")
     if entry.selftest_e_step_uJ:
         lo, hi = entry.selftest_e_step_uJ
         if not lo <= med <= hi:

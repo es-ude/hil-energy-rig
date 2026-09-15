@@ -69,6 +69,9 @@ def main() -> int:
                          "diese Option bleibt der Ausgang aus -- dann muss das "
                          "DUT anderweitig versorgt sein, sonst antwortet es "
                          "nicht auf SWD.")
+    ap.add_argument("--ppk2-serial", default=None,
+                    help="Seriennummer des PPK2 fuer --power; Pflicht, sobald "
+                         "mehrere am Bus haengen")
     args = ap.parse_args()
 
     log, _ = setup("flash")
@@ -95,7 +98,8 @@ def main() -> int:
     rig = None
     try:
         if args.power:
-            rig = ppk2.Ppk2Rig(vdd_mv=3300).open()   # startet mit Ausgang aus
+            rig = ppk2.Ppk2Rig(devices.find_ppk2(args.ppk2_serial),
+                               vdd_mv=3300).open()   # startet mit Ausgang aus
             log.warning("Schalte 3,3 V EIN fuer die Dauer des Flashens")
             rig.power_on()
             time.sleep(args.settle)                  # Anlaufzeit des DUT

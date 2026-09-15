@@ -23,6 +23,7 @@ class RigEntry:
     notes: str = ""
     backend: str = "ppk2"
     selftest_e_step_uJ: tuple[float, float] | None = None
+    selftest_spread_pct: float | None = None   # per-rig E_step spread limit; default in selftest.py
 
 
 @dataclasses.dataclass
@@ -56,6 +57,11 @@ def _entry(rig_id: str, raw: dict) -> RigEntry:
         if len(band) != 2:
             raise RegistryError(f"[{rig_id}] selftest_e_step_uJ needs [lo, hi]")
         band = (float(band[0]), float(band[1]))
+    spread = raw.get("selftest_spread_pct")
+    if spread is not None:
+        spread = float(spread)
+        if spread <= 0:
+            raise RegistryError(f"[{rig_id}] selftest_spread_pct must be > 0")
     return RigEntry(
         rig_id=rig_id,
         dut=str(raw["dut"]),
@@ -66,6 +72,7 @@ def _entry(rig_id: str, raw: dict) -> RigEntry:
         notes=str(raw.get("notes", "")),
         backend=backend,
         selftest_e_step_uJ=band,
+        selftest_spread_pct=spread,
     )
 
 

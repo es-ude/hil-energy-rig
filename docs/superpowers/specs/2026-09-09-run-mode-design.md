@@ -21,7 +21,7 @@ The periodic mode ("windows") stays unchanged: `rigctl selftest`,
 `firmware/rig_selftest.c` and every existing bundle depend on it, and energy
 per step of a stationary workload is still its job.
 
-### 1.2 Evidence from the first HAR runs (rig-a, 2026-09-08, rigd 0.2.3)
+### 1.2 Evidence from the first HAR runs (Pico 2, then rig-a, rig-b since 2026-09-15; 2026-09-08, rigd 0.2.3)
 
 Jobs `20260908-124234-leo-264c` (float32) and `20260908-124554-leo-4c3f`
 (sym8), 1 step per window, batch 8, 10 repeats of 10 s, firmware
@@ -67,8 +67,7 @@ In scope: manifest field `mode`, the run-mode sequence in `rig-run`,
 streaming capture and integration, the new `steps.csv`, energy.csv schema 3,
 meta.toml fields, `rigctl check` for run mode, a run-mode selftest firmware
 build and `rigctl selftest --run`, `rig_marker` API additions, the
-INTERFACE-419.md contract, registry/wiring for D4 and D5, fake backend and
-tests.
+INTERFACE-419.md contract, fake backend and tests.
 
 Out of scope (§10): the benchmark firmware's own stopping criterion and its
 `rig_run_*` calls (base project), a seed handshake over UART RX, a data
@@ -238,10 +237,12 @@ timeout_s = 3000           # >= repeats * (max_run_s + RUN_OVERHEAD_S) + FLASH_O
 `repeats * max_run_s` at about 3.9 h per job. In windows mode `max_run_s` is
 refused and everything is as today.
 
-Registry: `logic_map` gains `d4 = "GP6"` (and `d5 = "GP7"` when wired);
-`check_spec` already refuses a firmware marker without a wired channel, so a
-run-mode firmware on an unwired rig fails at the banner, not at the guard.
-rig-a: wire GP6 -> D4, GP7 -> D5, bump `wiring` to 2, WIRING.md §4 lists both.
+Registry: `logic_map` already carries `d4 = "GP6"` and `d5 = "GP7"` on every
+rig; `check_spec` refuses a firmware marker without a wired channel, so a
+run-mode firmware on an unwired rig would fail at the banner, not at the guard.
+Since the 2026-09-15 rebuild all four rigs (rig-a..rig-d) have GP2..GP9 on
+D0..D7 at `wiring` 1; WIRING.md §4 lists the full map, no rewiring is needed
+for run mode.
 
 ## 6. rig-run in run mode
 
@@ -424,7 +425,7 @@ error.txt; windows-mode tests unchanged.
 
 ### 8.3 Hardware
 
-1. `rigctl selftest --run rig-a` with `rig_selftest-run-rp2350.elf`
+1. `rigctl selftest --run rig-b` with `rig_selftest-run-rp2350.elf`
    (`RIG_SELFTEST_RUN_STEPS` = 100): checks step count == N, phase times
    2000/2500/500 us, one occurrence each per step, E_step within the
    registry band, run `uart_dt_pct`, `rebooted`. This validates the power
@@ -501,6 +502,6 @@ error.txt; windows-mode tests unchanged.
    pin it.
 2. Host: manifest/registry, `stream`, `RunIntegrator`, results, check,
    selftest, fake backend, tests.
-3. rig-a: wire D4/D5, wiring 2, `rigctl selftest --run` (§8.3.1, .2).
+3. rig-b (Pico 2): D4/D5 are wired since 2026-09-15, `rigctl selftest --run` (§8.3.1, .2).
 4. Base project: PR implementing §4.3 (fixed step count first), HAR run
    bundles, §8.3.3; README numbers.

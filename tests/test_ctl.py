@@ -204,22 +204,31 @@ def test_status_labels_failed_jobs_as_error(env, capsys):
 
 
 def test_selftest_default_elf_is_per_dut(env, tmp_path, capsys, monkeypatch):
-    """No --elf: rig_selftest-<dut>.elf from the build dir, falling back to the
-    single-chip name; the error names what was looked for."""
+    """No --elf: rig_selftest-<dut>.elf from the build dir, -hi with --hi. A bare
+    rig_selftest.elf is not accepted (two DUT types share the bench); the error
+    names what was looked for, a run prints which elf it flashes."""
     build = tmp_path / "build"
     monkeypatch.setattr(ctl, "DEFAULT_SELFTEST_DIR", build)
     assert ctl.main(["selftest", "rig-f"]) == 2
-    err = capsys.readouterr().err
-    assert "rig_selftest-rp2350.elf" in err and "rig_selftest.elf" in err
+    assert "rig_selftest-rp2350.elf" in capsys.readouterr().err
     build.mkdir()
     (build / "rig_selftest.elf").write_bytes(b"\x7fELF")
-    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
-    assert ctl.main(["selftest", "rig-f", "--repeats", "2"]) == 0
+    assert ctl.main(["selftest", "rig-f"]) == 2
     capsys.readouterr()
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
     (build / "rig_selftest-rp2350.elf").write_bytes(b"\x7fELF2")
+    (build / "rig_selftest-rp2350.elf.stamp").write_text("v0.2.9 2026-09-15T12:00:00\n")
     assert ctl.main(["selftest", "rig-f", "--repeats", "2"]) == 0
-    jid = capsys.readouterr().out.split("selftest job ")[1].split()[0]
+    out = capsys.readouterr().out
+    assert "selftest elf " in out and "v0.2.9 2026-09-15T12:00:00" in out
+    jid = out.split("selftest job ")[1].split()[0]
     assert (env.done / jid / "rig_selftest.elf").read_bytes() == b"\x7fELF2"
+    assert ctl.main(["selftest", "rig-f", "--hi"]) == 2
+    assert "rig_selftest-rp2350-hi.elf" in capsys.readouterr().err
+    (build / "rig_selftest-rp2350-hi.elf").write_bytes(b"\x7fELF3")
+    assert ctl.main(["selftest", "rig-f", "--repeats", "2", "--hi"]) == 0
+    jid = capsys.readouterr().out.split("selftest job ")[1].split()[0]
+    assert (env.done / jid / "rig_selftest.elf").read_bytes() == b"\x7fELF3"
 
 
 def test_spool_permission_error_is_a_message_not_a_traceback(env, capsys):

@@ -50,15 +50,21 @@
 static volatile float f_sink;
 static volatile uint32_t i_sink;
 
-static void work_fp(void) {          /* Float -- auf M0+ Software-Emulation */
+/* Die Arbeit prueft ihre Frist nach JEDER Iteration. Ein Block von 50
+ * Iterationen dauert auf dem M0+ (Software-Float) rund 100 us; mit
+ * blockweiser Pruefung ueberzog der RP2040 die Phasen am 2026-09-15 um
+ * 40..110 us (2060/2540/610 statt 2000/2500/500 us), der RP2350 mit FPU
+ * nicht messbar. Eine Iteration kostet auf dem M0+ ~2 us, das ist der
+ * maximale Ueberhang je Phase -- unter 1 % auch der 500-us-Phase. */
+static void work_fp(absolute_time_t end) {     /* Float -- auf M0+ Software-Emulation */
     float a = 1.000001f, b = 0.999999f, acc = 1.0f;
-    for (int i = 0; i < 50; i++) { acc = acc * a + b; acc = acc * b + a; }
+    do { acc = acc * a + b; acc = acc * b + a; } while (!time_reached(end));
     f_sink = acc;
 }
 
-static void work_int(void) {         /* Integer -- deutlich guenstiger */
+static void work_int(absolute_time_t end) {    /* Integer -- deutlich guenstiger */
     uint32_t x = i_sink | 1u;
-    for (int i = 0; i < 50; i++) { x = x * 1664525u + 1013904223u; }
+    do { x = x * 1664525u + 1013904223u; } while (!time_reached(end));
     i_sink = x;
 }
 
@@ -77,13 +83,22 @@ static void work_int(void) {         /* Integer -- deutlich guenstiger */
 #define WORK_NAME "float32"
 #endif
 
+/* Obere Logic-Kanaele abnehmen: -DRIG_SELFTEST_HI=1 legt die vier Marker auf
+ * GP6..GP9 -> D4..D7 statt GP2..GP5 -> D0..D3. Gleiche Firmware, gleiche
+ * Sollwerte, gleiche config_id; der Host nimmt die Kanalnummern aus der
+ * spec-Zeile. So wird die zweite Haelfte der Verdrahtung (Pins 9-12, Pin 8
+ * ist GND) mit `rigctl selftest <rig> --elf` genauso geprueft wie die erste. */
+#ifndef RIG_SELFTEST_HI
+#define RIG_SELFTEST_HI 0
+#endif
+
 /* Marker setzen, bis zum Ablauf der Zeit arbeiten, Marker loeschen.
  * Zeitgebunden, nicht iterationsgebunden -- damit die Phasendauern auf
  * RP2040 und RP2350 identisch sind, obwohl nur einer eine FPU hat. */
-static void phase(rig_phase_t p, uint32_t us, void (*work)(void)) {
+static void phase(rig_phase_t p, uint32_t us, void (*work)(absolute_time_t)) {
     absolute_time_t end = delayed_by_us(get_absolute_time(), us);
     rig_phase_begin(p);
-    do { work(); } while (!time_reached(end));
+    work(end);
     rig_phase_end(p);
 }
 
@@ -95,6 +110,10 @@ int main(void) {
     cfg.extra_spec = SPEC_EXTRA;
     cfg.steps_per_window = STEPS_PER_WINDOW;
     cfg.batch = 1;              /* ein Optimizer-Schritt je Forward/Backward */
+#if RIG_SELFTEST_HI
+    cfg.pin_window = 6; cfg.pin_forward = 7; cfg.pin_backward = 8; cfg.pin_optim = 9;
+    cfg.d_window = 4;   cfg.d_forward = 5;   cfg.d_backward = 6;   cfg.d_optim = 7;
+#endif
     rig_init(&cfg);
 
     uint32_t window = 0;

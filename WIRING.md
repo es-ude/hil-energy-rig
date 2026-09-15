@@ -9,8 +9,8 @@ Quellen (nachgeschlagen, nicht geraten):
 
 ```
 PC --USB-- Debug Probe --SWD(JST-SH "D")--\
-                        --UART("U")-------> Pico 2 <--3V3 Pin36-- PPK2 --USB-- PC
-                                                  \--GP2--------> PPK2 Logic D0
+                        --UART("U")-------> Pico   <--3V3 Pin36-- PPK2 --USB-- PC
+                                                  \--GP2..GP9---> PPK2 Logic D0..D7
                         USB-Buchse des Pico bleibt LEER
 ```
 
@@ -18,14 +18,28 @@ PC --USB-- Debug Probe --SWD(JST-SH "D")--\
 
 * PPK2-Ausgang aus (Default nach dem Einstecken; die Skripte erzwingen ihn
   zusaetzlich beim Start).
-* Pico-2-USB-Buchse leer und bleibt es. Sonst speist VBUS ueber den Onboard-
+* USB-Buchse des Pico leer und bleibt es. Sonst speist VBUS ueber den Onboard-
   SMPS zurueck und die Strommessung ist wertlos.
+* Fabrikneuer PPK2: erst Firmware aktualisieren. Ein PPK2 ab Werk meldet sich
+  mit bcdDevice 1.00 und nur einem CDC-Interface und startet bei JEDEM
+  Schliessen seines seriellen Ports neu (1 s vom Bus weg) -- rigd oeffnet und
+  schliesst den Port bei jedem Health-Check, jeder Job scheitert. Abhilfe:
+  nRF Connect for Desktop -> Power Profiler -> Geraet waehlen, das angebotene
+  Firmware-Update annehmen, App schliessen (sie haelt den Port sonst offen).
+  Danach bcdDevice 3.05, zwei CDC-Interfaces (/dev/rig/ppk2-<serial>-meas und
+  -aux) und kein Reset mehr beim Schliessen. Beobachtet 2026-09-15 an
+  D1B1D4A83E57. Das USB-Kabel gehoert in die Buchse "USB DATA/POWER",
+  "USB POWER ONLY" enumeriert nie.
 
 ## 1. SWD -- Probe "D" an Pico 2 "DEBUG"
 
 Das 3-polige JST-SH-Kabel aus dem Probe-Karton, beidseitig gesteckt. Der
 Stecker ist gekeyt, es gibt nur eine Orientierung -- hier ist nichts zu
-entscheiden.
+entscheiden. Das gilt fuer Pico 2, Pico 2 W, Pico H und Pico WH. Ein Pico
+ohne H und ein Pico W haben statt des Steckers drei Loetpads (DEBUG: SWCLK /
+GND / SWDIO); dort Stiftleiste einloeten und das Einzeladern-Kabel aus dem
+Probe-Karton nach der Tabelle unten stecken -- ohne Keying, also Siebdruck
+lesen.
 
 Belegung laut Spec (nur zur Kontrolle, falls Einzeladern verwendet werden):
 
@@ -60,7 +74,8 @@ Die Firmware nutzt uart0 auf GP0/GP1 mit 115200 8N1.
 | VOUT (Source Meter) | Pin 36 = 3V3(OUT)        |
 | GND                 | Pin 38 = GND             |
 
-Das umgeht den Onboard-SMPS und misst nur RP2350 + Flash.
+Das umgeht den Onboard-SMPS und misst nur MCU + Flash (bei den W-Boards
+zusaetzlich den ruhenden CYW43).
 
 Zwei Anmerkungen dazu:
 
@@ -73,13 +88,26 @@ Zwei Anmerkungen dazu:
   offiziell nicht dokumentiert. Deshalb: erst verkabeln, dann Spannung an --
   nie umgekehrt.
 
-## 4. Marker -- GP2 an PPK2 Logic Port
+## 4. Marker -- GP2..GP9 an PPK2 Logic Port D0..D7
 
-| Pico          | PPK2 Logic Port |
-|---------------|-----------------|
-| Pin 4  = GP2  | D0              |
-| Pin 3  = GND  | GND             |
-| Pin 36 = 3V3  | VCC             |
+| Pico          | PPK2 Logic Port | Bedeutung (rig_marker)          |
+|---------------|-----------------|---------------------------------|
+| Pin 4  = GP2  | D0              | window                          |
+| Pin 5  = GP3  | D1              | forward                         |
+| Pin 6  = GP4  | D2              | backward                        |
+| Pin 7  = GP5  | D3              | optim                           |
+| Pin 8  = GND  | --              | Masse, NICHT D4 -- nicht mitzaehlen |
+| Pin 9  = GP6  | D4              | run (Run-Modus-Spec)            |
+| Pin 10 = GP7  | D5              | eval (Run-Modus-Spec)           |
+| Pin 11 = GP8  | D6              | reserviert                      |
+| Pin 12 = GP9  | D7              | reserviert                      |
+| Pin 3  = GND  | GND             |                                 |
+| Pin 36 = 3V3  | VCC             |                                 |
+
+Seit dem 2026-09-15 sind alle vier Rigs so verdrahtet (Registry `wiring = 1`).
+Abnahme: `rigctl selftest <rig>` prueft D0..D3; `rigctl selftest <rig> --hi`
+flasht dieselbe Firmware mit Markern auf GP6..GP9 und prueft D4..D7
+(`rig_selftest-<dut>-hi.elf`, von install.sh gebaut; Handbau: README).
 
 Die Pin-Reihenfolge am Logic-Port steht im Siebdruck direkt neben dem
 Stecker auf dem PPK2 -- vor dem Stecken ablesen.
@@ -99,7 +127,7 @@ Schiene, sobald Strom fliesst stimmt die Referenz nicht mehr.
 
 ## 5. Gemeinsame Masse
 
-Probe, Pico 2 und PPK2 muessen dieselbe Masse sehen. Das ist erfuellt ueber:
+Probe, Pico und PPK2 muessen dieselbe Masse sehen. Das ist erfuellt ueber:
 
 * Pin 2 des D-Steckers (SWD-Masse, Probe <-> Pico)
 * die schwarze Ader des U-Steckers (UART-Masse, Probe <-> Pico)
@@ -108,14 +136,27 @@ Probe, Pico 2 und PPK2 muessen dieselbe Masse sehen. Das ist erfuellt ueber:
 
 Beide USB-Massen (Probe und PPK2) haengen ohnehin am selben PC.
 
-## 6. Reihenfolge beim Einschalten
+## 6. Pico W / Pico 2 W
 
-1. Alles verkabeln, PPK2-Ausgang aus.
-2. `uv run python smoke_ppk2.py`            -> Gate 6a, Ausgang bleibt aus
-3. `uv run python smoke_ppk2.py --power-on` -> Gate 6b, 3,3 V an
-4. `uv run python flash.py firmware/build/rig_selftest.elf` -> Gate 6c
-5. `uv run python uart_collect.py`          -> Gate 6d
-6. `uv run python smoke_ppk2.py --power-on --logic --seconds 3` -> Gate 6e
+Der CYW43 haengt an derselben 3V3-Schiene, bleibt aber stromlos: WL_REG_ON
+(GP23) wird nie getrieben, der Pad-Pull-down haelt ihn im Power-down. Die
+Onboard-LED sitzt am CYW43 -- W-Boards blinken beim Boot NICHT; Lebenszeichen
+ist die `boot`-Zeile auf der UART. GP25 ist bei den W-Boards WL_CS; die
+gemeinsame Selbsttest-Firmware (PICO_BOARD=pico bzw. pico2) schaltet ihn beim
+Start kurz als "LED" -- elektrisch harmlos, CS high bei REG_ON low ist der
+normale Ruhezustand des Chips. GP2..GP9 sind auf allen vier Boards frei.
+
+## 7. Reihenfolge beim Einschalten
+
+1. Alles verkabeln, PPK2-Ausgang aus. `<ppk2>` und `<probe>` sind die
+   Seriennummern des Rigs aus `/srv/rig/registry/rigs.toml`; sobald mehr als
+   ein Geraet am Bus haengt, sind `--ppk2-serial`/`--probe-serial` Pflicht.
+2. `uv run python smoke_ppk2.py --ppk2-serial <ppk2>`            -> Gate 6a, Ausgang bleibt aus
+3. `uv run python smoke_ppk2.py --ppk2-serial <ppk2> --power-on` -> Gate 6b, 3,3 V an
+4. `uv run python flash.py --probe-serial <probe> --ppk2-serial <ppk2> --power firmware/build-<dut>/rig_selftest.elf` -> Gate 6c (Build je DUT, README "Firmware bauen")
+5. `uv run python uart_collect.py --probe-serial <probe> --ppk2-serial <ppk2> --power` -> Gate 6d
+6. `uv run python smoke_ppk2.py --ppk2-serial <ppk2> --power-on --logic --seconds 3` -> Gate 6e
+7. `rigctl selftest <rig>` und `rigctl selftest <rig> --hi` -> Abnahme D0..D3 und D4..D7
 
 Der Pico muss beim Flashen vom PPK2 versorgt sein -- ohne 3,3 V antwortet
-der RP2350 nicht auf SWD.
+das DUT nicht auf SWD.

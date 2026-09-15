@@ -1,6 +1,8 @@
 """Real backend: PPK2 + Debug Probe, resolved by USB serial at call time."""
 from __future__ import annotations
 
+import logging
+
 from . import devices
 from .flash import OpenocdFlasher
 from .ppk2 import Ppk2Rig
@@ -37,7 +39,10 @@ class Ppk2Backend:
         return Ppk2Rig(devices.find_ppk2(entry.ppk2_serial))
 
     def flasher(self, entry: RigEntry) -> OpenocdFlasher:
-        return OpenocdFlasher(entry.probe_serial, entry.dut)
+        # Child of the job logger "rig-run": the per-target detect trail
+        # ('rp2350 does not answer', 'chip detected: ...') lands in run.log.
+        return OpenocdFlasher(entry.probe_serial, entry.dut,
+                              log=logging.getLogger("rig-run.flash"))
 
     def uart(self, entry: RigEntry) -> SerialUart:
         return SerialUart(devices.find_probe_uart(entry.probe_serial))
