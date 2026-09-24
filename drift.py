@@ -19,7 +19,8 @@ import time
 import numpy as np
 import serial
 
-from rig import analysis, devices, ppk2
+from rig import devices, ppk2
+from rig.profiles.train_steps import analysis
 from rig.logging_setup import LOG_DIR, setup, stamp
 
 # Kanalbelegung der Selbsttest-Firmware (siehe README, Abschnitt Phasen-Split).

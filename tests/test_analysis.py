@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from rig import analysis as A
+from rig.profiles.train_steps import analysis as A
 from rig.synth import MARKERS, PHASE_US, Levels, build_period, expected_phase_uJ
 
 
@@ -101,7 +101,7 @@ def test_aggregate_is_median():
 
 def test_build_period_batch_structure():
     from rig.synth import build_period
-    from rig import analysis as A
+    from rig.profiles.train_steps import analysis as A
     cur, bits = build_period(steps=2, batch=3)
     # Prepend idle so the first window has a rise edge (as in test_results.py)
     bits = np.concatenate([[0] * 100, bits]).astype(np.uint8)
@@ -115,7 +115,7 @@ def test_build_period_batch_structure():
 
 def test_analyze_repeat_carries_cycles_and_aggregate_medians_them():
     from rig.synth import MARKERS, build_period
-    from rig import analysis as A
+    from rig.profiles.train_steps import analysis as A
     cur, bits = build_period()
     idle = 5000
     cur = np.concatenate([[20000.0] * idle, cur, [20000.0] * idle, cur])

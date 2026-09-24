@@ -1,6 +1,6 @@
 [project]
 name = "odt-energy-rig"
-version = "0.2.9"
+version = "0.3.0"
 description = "Host-side spooler and executor for the OnDeviceTraining HIL energy rig"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -15,6 +15,7 @@ dependencies = [
 rigd = "rig.daemon:main"
 rigctl = "rig.ctl:main"
 rig-run = "rig.run:main"
+rig-analyze = "rig.analyze:main"
 
 [build-system]
 requires = ["hatchling"]

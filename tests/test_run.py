@@ -1,16 +1,20 @@
 import logging
 import pathlib
+import tomllib
 
 import pytest
 
 from rig import run as RUN
+from rig.analyze import main as analyze_main
+from rig.channels import read_channels_csv
 from rig.devices import DeviceNotFound
+from rig.profiles import ProfileError
 from rig.fake import FakeBackend
 from rig.registry import RigEntry, parse_registry
-from rig.results import read_energy_csv
+from rig.profiles.train_steps.energy import read_energy_csv
 
 ENTRY = RigEntry("rig-f", "rp2350", "P", "K", 1,
-                 {"d0": "GP2", "d1": "GP3", "d2": "GP4", "d3": "GP5"}, backend="fake")
+                 {f"d{n}": f"GP{n + 2}" for n in range(8)}, backend="fake")
 REG = '''
 [rig-f]
 dut = "rp2350"
@@ -81,7 +85,7 @@ def test_run_job_turns_output_off_on_success(job, tmp_path):
 ])
 def test_run_job_failure_paths(job, tmp_path, monkeypatch, mode, msg, opened):
     monkeypatch.setenv("RIG_FAKE_MODE", mode)
-    with pytest.raises(RUN.RunError, match=msg):
+    with pytest.raises((RUN.RunError, ProfileError), match=msg):
         RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
     off = tmp_path / "off.log"
     assert (off.exists() and "off rig-f" in off.read_text()) == opened
@@ -183,12 +187,13 @@ def test_meta_without_acc_when_the_firmware_sends_none(job, monkeypatch):
 def test_batch_zero_is_rejected(job):
     """batch divides the per-phase occurrence counts (phase_cycles) and drives
     the expected counts in rigctl check: 0 must not reach either."""
+    from rig.profiles import train_steps
     from rig.uart import FirmwareSpec
     spec = FirmwareSpec(name="fw", chip="rp2350", sys_clk_khz=150000, dwt_cyccnt=True,
-                        steps_per_window=10, markers={"window": 0}, phase_us={},
-                        idle_ms=50, config="c", batch=0)
-    with pytest.raises(RUN.RunError, match="batch"):
-        RUN.check_spec(spec, RUN.load_manifest(job), ENTRY)
+                        channels={0: "window"}, fields={"steps_per_window": "10", "batch": "0"},
+                        config="c")
+    with pytest.raises(ProfileError, match="batch"):
+        train_steps.validate(spec, RUN.load_manifest(job))
 
 
 def test_no_dwt_leaves_cycles_empty(job, monkeypatch):
@@ -233,3 +238,59 @@ def test_uart_csv_keeps_every_line_with_a_timestamp(job, tmp_path):
     assert phases[-1] == "tail"
     assert all(len(r["t"]) >= 19 for r in rows)                  # ISO wall clock with ms
     assert [r for r in rows if r["repeat"] == "2"]                # repeats are still numbered
+
+
+def test_run_writes_channels_csv_and_profile_meta(job):
+    RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+    rows = read_channels_csv(job / "results" / "channels.csv")
+    reps = {r["repeat"] for r in rows}
+    assert reps == {0, 1, 2, "agg"}
+    assert sum(1 for r in rows if r["repeat"] == 0) == 9
+    meta = tomllib.loads((job / "results" / "meta.toml").read_text())
+    assert meta["profile"] == "train_steps" and meta["channels"]["D0"] == "window"
+
+
+def test_profile_none_writes_no_energy_csv(job):
+    m = (job / "manifest.toml").read_text().replace("n_steps = 10\n", "") \
+        .replace("[measurement]\n", '[measurement]\nprofile = "none"\n')
+    (job / "manifest.toml").write_text(m)
+    RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+    assert (job / "results" / "channels.csv").exists()
+    assert not (job / "results" / "energy.csv").exists()
+
+
+def test_rig_analyze_reproduces_energy_csv(job):
+    RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+    before = read_energy_csv(job / "results" / "energy.csv")
+    (job / "results" / "energy.csv").unlink()
+    assert analyze_main([str(job)]) == 0
+    after = read_energy_csv(job / "results" / "energy.csv")
+    assert [r["phase"] for r in after] == [r["phase"] for r in before]
+    for a, b in zip(after, before):
+        if b["e_uJ"] != "":
+            assert a["e_uJ"] == pytest.approx(b["e_uJ"], rel=1e-6)
+
+
+def test_fake_signature_passes_the_selftest_channel_check(job):
+    """synth's D4..D7 signature through the real core: channels.csv from a
+    run_job satisfies check_channels, and names s4..s7 reach meta.toml."""
+    from rig.selftest import check_channels
+    m = (job / "manifest.toml").read_text().replace("seconds_per_repeat = 0.35",
+                                                    "seconds_per_repeat = 0.6")
+    (job / "manifest.toml").write_text(m)
+    RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+    rows = read_channels_csv(job / "results" / "channels.csv")
+    assert check_channels(rows) == []
+    meta = tomllib.loads((job / "results" / "meta.toml").read_text())
+    assert meta["channels"]["D7"] == "s7" and meta["markers"] == {
+        "window": "D0", "forward": "D1", "backward": "D2", "optim": "D3"}
+
+
+def test_rig_analyze_unknown_profile_and_broken_trace(job, capsys):
+    RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+    assert analyze_main([str(job), "--profile", "nope"]) == 2
+    assert "unknown profile 'nope'" in capsys.readouterr().err
+    import numpy as np
+    np.savez(job / "results" / "trace_1.npz", bits=np.zeros(3, np.uint8))   # no current_uA
+    assert analyze_main([str(job)]) == 1
+    assert "unknown profile" not in capsys.readouterr().err

@@ -1,9 +1,16 @@
 /* rig_marker -- talk to the ODT energy rig from firmware (INTERFACE-419.md).
  *
- * Four GPIO markers on the PPK2 logic port plus three UART records:
+ * Eight channels on the PPK2 logic port, D0..D7 = GPIO pin_d0 .. pin_d0+7
+ * (GP2..GP9 on the rig), plus three UART records:
  *   boot,<name>,chip=<c>,sys_clk_khz=<n>,dwt_cyccnt=<yes|no>
- *   spec,steps_per_window=<N>,batch=<B>,config=<id>[,<extra_spec>],markers=D<w>:window|D<f>:forward|D<b>:backward|D<o>:optim
+ *   spec,steps_per_window=<N>,batch=<B>,config=<id>,chan=D<n>:<name>|...[,<extra_spec>]
  *   win,<nr>,<steps>,<us>,<cyc>,fwd_cyc=<n>,bwd_cyc=<n>,opt_cyc=<n>,epoch=<e>,step=<s>,loss=<f>[,<extra>]
+ * An invalid channel config gives "err,chan,<reason>" instead of the spec line
+ * (reasons: pin_d0, range, dup, name, long); the host then refuses the job.
+ *
+ * All eight channels are the same: window, phases and the caller's own
+ * channels (chan_names) all go through one masked register write, so any
+ * channel can take any role. rig_init claims all eight GPIOs, low.
  *
  * The library guarantees: UART only outside windows (D0 low before the win
  * line is written), LED off after boot, one wire per phase.
@@ -35,8 +42,9 @@ typedef struct {
     const char *extra_boot;  /* optional "key=value,..." appended to the boot line, or NULL */
     const char *extra_spec;  /* optional "key=value,..." inserted into the spec line, or NULL */
     uint32_t    sys_clk_khz; /* rig_init calls set_sys_clock_khz(sys_clk_khz, true) if != 0 */
-    uint8_t     pin_window, pin_forward, pin_backward, pin_optim;  /* GPIOs */
+    uint8_t     pin_d0;      /* GPIO of D0; Dn is pin_d0 + n; 2..22 (GP0/1 = UART, D7 <= GP29) */
     uint8_t     d_window, d_forward, d_backward, d_optim;          /* PPK2 logic channels */
+    const char *chan_names[8]; /* further channels, NULL = unnamed; [A-Za-z][A-Za-z0-9_-]{0,15} */
     uint16_t    steps_per_window;
     uint16_t    batch;       /* forward/backward passes per optimizer step; 1 for the selftest */
 } rig_config_t;
@@ -46,8 +54,8 @@ typedef struct {
 #define RIG_CONFIG_DEFAULTS { \
     .name = "rig", .config_id = "unknown", .extra_boot = 0, .extra_spec = 0, \
     .sys_clk_khz = RIG_DEFAULT_SYS_CLK_KHZ, \
-    .pin_window = 2, .pin_forward = 3, .pin_backward = 4, .pin_optim = 5, \
-    .d_window = 0, .d_forward = 1, .d_backward = 2, .d_optim = 3, \
+    .pin_d0 = 2, \
+    .d_window = 0, .d_forward = 1, .d_backward = 2, .d_optim = 3, .chan_names = {0}, \
     .steps_per_window = 1, .batch = 1 }
 
 void rig_init(const rig_config_t *cfg);
@@ -64,6 +72,12 @@ void rig_window_end_ex(float loss, const char *extra);
 void rig_phase_begin(rig_phase_t p);
 void rig_phase_end(rig_phase_t p);
 void rig_set_epoch(uint32_t epoch, uint32_t step);
+/* Any channel, any time: one channel, or several in ONE register write (they
+ * switch in the same clock cycle). Channels > 7 are ignored. Main loop only:
+ * on the RP2040 the write is a read-modify-write of GPIO_OUT, not safe
+ * against an ISR or the other core touching the same pins. */
+void rig_chan_set(uint8_t ch, int level);
+void rig_chan_put(uint8_t mask, uint8_t value);
 const char *rig_chip_name(void);        /* "rp2350" | "rp2040" | "host" */
 
 #ifdef __cplusplus

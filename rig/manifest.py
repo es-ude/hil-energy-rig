@@ -14,6 +14,10 @@ RESERVED_NAMES = ("results", "job.toml", "error.txt", "cancel.request", "rigd-st
 MAX_REPEATS = 1000
 MAX_TIMEOUT_S = 4 * 3600
 MAX_SECONDS_PER_REPEAT = 60.0
+# The analysis profiles (rig/profiles). Spelled out here so the manifest stays
+# free of numpy; tests/test_profiles.py keeps it equal to PROFILES.
+PROFILE_NAMES = ("train_steps", "none")
+DEFAULT_PROFILE = "train_steps"
 
 
 class ManifestError(ValueError):
@@ -27,10 +31,11 @@ class Manifest:
     config_id: str
     dut: str
     rig_id: str | None
-    n_steps: int
     repeats: int
     timeout_s: int
     seconds_per_repeat: float = 3.0
+    n_steps: int | None = None          # train_steps: steps per window
+    profile: str = DEFAULT_PROFILE
 
 
 def _need(table: dict, section: str, key: str):
@@ -69,16 +74,21 @@ def parse_manifest(text: str) -> Manifest:
         raise ManifestError(f"[measurement] repeats > {MAX_REPEATS}")
     if timeout_s > MAX_TIMEOUT_S:
         raise ManifestError(f"[measurement] timeout_s > {MAX_TIMEOUT_S}")
+    profile = ms.get("profile", DEFAULT_PROFILE)
+    if profile not in PROFILE_NAMES:
+        raise ManifestError(f"[measurement] profile must be one of "
+                            f"{', '.join(PROFILE_NAMES)}: {profile!r}")
     return Manifest(
         elf=elf,
         git_sha=str(_need(fw, "firmware", "git_sha")),
         config_id=str(_need(fw, "firmware", "config_id")),
         dut=str(_need(rig, "rig", "dut")),
         rig_id=(str(rig["rig_id"]) if "rig_id" in rig else None),
-        n_steps=_positive_int(ms, "measurement", "n_steps"),
         repeats=repeats,
         timeout_s=timeout_s,
         seconds_per_repeat=float(spr),
+        n_steps=_positive_int(ms, "measurement", "n_steps") if "n_steps" in ms else None,
+        profile=profile,
     )
 
 

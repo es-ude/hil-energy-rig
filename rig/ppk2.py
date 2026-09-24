@@ -13,7 +13,7 @@ import numpy as np
 from ppk2_api.ppk2_api import PPK2_MP
 
 from . import devices
-from .analysis import DT_S, SAMPLE_RATE_HZ, channel, edges, energy_mJ  # noqa: F401  (re-exported for drift.py / smoke_ppk2.py)
+from .signals import DT_S, SAMPLE_RATE_HZ, channel, edges, energy_mJ  # noqa: F401  (re-exported for drift.py / smoke_ppk2.py)
 
 log = logging.getLogger(__name__)
 

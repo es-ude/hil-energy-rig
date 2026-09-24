@@ -155,7 +155,8 @@ Results, written by `rig-run` into the job dir:
 
 ```
 results/
-  energy.csv       # per repeat × phase + aggregate; schema=2 (+cyc, 2026-09-06)
+  channels.csv     # core, always: per repeat × channel D0..D7 + total; schema=1 (v0.3.0)
+  energy.csv       # profile train_steps: per repeat × phase + aggregate; schema=2 (+cyc, 2026-09-06)
   uart.csv         # raw UART lines
   trace_<n>.npz    # per repeat: current samples + digital bits (raw evidence;
                    # deleted by rigd after trace_retention_days, default 30)
@@ -198,6 +199,16 @@ restart trivially correct.
   exhausted.
 
 ## 6. rig-run
+
+Since v0.3.0 `rig-run` is a neutral capture core plus an analysis profile
+chosen by the manifest (`train_steps` default, `none`); steps 1-5 and 7-8
+are the core, step 6 is `train_steps` running on the stored traces after
+power-off. Details, `channels.csv` and the profile interface:
+`docs/superpowers/specs/2026-09-24-neutral-core-profiles-design.md`. The
+checks in step 4 split accordingly: chip, clock, config and wiring of every
+named channel are core; `steps_per_window`/`batch` belong to `train_steps`;
+the D0 guard in step 5 waits on the profile's trigger channel (the lowest
+named channel otherwise, none for a pure power capture).
 
 Invocation: `rig-run --rig <rig-id> <job-dir>` (rig-id alternatively via
 environment — exactly the later Slurm prolog interface). Reads registry +

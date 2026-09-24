@@ -15,7 +15,7 @@ import numpy as np
 
 from .backends import FlashError
 from .registry import RigEntry
-from .synth import MARKERS, PHASE_US, SAMPLE_RATE_HZ, build_period
+from .synth import NAMES, PHASE_US, SAMPLE_RATE_HZ, build_period
 
 MODES = ("ok", "unhealthy", "wrong-chip", "no-d0", "spec-mismatch",
          "config-mismatch", "hang", "slow-window", "no-acc")
@@ -82,7 +82,7 @@ class _State:
             f"boot,rig_fake,chip={self.chip},work=float32,sys_clk_khz={clk},dwt_cyccnt=yes",
             f"spec,steps_per_window={self.steps},batch={self.batch},config={self.config},"
             f"forward_us=2000,backward_us=2500,optim_us=500,idle_ms=50,"
-            f"markers=D0:window|D1:forward|D2:backward|D3:optim",
+            "chan=" + "|".join(f"D{ch}:{name}" for ch, name in sorted(NAMES.items())),
         ]
 
     def wins_between(self, a: int, b: int) -> list[str]:

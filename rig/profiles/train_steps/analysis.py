@@ -6,47 +6,13 @@ import statistics
 
 import numpy as np
 
-SAMPLE_RATE_HZ = 100_000          # PPK2, fixed
-DT_S = 1.0 / SAMPLE_RATE_HZ
-VDD_V = 3.3
-WINDOW = "window"
+from ...signals import (DT_S, SAMPLE_RATE_HZ, VDD_V, channel, edges,  # noqa: F401
+                        energy_mJ, energy_uJ, has_activity, high_intervals as _high_intervals)
+from .records import WINDOW
 
 
 class AnalysisError(ValueError):
     pass
-
-
-def channel(bits: np.ndarray, n: int) -> np.ndarray:
-    return ((bits >> n) & 1).astype(np.uint8)
-
-
-def edges(chan: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    d = np.diff(chan.astype(np.int8))
-    return np.flatnonzero(d > 0) + 1, np.flatnonzero(d < 0) + 1
-
-
-def energy_uJ(current_uA: np.ndarray, vdd_v: float = VDD_V, dt_s: float = DT_S) -> float:
-    return float(vdd_v * np.sum(current_uA) * 1e-6 * dt_s * 1e6)
-
-
-def energy_mJ(current_uA: np.ndarray, vdd_v: float = VDD_V, dt_s: float = DT_S) -> float:
-    return energy_uJ(current_uA, vdd_v, dt_s) / 1e3
-
-
-def has_activity(bits: np.ndarray, ch: int) -> bool:
-    """D0 guard: a marker channel stuck at 0 OR 1 means no logic-port VCC."""
-    rise, fall = edges(channel(bits, ch))
-    return len(rise) + len(fall) > 0
-
-
-def _high_intervals(chan: np.ndarray, offset: int = 0) -> list[tuple[int, int]]:
-    rise, fall = edges(chan)
-    out = []
-    for r in rise:
-        nxt = fall[fall > r]
-        if len(nxt):
-            out.append((offset + int(r), offset + int(nxt[0])))
-    return out
 
 
 def find_windows(bits: np.ndarray, ch: int) -> list[tuple[int, int]]:

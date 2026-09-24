@@ -96,31 +96,29 @@ esac
 chmod -R a+rX "$DEST" "$UV_PYTHON_INSTALL_DIR"   # rigd runs the venv as user rigd
 
 step "selftest firmware"
-# Built from the fetched sources, two configurations per DUT, as the admin
-# (toolchain and pico-sdk are theirs): markers on GP2..GP5 (D0..D3) and, as
-# rig_selftest-<dut>-hi.elf, on GP6..GP9 (D4..D7) for `rigctl selftest --hi`.
-# rigctl selftest looks for firmware/build/rig_selftest-<dut>[-hi].elf; the
-# .stamp next to each is what `rigctl version` prints. No toolchain: keep
-# whatever elfs are there.
+# Built from the fetched sources, one elf per DUT, as the admin (toolchain
+# and pico-sdk are theirs). One run checks all eight channels D0..D7 (since
+# v0.3.0; the -hi elfs for D4..D7 are gone and removed here). rigctl selftest
+# looks for firmware/build/rig_selftest-<dut>.elf; the .stamp next to each is
+# what `rigctl version` prints. No toolchain: keep whatever elfs are there.
 PICO_SDK_PATH=${PICO_SDK_PATH:-$ADMIN_HOME/work/pico-sdk}
 mkdir -p "$DEST/firmware/build"
+rm -f "$DEST"/firmware/build/rig_selftest-*-hi.elf "$DEST"/firmware/build/rig_selftest-*-hi.elf.stamp
 if [ -d "$PICO_SDK_PATH" ] && command -v arm-none-eabi-gcc >/dev/null && command -v cmake >/dev/null; then
     stamp="$(as_admin git -C "$DEST" describe --tags --always --dirty) $(date -Iseconds)"
     for pair in "pico2:rp2350" "pico:rp2040"; do
         board=${pair%%:*}; dut=${pair##*:}
-        for hi in 0 1; do
-            suffix=""; [ "$hi" = 1 ] && suffix="-hi"
-            bdir="$DEST/firmware/build-$dut$suffix"
-            as_admin cmake -S "$DEST/firmware" -B "$bdir" -G Ninja -DPICO_SDK_PATH="$PICO_SDK_PATH" \
-                -DPICO_BOARD="$board" -DRIG_SELFTEST_HI="$hi" >/dev/null
-            as_admin cmake --build "$bdir" --target rig_selftest >/dev/null
-            install -m 644 "$bdir/rig_selftest.elf" "$DEST/firmware/build/rig_selftest-$dut$suffix.elf"
-            echo "$stamp" > "$DEST/firmware/build/rig_selftest-$dut$suffix.elf.stamp"
-            echo "rig_selftest-$dut$suffix.elf <- $board RIG_SELFTEST_HI=$hi, $stamp"
-        done
+        bdir="$DEST/firmware/build-$dut"
+        as_admin cmake -S "$DEST/firmware" -B "$bdir" -G Ninja -DPICO_SDK_PATH="$PICO_SDK_PATH" \
+            -DPICO_BOARD="$board" >/dev/null
+        as_admin cmake --build "$bdir" --target rig_selftest >/dev/null
+        install -m 644 "$bdir/rig_selftest.elf" "$DEST/firmware/build/rig_selftest-$dut.elf"
+        echo "$stamp" > "$DEST/firmware/build/rig_selftest-$dut.elf.stamp"
+        echo "rig_selftest-$dut.elf <- $board, $stamp"
     done
 else
     echo "WARNING: no pico-sdk at $PICO_SDK_PATH or no arm-none-eabi-gcc/cmake: selftest elfs not rebuilt" >&2
+    echo "         elfs from before v0.3.0 have no D4..D7 signature: rigctl selftest fails with 'D4: 0 pulses'" >&2
 fi
 
 step "openocd for the rigd user"

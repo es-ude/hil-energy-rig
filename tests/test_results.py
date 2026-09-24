@@ -3,8 +3,9 @@ import dataclasses
 import numpy as np
 import tomllib
 
-from rig import analysis as A
+from rig.profiles.train_steps import analysis as A
 from rig import results as R
+from rig.profiles.train_steps import energy as E
 from rig.synth import MARKERS, build_period
 
 
@@ -20,7 +21,7 @@ def _results(n=3):
 
 
 def test_energy_rows_layout():
-    rows = R.energy_rows(_results())
+    rows = E.energy_rows(_results())
     phases = ["window", "forward", "backward", "optim"]
     assert len(rows) == 4 * (3 + 1)
     assert [r["phase"] for r in rows[:4]] == phases
@@ -34,18 +35,18 @@ def test_energy_rows_layout():
 
 def test_energy_csv_roundtrip(tmp_path):
     p = tmp_path / "energy.csv"
-    R.write_energy_csv(p, _results())
+    E.write_energy_csv(p, _results())
     text = p.read_text().splitlines()
-    assert text[0].split(",") == R.ENERGY_COLUMNS
-    rows = R.read_energy_csv(p)
+    assert text[0].split(",") == E.ENERGY_COLUMNS
+    rows = E.read_energy_csv(p)
     assert rows[0]["schema"] == 2 and isinstance(rows[0]["e_uJ"], float)
     assert rows[-1]["repeat"] == "agg" and rows[-1]["phase"] == "optim"
 
 
 def test_uart_warning_threshold():
     rs = _results()
-    assert R.uart_warnings(rs[:1]) == []             # 0.00 %
-    warns = R.uart_warnings(rs)                      # repeat 2 deviates ~0.24 %
+    assert E.uart_warnings(rs[:1]) == []             # 0.00 %
+    warns = E.uart_warnings(rs)                      # repeat 2 deviates ~0.24 %
     assert any("repeat 2" in w for w in warns)
 
 
@@ -73,13 +74,13 @@ def test_trace_and_meta(tmp_path):
 def test_schema2_cyc_column(tmp_path):
     rs = _results()
     rs[0] = dataclasses.replace(rs[0], cyc={"window": 7500000.0, "forward": 300000.0})
-    rows = R.energy_rows(rs)
-    assert R.ENERGY_COLUMNS[-1] == "cyc"
+    rows = E.energy_rows(rs)
+    assert E.ENERGY_COLUMNS[-1] == "cyc"
     assert rows[0]["cyc"] == 7500000.0 and rows[1]["cyc"] == 300000.0
     assert rows[2]["cyc"] == ""                      # backward: unreported
     p = tmp_path / "energy.csv"
-    R.write_energy_csv(p, rs)
-    back = R.read_energy_csv(p)
+    E.write_energy_csv(p, rs)
+    back = E.read_energy_csv(p)
     assert back[0]["cyc"] == 7500000.0 and back[2]["cyc"] == ""
 
 
@@ -87,5 +88,5 @@ def test_read_schema1_file_still_works(tmp_path):
     p = tmp_path / "energy.csv"
     p.write_text("schema,repeat,phase,n,t_us,e_uJ,i_uA,e_step_uJ,uart_dt_pct\n"
                  "1,0,window,29,50040.0,3095.9,16941.9,309.59,0.004\n")
-    rows = R.read_energy_csv(p)
+    rows = E.read_energy_csv(p)
     assert rows[0]["schema"] == 1 and "cyc" not in rows[0]

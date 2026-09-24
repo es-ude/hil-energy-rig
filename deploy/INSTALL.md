@@ -105,9 +105,9 @@ old job directories by hand when that matters.
 `/etc/profile.d/odt-rig.sh` PATH entry only reaches bash logins (zsh does not
 read profile.d), so the symlink is what counts.
 
-Acceptance after every rewiring: `rigctl selftest <rig>` for D0..D3 and
-`rigctl selftest <rig> --hi` for D4..D7 (bump `wiring` in the registry first).
-They flash `/opt/odt-energy-rig/firmware/build/rig_selftest-<dut>[-hi].elf`,
+Acceptance after every rewiring: `rigctl selftest <rig>`, one run over all
+eight channels D0..D7 (bump `wiring` in the registry first). It flashes
+`/opt/odt-energy-rig/firmware/build/rig_selftest-<dut>.elf`,
 which `install.sh` builds from the fetched sources for both DUTs (toolchain
 and pico-sdk of the admin, `PICO_SDK_PATH` default `~/work/pico-sdk`); the
 `.stamp` next to each elf records tag and build time, and `rigctl selftest`

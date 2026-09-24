@@ -8,11 +8,11 @@ one). The window accuracy (meta.toml acc_first/acc_last) is never judged: at
 arrived, so §6.3's |uart_dt_pct| <= 0.1 could not be verified at all."""
 from __future__ import annotations
 
-import csv
 import pathlib
 
-from .analysis import SAMPLE_RATE_HZ
-from .uart import WINDOW_MARKER, WinLine, expected_occurrences, parse_wins
+from ...capture import read_uart_lines
+from ...signals import SAMPLE_RATE_HZ
+from .records import WINDOW as WINDOW_MARKER, WinLine, expected_occurrences, parse_wins
 
 MIN_WINDOWS = 3
 UART_DT_MAX_PCT = 0.1
@@ -24,21 +24,16 @@ BALANCE_TOL = 1.01
 
 
 def read_uart_csv(path: pathlib.Path) -> dict[int, list[WinLine]]:
-    """uart.csv (repeat, line) -> win lines per repeat, in file order."""
-    by_rep: dict[int, list[str]] = {}
-    with path.open(newline="") as fh:
-        for row in csv.DictReader(fh):
-            # A short row gives None for the missing cells (DictReader); a long
-            # one puts the extras under the None key and keeps the named ones.
-            # Skip whatever has no usable 'line': a truncated uart.csv is not a crash.
-            line = row.get("line")
-            if not isinstance(line, str):
-                continue
-            try:
-                by_rep.setdefault(int(row["repeat"]), []).append(line)
-            except (KeyError, TypeError, ValueError):
-                continue
-    return {rep: parse_wins(lines) for rep, lines in by_rep.items()}
+    """uart.csv (repeat, line) -> win lines per repeat, in file order. Rows of
+    banner/warmup/tail and junk rows are skipped: a truncated uart.csv is not a crash."""
+    out: dict[int, list[WinLine]] = {}
+    for label, lines in read_uart_lines(path).items():
+        try:
+            rep = int(label)
+        except ValueError:
+            continue
+        out[rep] = parse_wins(lines)
+    return out
 
 
 def _num(v) -> float | None:

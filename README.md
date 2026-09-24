@@ -31,16 +31,32 @@ Board braucht, pinnt `rig_id` im Manifest.
 | `flash.py`         | `.elf` per openocd/CMSIS-DAP ueber die Probe flashen |
 | `uart_collect.py`  | UART-Zeilen von der Probe-Bruecke einsammeln, toleranter Parser |
 | `rigd` / `rigctl` / `rig-run` | Spooler, CLI und Executor -- siehe `docs/DESIGN.md`, Installation in `deploy/INSTALL.md` |
+| `rig-analyze`      | Analyseprofil eines fertigen Jobs neu rechnen (solange die Traces da sind) |
 | `rig/`             | gemeinsame Module: Geraetesuche per VID/PID, PPK2-Wrapper, Logging |
 
-Logs und CSVs landen mit Zeitstempel in `logs/`. Ergebnisse eines Jobs liegen
-unter `/srv/rig/spool/done/<job-id>/results/`: `energy.csv` (Energie, Dauer,
+Logs und CSVs landen mit Zeitstempel in `logs/`.
+
+**Kern und Profile** (seit v0.3.0, Spec
+`docs/superpowers/specs/2026-09-24-neutral-core-profiles-design.md`): `rig-run`
+nimmt neutral auf -- Strom, alle acht Logic-Kanaele, UART -- und schreibt
+`channels.csv` mit denselben Kennzahlen fuer jeden Kanal D0..D7 (Flanken,
+High-Intervalle, Dauer, Energie und Strom waehrend high, Tastgrad, erste
+Flanke; Schema 1). Kanalnamen aus der Firmware (`chan=D0:window|D6:dataload`)
+sind dort nur Etiketten. Was die Kanaele bedeuten, rechnet danach ein
+Analyseprofil aus den gespeicherten Daten: `train_steps` (Default; Fenster,
+Phasen, Schritte, loss/acc -> `energy.csv`) oder `none` (nur `channels.csv`),
+gewaehlt im Manifest mit `[measurement] profile = "..."`; `n_steps` braucht
+nur `train_steps`.
+
+Ergebnisse eines Jobs liegen
+unter `/srv/rig/spool/done/<job-id>/results/`: `channels.csv` (immer),
+`energy.csv` (Profil `train_steps`: Energie, Dauer,
 Strom, Zyklen je Phase und Repeat, Schema 2), `uart.csv` (jede UART-Zeile des
 Jobs mit Empfangszeit; `repeat` ist die Repeat-Nummer oder `banner`, `warmup`,
 `tail`), `meta.toml`, `run.log`, `trace_<n>.npz` (rohe PPK2-Samples, nach
 `trace_retention_days` geloescht). Plots aus diesen Dateien gehoeren nicht
 hierher, sondern zum Benchmark (OnDeviceTraining-base-project); das Rig
-haelt nur die Formate stabil: `energy.csv` traegt die Schemanummer, `uart.csv`
+haelt nur die Formate stabil: `energy.csv` und `channels.csv` tragen die Schemanummer, `uart.csv`
 die Spalten `repeat,t,line`, `trace_<n>.npz` die Arrays `current_uA`
 (float32, uA je Sample), `bits` (uint8, D0..D7 als Bitmaske) und `dt_s`.
 
@@ -65,8 +81,7 @@ die Spalten `repeat,t,line`, `trace_<n>.npz` die Arrays `current_uA`
 ## Tests
 
     uv run pytest -q          # ohne Hardware, inkl. FakeRig-End-to-End
-    rigctl selftest rig-a     # mit Hardware: Referenzjob gegen Sollwerte (D0..D3)
-    rigctl selftest rig-a --hi  # D4..D7: Marker auf GP6..GP9 (rig_selftest-<dut>-hi.elf)
+    rigctl selftest rig-a     # mit Hardware: Referenzjob gegen Sollwerte, alle acht Kanaele
 
 ## Firmware bauen
 
@@ -74,23 +89,25 @@ die Spalten `repeat,t,line`, `trace_<n>.npz` die Arrays `current_uA`
     cmake -S . -B build -G Ninja -DPICO_SDK_PATH=/home/leo/work/pico-sdk
     cmake --build build
     # -> build/rig_selftest.elf (PICO_BOARD=pico; -DPICO_BOARD=pico2 fuer den RP2350)
-    # Marker auf GP6..GP9 -> D4..D7 (Abnahme der oberen Kanaele):
-    cmake -S . -B build-hi-rp2040 -G Ninja -DPICO_SDK_PATH=/home/leo/work/pico-sdk -DRIG_SELFTEST_HI=1
-    cmake -S . -B build-hi-rp2350 -G Ninja -DPICO_SDK_PATH=/home/leo/work/pico-sdk -DRIG_SELFTEST_HI=1 -DPICO_BOARD=pico2
-    cmake --build build-hi-rp2040 && cmake --build build-hi-rp2350
     # Handbauten laufen ueber rigctl selftest <rig> --elf <pfad>
 
 Fuer das Deployment baut `deploy/install.sh` die Selbsttest-Firmware selbst
-aus den von GitHub geholten Quellen (beide DUTs, je einmal mit Markern auf
-GP2..GP5 und einmal auf GP6..GP9 fuer `rigctl selftest --hi`); der Handbau
-hier ist nur fuer die Entwicklung.
+aus den von GitHub geholten Quellen (ein Elf je DUT); der Handbau hier ist
+nur fuer die Entwicklung. Der Selbsttest prueft in einem Lauf alle acht
+Kanaele: D0..D3 als Fenster/Phasen wie bisher, D4..D7 (`s4`..`s7`) steigen in
+der Pause mit einem gemeinsamen Registerschreibzugriff und fallen nach
+1/2/3/4 ms -- jeder Draht hat seine eigene Signatur, eine Vertauschung faellt
+auf.
 
-## rig_marker: Marker und UART aus der Firmware
+## rig_marker: Kanaele und UART aus der Firmware
 
 `firmware/rig_marker/` ist die Bibliothek, mit der eine Benchmark-Firmware
 an das Rig andockt (Spec `docs/superpowers/specs/2026-09-06-benchmark-firmware-design.md`).
-Sie setzt die Marker-GPIOs, sendet `boot`/`spec`/`win` und zaehlt DWT-Zyklen
-je Phase. Die Selbsttest-Firmware benutzt sie selbst, `rigctl selftest`
+Sie treibt die acht Kanaele D0..D7 (GPIO `pin_d0`..`pin_d0+7`, Default GP2),
+sendet `boot`/`spec`/`win` und zaehlt DWT-Zyklen je Phase. Alle Kanaele laufen
+ueber denselben maskierten Schreibzugriff: `rig_chan_set(ch, level)` fuer
+einen, `rig_chan_put(mask, value)` fuer mehrere im selben Takt; eigene Kanaele
+bekommen einen Namen ueber `cfg.chan_names[n]`. Die Selbsttest-Firmware benutzt sie selbst, `rigctl selftest`
 validiert damit die Bibliothek bei jedem Lauf. Host-Backend (`cc`, stdout)
 fuer Tests ohne Hardware: `tests/test_rig_marker_host.py`.
 
@@ -102,6 +119,9 @@ fuer Tests ohne Hardware: `tests/test_rig_marker_host.py`.
       rig_phase_begin(RIG_FORWARD); ... rig_phase_end(RIG_FORWARD);
       ...
     rig_window_end(mean_loss);      /* oder rig_window_end_ex(mean_loss, "acc=6/8") */
+
+    cfg.chan_names[6] = "dataload"; /* vor rig_init: D6 erscheint in channels.csv */
+    rig_chan_set(6, 1); load_batch(); rig_chan_set(6, 0);
 
 Ergebnisse: `energy.csv` (schema 2) traegt je Phase `cyc`, die DWT-Zyklen je
 Vorkommen. `meta.toml` traegt je Repeat `loss_first`/`loss_last` und, wenn
@@ -217,7 +237,8 @@ also 0,01 % nicht zugeordnet.
 **Zaehlung bis 2026-09-01 (measure.py) war 9 statt 10 fuer forward und
 optimizer.** Die erste Forward-Phase beginnt exakt auf der Fensterflanke, die
 letzte Optimizer-Phase endet darauf; `np.diff` ueber den Fensterausschnitt
-sieht diese Flanken nicht, und beide Phasen fielen heraus. `rig.analysis`
+sieht diese Flanken nicht, und beide Phasen fielen heraus. Die Analyse (heute
+`rig.profiles.train_steps.analysis`)
 nimmt seit dem Spooler-Umbau ein Sample Kontext auf jeder Seite mit und zaehlt
 alle 10 -- so, wie die Firmware sie erzeugt (`STEPS_PER_WINDOW = 10`, jeder
 Step alle drei Phasen). Die Tabelle oben zeigt die korrigierten N.
