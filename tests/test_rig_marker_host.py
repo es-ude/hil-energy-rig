@@ -1,5 +1,6 @@
 """Compiles the library with the host backend and checks the record format.
 Needs a C compiler; skipped where none is on PATH."""
+import os
 import pathlib
 import re
 import shutil
@@ -65,7 +66,7 @@ int main(void) {
 '''
 
 
-def build_and_run(d, name, program):
+def build_and_run(d, name, program, env=None):
     """Compile one program against the library and return its raw stdout."""
     cc = shutil.which("cc") or shutil.which("gcc")
     if not cc:
@@ -75,7 +76,8 @@ def build_and_run(d, name, program):
                     str(d / f"{name}.c"), str(LIB / "rig_marker.c"), str(LIB / "rig_hw_host.c"),
                     "-o", str(d / name), "-lm"], check=True)
     # bytes, not text=True: universal newlines would turn \r\n into \n
-    return subprocess.run([str(d / name)], capture_output=True, check=True).stdout.decode()
+    return subprocess.run([str(d / name)], capture_output=True, check=True,
+                          env=env).stdout.decode()
 
 
 @pytest.fixture(scope="module")
@@ -104,8 +106,8 @@ def overlong_output(tmp_path_factory):
 def test_boot_and_spec_lines(output):
     lines = output.splitlines()
     assert lines[0].startswith("boot,host_test,chip=host,sys_clk_khz=") and "dwt_cyccnt=no" in lines[0]
-    assert lines[1] == ("spec,steps_per_window=2,batch=3,config=cfg_x,forward_us=1,idle_ms=2,"
-                        "markers=D0:window|D1:forward|D2:backward|D3:optim")
+    assert lines[1] == ("spec,steps_per_window=2,batch=3,config=cfg_x,"
+                        "chan=D0:window|D1:forward|D2:backward|D3:optim,forward_us=1,idle_ms=2")
     spec = parse_banner(lines)
     assert TrainSpec.of(spec).batch == 3 and spec.config == "cfg_x" and TrainSpec.of(spec).markers["optim"] == 3
 
@@ -133,7 +135,7 @@ def test_extra_boot_without_extra_spec(boot_extra_output):
     lines = boot_extra_output.splitlines()
     assert lines[0] == "boot,boot_test,chip=host,sys_clk_khz=0,dwt_cyccnt=no,git=deadbeef"
     assert lines[1] == ("spec,steps_per_window=1,batch=1,config=cfg_b,"
-                        "markers=D0:window|D1:forward|D2:backward|D3:optim")
+                        "chan=D0:window|D1:forward|D2:backward|D3:optim")
     spec = parse_banner(lines)
     assert spec.config == "cfg_b" and TrainSpec.of(spec).batch == 1 and TrainSpec.of(spec).phase_us == {}
     assert lines[2].endswith(",loss=0.25") and parse_wins(lines)[0].loss == 0.25
@@ -164,3 +166,57 @@ def test_overlong_win_extra_is_cut_at_a_field_boundary(overlong_win_output):
                or re.fullmatch(r"e\d\d=123456", f) for f in fields), fields
     wins = parse_wins(overlong_win_output.splitlines())
     assert [w.loss for w in wins] == [1.5, None] and wins[0].acc is None
+
+
+CHAN_PROGRAM = r'''
+#include <math.h>
+#include "rig_marker.h"
+int main(void) {
+    rig_config_t cfg = RIG_CONFIG_DEFAULTS;
+    cfg.name = "chan_test"; cfg.config_id = "c";
+    cfg.chan_names[4] = "s4"; cfg.chan_names[7] = "s7";
+    rig_init(&cfg);
+    rig_window_begin();
+    rig_chan_put(0x90, 0x90);
+    rig_chan_set(4, 0);
+    rig_window_end(NAN);
+    return 0;
+}
+'''
+BAD_CONFIGS = {
+    "dup": 'cfg.chan_names[0] = "x";',              # D0 is the window
+    "name": 'cfg.chan_names[5] = "=cmd";',
+    "range": "cfg.d_optim = 9;",
+    "pin_d0": "cfg.pin_d0 = 23;",
+    "dupname": 'cfg.chan_names[6] = "s4";',
+}
+
+
+@pytest.fixture(scope="module")
+def chan_output(tmp_path_factory):
+    return build_and_run(tmp_path_factory.mktemp("rig_chan"), "chan", CHAN_PROGRAM,
+                         env={**os.environ, "RIG_HOST_TRACE": "1"})
+
+
+def test_spec_line_lists_all_named_channels(chan_output):
+    spec = parse_banner(chan_output.splitlines())
+    assert spec.channels == {0: "window", 1: "forward", 2: "backward", 3: "optim",
+                             4: "s4", 7: "s7"}
+
+
+def test_every_channel_goes_through_one_masked_write(chan_output):
+    ch = [l.split(",")[1:] for l in chan_output.splitlines() if l.startswith("chan,")]
+    # window up, D4|D7 up in one write, D4 down, window down
+    assert ch == [["01", "01", "01"], ["90", "90", "91"], ["10", "00", "81"], ["01", "00", "80"]]
+
+
+@pytest.mark.parametrize("bad", sorted(BAD_CONFIGS))
+def test_bad_config_emits_err_instead_of_spec_and_drives_no_pin(tmp_path, bad):
+    prog = CHAN_PROGRAM.replace("rig_init(&cfg);", BAD_CONFIGS[bad] + " rig_init(&cfg);")
+    out = build_and_run(tmp_path, bad, prog, env={**os.environ, "RIG_HOST_TRACE": "1"})
+    lines = out.splitlines()
+    assert not any(l.startswith("spec,") for l in lines)
+    assert f"err,chan,{bad.replace('dupname', 'dup')}" in lines
+    assert not any(l.startswith("chan,") for l in lines)
+    with pytest.raises(SpecError, match="spec"):
+        parse_banner(lines)

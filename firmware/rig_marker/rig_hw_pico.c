@@ -43,13 +43,6 @@ void rig_hw_init(const rig_config_t *cfg) {
     uart_set_format(UART_ID, 8, 1, UART_PARITY_NONE);
     uart_set_hw_flow(UART_ID, false, false);
 
-    const uint8_t pins[] = { cfg->pin_window, cfg->pin_forward,
-                             cfg->pin_backward, cfg->pin_optim };
-    for (unsigned i = 0; i < sizeof pins / sizeof pins[0]; i++) {
-        gpio_init(pins[i]);
-        gpio_set_dir(pins[i], GPIO_OUT);
-        gpio_put(pins[i], 0);
-    }
 #ifdef PICO_DEFAULT_LED_PIN
     /* One 200 ms sign of life, then off for good: measured on the Pico 1 on
      * 2026-09-01 the onboard LED draws 2.63 mA and shifts the energy per
@@ -65,7 +58,20 @@ void rig_hw_init(const rig_config_t *cfg) {
     dwt_probe();
 }
 
-void rig_hw_gpio(uint8_t pin, int level) { gpio_put(pin, level != 0); }
+static uint8_t g_pin_d0;
+
+void rig_hw_chan_init(uint8_t pin_d0) {
+    uint32_t m = 0xFFu << pin_d0;          /* rig_init checked pin_d0 <= 22 */
+    g_pin_d0 = pin_d0;
+    gpio_init_mask(m);
+    gpio_clr_mask(m);
+    gpio_set_dir_out_masked(m);
+}
+
+/* One write to GPIO_OUT: every channel in mask switches in the same cycle. */
+void rig_hw_chan_put(uint8_t mask, uint8_t value) {
+    gpio_put_masked((uint32_t)mask << g_pin_d0, (uint32_t)value << g_pin_d0);
+}
 uint64_t rig_hw_now_us(void) { return time_us_64(); }
 uint32_t rig_hw_cycles(void) { return g_dwt ? DWT_CYCCNT : 0u; }
 int rig_hw_dwt_available(void) { return g_dwt; }

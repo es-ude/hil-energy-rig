@@ -5,8 +5,9 @@
 #include <stdint.h>
 #include "rig_marker.h"
 
-void     rig_hw_init(const rig_config_t *cfg);     /* clock, GPIOs low, UART, LED off, DWT */
-void     rig_hw_gpio(uint8_t pin, int level);
+void     rig_hw_init(const rig_config_t *cfg);     /* clock, UART, LED off, DWT */
+void     rig_hw_chan_init(uint8_t pin_d0);         /* D0..D7 = pin_d0..pin_d0+7: output, low */
+void     rig_hw_chan_put(uint8_t mask, uint8_t value); /* one register write */
 uint64_t rig_hw_now_us(void);
 uint32_t rig_hw_cycles(void);                      /* 0 when no cycle counter */
 int      rig_hw_dwt_available(void);
