@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import dataclasses
-import math
+import re
 import threading
 import time
 
 import serial
 
 DEFAULT_BAUD = 115200
-WINDOW_MARKER = "window"
 
 
 class SpecError(ValueError):
@@ -40,24 +39,43 @@ def _kv(fields: list[str]) -> dict[str, str]:
     return {k: v for k, _, v in (f.partition("=") for f in fields) if v != ""}
 
 
-PHASE_CYC_KEYS = {"forward": "fwd_cyc", "backward": "bwd_cyc", "optim": "opt_cyc"}
+NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,15}$")
+_RESERVED = {"chan", "markers", "config"}
 
 
 @dataclasses.dataclass(frozen=True)
 class FirmwareSpec:
+    """What the firmware says about itself. Neutral: channel names are labels,
+    every other spec key=value is kept in `fields` for the profiles."""
     name: str
     chip: str
     sys_clk_khz: int
     dwt_cyccnt: bool
-    steps_per_window: int
-    markers: dict[str, int]
-    phase_us: dict[str, int]
-    idle_ms: int
+    channels: dict[int, str]       # channel number -> name
+    fields: dict[str, str]         # every other spec key=value
     config: str | None = None      # firmware's config id (spec line), None if unreported
-    batch: int = 1                 # forward/backward passes per optimizer step
 
-    def window_ms(self) -> float:
-        return self.steps_per_window * sum(self.phase_us.values()) / 1000.0 + self.idle_ms
+    def channel_of(self, name: str) -> int | None:
+        return next((n for n, v in self.channels.items() if v == name), None)
+
+
+def parse_channels(text: str) -> dict[int, str]:
+    """'D0:window|D6:dataload' -> {0: 'window', 6: 'dataload'}. Names end up in
+    CSV files: the pattern keeps spreadsheet formulas (=, +, -, @) out."""
+    out: dict[int, str] = {}
+    for item in text.split("|"):
+        ch, sep, name = item.partition(":")
+        if not sep or not ch.startswith("D") or not ch[1:].isdigit():
+            raise SpecError(f"bad channel entry {item!r}")
+        n = int(ch[1:])
+        if not 0 <= n <= 7:
+            raise SpecError(f"channel D{n} outside D0..D7")
+        if not NAME_RE.match(name):
+            raise SpecError(f"bad channel name {name!r} (want {NAME_RE.pattern})")
+        if n in out or name in out.values():
+            raise SpecError(f"duplicate channel or name in {text!r}")
+        out[n] = name
+    return out
 
 
 def parse_banner(lines: list[str]) -> FirmwareSpec:
@@ -73,117 +91,21 @@ def parse_banner(lines: list[str]) -> FirmwareSpec:
         raise SpecError("no 'spec' line after the last 'boot' line")
     b = _kv(boot["fields"][1:])
     s = _kv(spec["fields"])
+    chan = s.get("chan", s.get("markers"))          # markers=: elfs before v0.3.0
     try:
-        markers = {}
-        for item in s["markers"].split("|"):
-            ch, _, name = item.partition(":")
-            markers[name] = int(ch.lstrip("D"))
-        phase_us = {k[:-3]: int(v) for k, v in s.items() if k.endswith("_us")}
-        fs = FirmwareSpec(
+        return FirmwareSpec(
             name=boot["fields"][0],
             chip=b["chip"],
             sys_clk_khz=int(b["sys_clk_khz"]),
             dwt_cyccnt=b.get("dwt_cyccnt") == "yes",
-            steps_per_window=int(s["steps_per_window"]),
-            markers=markers,
-            phase_us=phase_us,
-            idle_ms=int(s.get("idle_ms", 0)),
+            channels=parse_channels(chan) if chan else {},
+            fields={k: v for k, v in s.items() if k not in _RESERVED},
             config=s.get("config"),
-            batch=int(s.get("batch", 1)),
         )
     except (KeyError, ValueError) as e:
+        if isinstance(e, SpecError):
+            raise
         raise SpecError(f"malformed banner: {e}: {boot['raw']} / {spec['raw']}") from None
-    if WINDOW_MARKER not in fs.markers:
-        raise SpecError(f"markers lack a '{WINDOW_MARKER}' channel: {s['markers']}")
-    return fs
-
-
-def expected_occurrences(name: str, steps: int, batch: int) -> int:
-    """How often a marker goes high per window: forward/backward once per
-    sample (steps*batch), optim once per step, the window itself once."""
-    if name == WINDOW_MARKER:
-        return 1
-    if name in ("forward", "backward"):
-        return steps * batch
-    return steps
-
-
-@dataclasses.dataclass(frozen=True)
-class WinLine:
-    nr: int
-    steps: int
-    us: int
-    cyc: int
-    extra: dict[str, str] = dataclasses.field(default_factory=dict)
-
-    @property
-    def loss(self) -> float | None:
-        """None when absent, unparsable or NaN (the selftest sends loss=nan:
-        it has no loss, and 'nan < nan' must not read as 'did not decrease')."""
-        try:
-            v = float(self.extra["loss"])
-        except (KeyError, ValueError):
-            return None
-        return None if math.isnan(v) else v
-
-    @property
-    def acc(self) -> float | None:
-        """Window accuracy in [0, 1] from acc=<hits>/<n> (INTERFACE-419.md §3).
-        Only that form: a bare number is what a truncated field looks like.
-        None when absent, malformed, n == 0 or out of range; never raises."""
-        hits, sep, n = self.extra.get("acc", "").partition("/")
-        if not sep:
-            return None
-        try:
-            v = int(hits) / int(n)
-        except (ValueError, ArithmeticError):      # garbage, n == 0, int too big for a float
-            return None
-        return v if 0.0 <= v <= 1.0 else None
-
-    def cycles(self, key: str) -> int | None:
-        try:
-            return int(self.extra[key])
-        except (KeyError, ValueError):
-            return None
-
-
-def parse_wins(lines: list[str]) -> list[WinLine]:
-    out = []
-    for p in parse_tolerant(lines)[0]:
-        if p["key"] != "win" or len(p["fields"]) < 4:
-            continue
-        try:
-            nr, steps, us, cyc = (int(f) for f in p["fields"][:4])
-        except ValueError:
-            continue
-        out.append(WinLine(nr, steps, us, cyc, _kv(p["fields"][4:])))
-    return out
-
-
-def _median(xs: list[float]) -> float:
-    xs = sorted(xs)
-    n = len(xs)
-    return (xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2) if xs else float("nan")
-
-
-def phase_cycles(wins: list[WinLine], steps: int, batch: int,
-                 markers: dict[str, int]) -> dict[str, float]:
-    """Median DWT cycles per OCCURRENCE of each marker, from the win lines:
-    per-window sums divided by expected_occurrences(). Only names the
-    firmware actually reported (window: always, from the positional field)."""
-    out: dict[str, float] = {}
-    if not wins:
-        return out
-    out[WINDOW_MARKER] = _median([float(w.cyc) for w in wins])
-    for name in markers:
-        key = PHASE_CYC_KEYS.get(name)
-        if key is None:
-            continue
-        vals = [w.cycles(key) for w in wins]
-        vals = [float(v) for v in vals if v is not None]
-        if vals:
-            out[name] = _median(vals) / expected_occurrences(name, steps, batch)
-    return out
 
 
 # -- serial ---------------------------------------------------------------

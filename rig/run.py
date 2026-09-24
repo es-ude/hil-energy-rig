@@ -21,7 +21,8 @@ from .logging_setup import file_logger
 from .manifest import Manifest, ManifestError, elf_path, load_manifest
 from .registry import RegistryError, RigEntry, load_registry
 from .spool import read_job
-from .uart import FirmwareSpec, SpecError, parse_banner, parse_wins, phase_cycles
+from .profiles.train_steps.records import TrainSpec, parse_wins, phase_cycles
+from .uart import FirmwareSpec, SpecError, parse_banner
 
 SETTLE_S = 1.0        # power-on -> SWD; shorter fails with 'multidrop' errors
 BANNER_S = 2.0        # time to collect boot + spec after the post-flash reset
@@ -38,22 +39,22 @@ class RunError(RuntimeError):
     pass
 
 
-def check_spec(spec: FirmwareSpec, manifest: Manifest, entry: RigEntry) -> None:
+def check_spec(spec: FirmwareSpec, ts: TrainSpec, manifest: Manifest, entry: RigEntry) -> None:
     """Manifest = submitter's claim; spec line = flashed firmware's truth."""
     if spec.chip != entry.dut:
         raise RunError(f"firmware reports chip {spec.chip}, rig {entry.rig_id} is {entry.dut}")
-    if spec.steps_per_window != manifest.n_steps:
-        raise RunError(f"firmware steps_per_window={spec.steps_per_window} but "
+    if ts.steps_per_window != manifest.n_steps:
+        raise RunError(f"firmware steps_per_window={ts.steps_per_window} but "
                        f"manifest n_steps={manifest.n_steps}: wrong or stale .elf?")
-    if spec.batch < 1:            # divisor of the per-phase occurrence counts
-        raise RunError(f"firmware reports batch={spec.batch}, must be >= 1")
+    if ts.batch < 1:              # divisor of the per-phase occurrence counts
+        raise RunError(f"firmware reports batch={ts.batch}, must be >= 1")
     if spec.config is not None and spec.config != manifest.config_id:
         raise RunError(f"firmware config {spec.config} but manifest config_id "
                        f"{manifest.config_id}: wrong or stale .elf?")
     exp = EXPECTED_SYS_CLK_KHZ.get(entry.dut)
     if exp and abs(spec.sys_clk_khz - exp) > exp * 0.01:
         raise RunError(f"sys_clk {spec.sys_clk_khz} kHz, expected {exp} kHz for {entry.dut}")
-    for name, ch in spec.markers.items():
+    for ch, name in spec.channels.items():
         key = f"d{ch}"
         if entry.logic_map and key not in entry.logic_map:
             raise RunError(f"firmware uses marker D{ch} ({name}) but rig "
@@ -132,21 +133,22 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
                 log.error("banner did not parse; %d UART line(s) received: %r",
                           len(banner), banner[:12])
                 raise
-            check_spec(spec, manifest, entry)
+            ts = TrainSpec.of(spec)
+            check_spec(spec, ts, manifest, entry)
             meta.update(chip=spec.chip, sys_clk_khz=spec.sys_clk_khz,
                         dwt_cyccnt=spec.dwt_cyccnt, firmware=spec.name,
-                        steps_per_window=spec.steps_per_window,
-                        config=spec.config, batch=spec.batch,
-                        markers={k: f"D{v}" for k, v in spec.markers.items()})
+                        steps_per_window=ts.steps_per_window,
+                        config=spec.config, batch=ts.batch,
+                        markers={k: f"D{v}" for k, v in ts.markers.items()})
             log.info("firmware %s: chip=%s clk=%d kHz steps=%d markers=%s",
-                     spec.name, spec.chip, spec.sys_clk_khz, spec.steps_per_window, spec.markers)
+                     spec.name, spec.chip, spec.sys_clk_khz, ts.steps_per_window, ts.markers)
 
             meter.start()                                             # 5.
             # D0 guard (#18): a window longer than WARMUP_S has no edge in the first
             # slice, so keep listening for up to one repeat before blaming the wiring;
             # a window longer than a repeat could not yield the >= 3 windows check
             # needs anyway. Everything collected here is warm-up and discarded.
-            d0 = spec.markers[analysis.WINDOW]
+            d0 = ts.markers[analysis.WINDOW]
             waited = 0.0
             uart.start()
             while True:
@@ -171,10 +173,10 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
                 uart_us = statistics.median(w.us for w in wins) if wins else None
                 # No cycle counter (RP2040): the firmware sends zeros, which are not
                 # measurements. Leave cyc empty instead of failing rigctl check.
-                cyc = (phase_cycles(wins, spec.steps_per_window, spec.batch, spec.markers)
+                cyc = (phase_cycles(wins, ts.steps_per_window, ts.batch, ts.markers)
                        if spec.dwt_cyccnt else {})
-                r = analysis.analyze_repeat(cur, bits, spec.markers,          # 6.
-                                            spec.steps_per_window, rep, uart_us, cyc)
+                r = analysis.analyze_repeat(cur, bits, ts.markers,          # 6.
+                                            ts.steps_per_window, rep, uart_us, cyc)
                 with_loss = [w.loss for w in wins if w.loss is not None]
                 if with_loss:
                     losses_first.append(with_loss[0])

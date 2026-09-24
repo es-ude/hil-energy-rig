@@ -183,12 +183,13 @@ def test_meta_without_acc_when_the_firmware_sends_none(job, monkeypatch):
 def test_batch_zero_is_rejected(job):
     """batch divides the per-phase occurrence counts (phase_cycles) and drives
     the expected counts in rigctl check: 0 must not reach either."""
+    from rig.profiles.train_steps.records import TrainSpec
     from rig.uart import FirmwareSpec
     spec = FirmwareSpec(name="fw", chip="rp2350", sys_clk_khz=150000, dwt_cyccnt=True,
-                        steps_per_window=10, markers={"window": 0}, phase_us={},
-                        idle_ms=50, config="c", batch=0)
+                        channels={0: "window"}, fields={}, config="c")
+    ts = TrainSpec(steps_per_window=10, batch=0, markers={"window": 0}, phase_us={}, idle_ms=50)
     with pytest.raises(RUN.RunError, match="batch"):
-        RUN.check_spec(spec, RUN.load_manifest(job), ENTRY)
+        RUN.check_spec(spec, ts, RUN.load_manifest(job), ENTRY)
 
 
 def test_no_dwt_leaves_cycles_empty(job, monkeypatch):

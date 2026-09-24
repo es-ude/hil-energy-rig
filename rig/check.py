@@ -12,7 +12,7 @@ import csv
 import pathlib
 
 from .analysis import SAMPLE_RATE_HZ
-from .uart import WINDOW_MARKER, WinLine, expected_occurrences, parse_wins
+from .profiles.train_steps.records import WINDOW as WINDOW_MARKER, WinLine, expected_occurrences, parse_wins
 
 MIN_WINDOWS = 3
 UART_DT_MAX_PCT = 0.1

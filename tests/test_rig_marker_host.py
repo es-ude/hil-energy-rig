@@ -7,7 +7,9 @@ import subprocess
 
 import pytest
 
-from rig.uart import SpecError, parse_banner, parse_wins
+from rig.profiles.train_steps.records import TrainSpec
+from rig.profiles.train_steps.records import parse_wins
+from rig.uart import SpecError, parse_banner
 
 LIB = pathlib.Path(__file__).resolve().parent.parent / "firmware" / "rig_marker"
 PROGRAM = r'''
@@ -105,7 +107,7 @@ def test_boot_and_spec_lines(output):
     assert lines[1] == ("spec,steps_per_window=2,batch=3,config=cfg_x,forward_us=1,idle_ms=2,"
                         "markers=D0:window|D1:forward|D2:backward|D3:optim")
     spec = parse_banner(lines)
-    assert spec.batch == 3 and spec.config == "cfg_x" and spec.markers["optim"] == 3
+    assert TrainSpec.of(spec).batch == 3 and spec.config == "cfg_x" and TrainSpec.of(spec).markers["optim"] == 3
 
 
 def test_win_lines(output):
@@ -133,7 +135,7 @@ def test_extra_boot_without_extra_spec(boot_extra_output):
     assert lines[1] == ("spec,steps_per_window=1,batch=1,config=cfg_b,"
                         "markers=D0:window|D1:forward|D2:backward|D3:optim")
     spec = parse_banner(lines)
-    assert spec.config == "cfg_b" and spec.batch == 1 and spec.phase_us == {}
+    assert spec.config == "cfg_b" and TrainSpec.of(spec).batch == 1 and TrainSpec.of(spec).phase_us == {}
     assert lines[2].endswith(",loss=0.25") and parse_wins(lines)[0].loss == 0.25
 
 
@@ -145,10 +147,10 @@ def test_overlong_spec_does_not_swallow_the_next_record(overlong_output):
     assert [w.nr for w in wins] == [0, 1]
     assert [w.loss for w in wins] == [1.5, None]
     try:
-        spec = parse_banner(overlong_output.splitlines())
+        ts = TrainSpec.of(parse_banner(overlong_output.splitlines()))
     except SpecError:
         return                                          # truncated banner, loudly rejected
-    assert spec.markers == {"window": 0, "forward": 1, "backward": 2, "optim": 3}
+    assert ts.markers == {"window": 0, "forward": 1, "backward": 2, "optim": 3}
 
 
 def test_overlong_win_extra_is_cut_at_a_field_boundary(overlong_win_output):
