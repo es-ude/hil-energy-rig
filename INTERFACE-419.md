@@ -6,23 +6,37 @@ Firmware-Seite, `firmware/rig_selftest.c` setzt sie ein, die Host-Auswertung
 in `rig/analysis.py` (rig-run) loest ihn mit 0,00 % Abweichung bei den
 Phasendauern auf. Stand 2026-09-06, DUT Raspberry Pi Pico 2 (RP2350).
 
-## 1. Marker-GPIOs
+## 1. Kanaele D0..D7
 
-| Pico Pin | GPIO | PPK2 | Semantik |
+Acht gleichwertige Kanaele: Dn liegt auf GPIO `pin_d0 + n` (Default GP2,
+also GP2..GP9 auf Pin 4..7 und 9..12; Pin 8 ist GND). Welcher Kanal was
+bedeutet, sagt die Firmware in der spec-Zeile (`chan=`, §3); der Rig-Kern
+misst jeden Kanal gleich (`channels.csv`), das Profil `train_steps` wertet
+seine vier Rollen aus:
+
+| Pico Pin | GPIO | PPK2 | Rolle (Default) |
 |----------|------|------|----------|
-| 4  | GP2 | D0 | Messfenster: high, solange N Trainingsschritte laufen |
-| 5  | GP3 | D1 | Phase Forward |
-| 6  | GP4 | D2 | Phase Backward |
-| 7  | GP5 | D3 | Phase Optimizer |
+| 4  | GP2 | D0 | `window`: high, solange N Trainingsschritte laufen |
+| 5  | GP3 | D1 | `forward` |
+| 6  | GP4 | D2 | `backward` |
+| 7  | GP5 | D3 | `optim` |
+| 9..12 | GP6..GP9 | D4..D7 | frei: eigene Kanaele ueber `cfg.chan_names[n]` |
 | 3  | GND | GND | |
 | 36 | 3V3 | VCC | Pegelreferenz, **zwingend** |
 
+`rig_init` belegt alle acht GPIOs als Ausgang, low. Jede Rolle kann auf jedem
+Kanal liegen (`d_window` usw.); alle Kanaele laufen ueber denselben
+maskierten Registerschreibzugriff (`rig_chan_set`, `rig_chan_put` fuer
+mehrere im selben Takt). Nur aus der Hauptschleife aufrufen: auf dem RP2040
+ist der Zugriff Lesen-Aendern-Schreiben.
+
 Regeln:
 
-1. **Eine Leitung je Phase, keine Binaerkodierung.** Bei einem 2-Bit-Code
-   wechseln am Uebergang 01->10 beide Bits; die Firmware kann sie nicht in
-   derselben Instruktion setzen, und bei 10 us Sampleraster liest der PPK2
-   irgendwann den Zwischenzustand als Phantomphase.
+1. **Eine Leitung je Phase, keine Binaerkodierung.** `rig_chan_put` kann
+   mehrere Kanaele im selben Takt schalten, eine Phantomphase am Uebergang
+   gibt es damit nicht mehr. Die Regel bleibt trotzdem: der Host rechnet je
+   Kanal (Dauer, Energie, Anzahl), ein Code ueber mehrere Kanaele waere fuer
+   ihn nur Rauschen.
 2. **Marker setzen, bevor die Phase beginnt; loeschen, nachdem sie endet.**
    Der gemessene Versatz zwischen Marker-Flanke und Stromsprung betraegt
    30 us, also drei Samples.
@@ -52,8 +66,17 @@ tolerant: unbekannte Keys werden geloggt statt verworfen, Steuerzeichen
 gefiltert.
 
     boot,<name>,chip=<rp2040|rp2350>,sys_clk_khz=<n>,dwt_cyccnt=<yes|no>[,<extra>]
-    spec,steps_per_window=<N>,batch=<B>,config=<id>[,<extra>],markers=D<w>:window|D<f>:forward|D<b>:backward|D<o>:optim
+    spec,steps_per_window=<N>,batch=<B>,config=<id>,chan=D<n>:<name>|...[,<extra>]
+    err,chan,<pin_d0|range|dup|name>          statt spec, wenn die Kanalbelegung ungueltig ist
     win,<nr>,<steps>,<us>,<cyc>,fwd_cyc=<n>,bwd_cyc=<n>,opt_cyc=<n>,epoch=<e>,step=<s>,loss=<f>[,<extra>]
+
+`chan=` listet jeden benannten Kanal: die vier Rollen und die Namen aus
+`chan_names` (Muster `[A-Za-z][A-Za-z0-9_-]{0,15}`, jeder Kanal und Name
+hoechstens einmal). Es steht vor den Extras, damit eine zu lange Zeile die
+Extras verliert und nie die Kanalbelegung. Firmware vor v0.3.0 sendet
+`markers=` am Zeilenende; der Host liest beides. Bei ungueltiger Belegung
+kommt `err,chan,<grund>` statt der spec-Zeile, kein Pin wird getrieben, der
+Host bricht ab.
 
 `win` wird je Messfenster genau einmal gesendet, in der Idle-Phase danach.
 Die vier Positionsfelder sind seit 2026-09-01 unveraendert; alles danach sind
@@ -76,7 +99,7 @@ entsprechen, sonst bricht rig-run ab.
 
 `firmware/rig_marker/` implementiert das alles; eine Firmware ruft
 `rig_init`, `rig_window_begin/end` (oder `rig_window_end_ex(loss, "acc=6/8")`),
-`rig_phase_begin/end`.
+`rig_phase_begin/end`, fuer eigene Kanaele `rig_chan_set/put`.
 
 ## 4. DWT-Zyklenzaehler
 

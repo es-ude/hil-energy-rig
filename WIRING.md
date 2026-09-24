@@ -90,24 +90,26 @@ Zwei Anmerkungen dazu:
 
 ## 4. Marker -- GP2..GP9 an PPK2 Logic Port D0..D7
 
-| Pico          | PPK2 Logic Port | Bedeutung (rig_marker)          |
+| Pico          | PPK2 Logic Port | Bedeutung (rig_marker-Default)  |
 |---------------|-----------------|---------------------------------|
 | Pin 4  = GP2  | D0              | window                          |
 | Pin 5  = GP3  | D1              | forward                         |
 | Pin 6  = GP4  | D2              | backward                        |
 | Pin 7  = GP5  | D3              | optim                           |
 | Pin 8  = GND  | --              | Masse, NICHT D4 -- nicht mitzaehlen |
-| Pin 9  = GP6  | D4              | run (Run-Modus-Spec)            |
-| Pin 10 = GP7  | D5              | eval (Run-Modus-Spec)           |
-| Pin 11 = GP8  | D6              | reserviert                      |
-| Pin 12 = GP9  | D7              | reserviert                      |
+| Pin 9  = GP6  | D4              | frei (Selbsttest: s4)           |
+| Pin 10 = GP7  | D5              | frei (Selbsttest: s5)           |
+| Pin 11 = GP8  | D6              | frei (Selbsttest: s6)           |
+| Pin 12 = GP9  | D7              | frei (Selbsttest: s7)           |
 | Pin 3  = GND  | GND             |                                 |
 | Pin 36 = 3V3  | VCC             |                                 |
 
 Seit dem 2026-09-15 sind alle vier Rigs so verdrahtet (Registry `wiring = 1`).
-Abnahme: `rigctl selftest <rig>` prueft D0..D3; `rigctl selftest <rig> --hi`
-flasht dieselbe Firmware mit Markern auf GP6..GP9 und prueft D4..D7
-(`rig_selftest-<dut>-hi.elf`, von install.sh gebaut; Handbau: README).
+Abnahme: `rigctl selftest <rig>` prueft in einem Lauf alle acht Kanaele;
+D4..D7 tragen je eine eigene Pulsbreite (1/2/3/4 ms) mit gemeinsamer
+Flanke, ein vertauschter oder toter Draht faellt auf (seit v0.3.0; davor
+getrennt mit `--hi`). Die Spalte "Bedeutung" ist die Default-Belegung von
+`rig_marker`; die Firmware kann jede Rolle auf jeden Kanal legen.
 
 Die Pin-Reihenfolge am Logic-Port steht im Siebdruck direkt neben dem
 Stecker auf dem PPK2 -- vor dem Stecken ablesen.
