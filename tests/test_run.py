@@ -284,3 +284,13 @@ def test_fake_signature_passes_the_selftest_channel_check(job):
     meta = tomllib.loads((job / "results" / "meta.toml").read_text())
     assert meta["channels"]["D7"] == "s7" and meta["markers"] == {
         "window": "D0", "forward": "D1", "backward": "D2", "optim": "D3"}
+
+
+def test_rig_analyze_unknown_profile_and_broken_trace(job, capsys):
+    RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+    assert analyze_main([str(job), "--profile", "nope"]) == 2
+    assert "unknown profile 'nope'" in capsys.readouterr().err
+    import numpy as np
+    np.savez(job / "results" / "trace_1.npz", bits=np.zeros(3, np.uint8))   # no current_uA
+    assert analyze_main([str(job)]) == 1
+    assert "unknown profile" not in capsys.readouterr().err

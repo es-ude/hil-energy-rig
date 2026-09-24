@@ -3,7 +3,7 @@
 Dieser Entwurf ist nicht ausgedacht, sondern gegen eine laufende
 Implementierung ausgemessen: `firmware/rig_marker/` ist die Referenz auf der
 Firmware-Seite, `firmware/rig_selftest.c` setzt sie ein, die Host-Auswertung
-in `rig/analysis.py` (rig-run) loest ihn mit 0,00 % Abweichung bei den
+in `rig/profiles/train_steps/analysis.py` (rig-run, Profil `train_steps`) loest ihn mit 0,00 % Abweichung bei den
 Phasendauern auf. Stand 2026-09-06, DUT Raspberry Pi Pico 2 (RP2350).
 
 ## 1. Kanaele D0..D7

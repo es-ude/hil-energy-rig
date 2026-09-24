@@ -32,17 +32,11 @@ def has_activity(bits: np.ndarray, ch: int) -> bool:
     return len(rise) + len(fall) > 0
 
 
-def any_activity(bits: np.ndarray) -> bool:
-    """An edge on any of D0..D7."""
-    return bool(np.any(np.diff(bits.astype(np.int16)) != 0))
-
-
 def high_intervals(chan: np.ndarray, offset: int = 0) -> list[tuple[int, int]]:
     """(start, end) of complete high phases; clipped ones are dropped."""
     rise, fall = edges(chan)
-    out = []
-    for r in rise:
-        nxt = fall[fall > r]
-        if len(nxt):
-            out.append((offset + int(r), offset + int(nxt[0])))
-    return out
+    # First fall after each rise; linear, the core runs this on all eight
+    # channels of every repeat (a fast channel has 10^5+ pulses).
+    idx = np.searchsorted(fall, rise, side="right")
+    ok = idx < len(fall)
+    return [(offset + int(r), offset + int(f)) for r, f in zip(rise[ok], fall[idx[ok]])]

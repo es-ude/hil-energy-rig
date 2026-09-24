@@ -1,5 +1,7 @@
 """rig-analyze: re-run a job's analysis profile on its stored results (spec §4.5).
-    uv run rig-analyze <job-dir> [--profile NAME]"""
+    uv run rig-analyze <job-dir> [--profile NAME]
+Another profile than the job's adds its files and meta keys; what the first
+profile wrote (e.g. energy.csv) stays."""
 from __future__ import annotations
 
 import argparse
@@ -34,17 +36,24 @@ def main(argv: list[str] | None = None) -> int:
     res = args.job_dir / "results"
     try:
         meta = tomllib.loads((res / "meta.toml").read_text())
-        profile = get_profile(args.profile or meta.get("profile"))
+    except (OSError, ValueError) as e:
+        print(f"rig-analyze: {e}", file=sys.stderr)
+        return 1
+    name = args.profile or meta.get("profile")
+    try:
+        profile = get_profile(name)
+    except KeyError:
+        print(f"unknown profile {name!r}", file=sys.stderr)
+        return 2
+    try:
         cap = load_capture(args.job_dir)
         profile.validate(cap.spec, cap.manifest)
         for w in profile.analyze(cap, meta, _stderr_log()):
             print(f"warning: {w}", file=sys.stderr)
         meta["profile"] = profile.NAME
         write_meta(res / "meta.toml", meta)
-    except KeyError as e:
-        print(f"unknown profile {e}", file=sys.stderr)
-        return 2
-    except (OSError, ValueError, CaptureError, ProfileError, AnalysisError, SpecError) as e:
+    except (OSError, ValueError, KeyError, CaptureError, ProfileError, AnalysisError,
+            SpecError) as e:
         print(f"rig-analyze: {e}", file=sys.stderr)
         return 1
     print(f"{profile.NAME}: {res}")

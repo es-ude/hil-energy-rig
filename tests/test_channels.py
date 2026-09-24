@@ -80,3 +80,18 @@ def test_csv_roundtrip(tmp_path):
     assert p.read_text().splitlines()[0] == ",".join(C.COLUMNS)
     assert back[5]["name"] == "s5" and back[5]["n_high"] == 1
     assert back[-1]["repeat"] == "agg"
+
+
+def test_high_intervals_is_linear_and_matches_the_definition():
+    """searchsorted instead of fall[fall > r] per rise: same pairs, also for a
+    channel that starts high (fall before the first rise) and ends high."""
+    import time
+    from rig.signals import high_intervals
+    ch = np.zeros(20, dtype=np.uint8)
+    ch[0:3] = 1; ch[5:8] = 1; ch[10:11] = 1; ch[15:] = 1
+    assert high_intervals(ch) == [(5, 8), (10, 11)]
+    assert high_intervals(ch, offset=100) == [(105, 108), (110, 111)]
+    fast = np.tile(np.array([0, 1], dtype=np.uint8), 300_000)     # 300k pulses
+    t = time.perf_counter()
+    assert len(high_intervals(fast)) == 299_999
+    assert time.perf_counter() - t < 2.0

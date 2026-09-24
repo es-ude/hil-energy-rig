@@ -72,7 +72,10 @@ Moved to `train_steps.validate`: `steps_per_window == n_steps`, `batch >= 1`.
 Today the core waits for an edge on `window` before the first repeat (#18
 guard). Generic rule: the profile's `trigger(spec)` names the channel; if it
 returns `None`, the lowest named channel is used; with no named channel at
-all the core waits for an edge on any of D0..D7. The timeout and error text
+all (a pure power capture) the core discards one warm-up slice and starts
+without an edge guard -- there is nothing a missing logic VCC could corrupt.
+(Changed after the plan review 2026-09-24; the first draft waited for an
+edge on any channel, which would refuse exactly those jobs.) The timeout and error text
 stay as today (up to one repeat, "check logic-port VCC ...").
 
 ### 3.4 `channels.csv` (new, always written)

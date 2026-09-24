@@ -27,6 +27,11 @@ static int      g_chan_ok;         /* channel map valid: only then are GPIOs dri
  * rejects, never one that swallows the next record. The cut goes back to the
  * last ',' so the line ends after a COMPLETE field: "acc=61/64" cut to
  * "acc=6" would read as a number, not as damage. */
+#define EMIT_MAX 255              /* longest record, CRLF included */
+#define SPEC_FIXED "spec,steps_per_window=%u,batch=%u,config=%s,chan=%s"
+#define SPEC_ARGS(cfg, chan) (unsigned)(cfg)->steps_per_window, (unsigned)(cfg)->batch, \
+                             (cfg)->config_id, (chan)
+
 static void emit(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void emit(const char *fmt, ...) {
     static char buf[256];
@@ -65,7 +70,8 @@ static int name_ok(const char *n) {
 static const char *channel_map(const rig_config_t *cfg, const char *names[8]) {
     const uint8_t d[4] = { cfg->d_window, cfg->d_forward, cfg->d_backward, cfg->d_optim };
     static const char *const role[4] = { "window", "forward", "backward", "optim" };
-    if (cfg->pin_d0 > 22) return "pin_d0";          /* D7 would lie past GP29 */
+    /* GP0/GP1 are the UART; D7 must not lie past GP29. */
+    if (cfg->pin_d0 < 2 || cfg->pin_d0 > 22) return "pin_d0";
     for (int n = 0; n < 8; n++) names[n] = 0;
     for (int i = 0; i < 4; i++) {
         if (d[i] > 7) return "range";
@@ -93,6 +99,18 @@ void rig_init(const rig_config_t *cfg) {
     g_window_nr = 0;
     g_epoch = g_step = 0;
     const char *bad = channel_map(cfg, names);
+    char chan[8 * 20];
+    size_t len = 0;
+    for (int n = 0; !bad && n < 8; n++) {
+        if (!names[n]) continue;
+        int k = snprintf(chan + len, sizeof chan - len, "%sD%d:%s", len ? "|" : "", n, names[n]);
+        if (k > 0) len += (size_t)k;
+    }
+    /* The fixed part of the spec line must fit the record buffer whole: a cut
+     * falls back to the last ',' and would drop the channel map (a long
+     * config_id). extra_spec may be cut, it comes after chan=. */
+    if (!bad && snprintf(NULL, 0, SPEC_FIXED "\r\n", SPEC_ARGS(cfg, chan)) > EMIT_MAX)
+        bad = "long";
     rig_hw_init(cfg);
     g_chan_ok = !bad;
     if (g_chan_ok)
@@ -108,15 +126,7 @@ void rig_init(const rig_config_t *cfg) {
     }
     /* chan= before extra_spec: a spec line cut for length loses the caller's
      * extras, never the channel map the host core relies on. */
-    char chan[8 * 20];
-    size_t len = 0;
-    for (int n = 0; n < 8; n++) {
-        if (!names[n]) continue;
-        int k = snprintf(chan + len, sizeof chan - len, "%sD%d:%s", len ? "|" : "", n, names[n]);
-        if (k > 0) len += (size_t)k;
-    }
-    emit("spec,steps_per_window=%u,batch=%u,config=%s,chan=%s%s%s\r\n",
-         (unsigned)cfg->steps_per_window, (unsigned)cfg->batch, cfg->config_id, chan,
+    emit(SPEC_FIXED "%s%s\r\n", SPEC_ARGS(cfg, chan),
          cfg->extra_spec ? "," : "", cfg->extra_spec ? cfg->extra_spec : "");
 }
 

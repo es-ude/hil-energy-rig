@@ -6,7 +6,7 @@
  *   spec,steps_per_window=<N>,batch=<B>,config=<id>,chan=D<n>:<name>|...[,<extra_spec>]
  *   win,<nr>,<steps>,<us>,<cyc>,fwd_cyc=<n>,bwd_cyc=<n>,opt_cyc=<n>,epoch=<e>,step=<s>,loss=<f>[,<extra>]
  * An invalid channel config gives "err,chan,<reason>" instead of the spec line
- * (reasons: pin_d0, range, dup, name); the host then refuses the job.
+ * (reasons: pin_d0, range, dup, name, long); the host then refuses the job.
  *
  * All eight channels are the same: window, phases and the caller's own
  * channels (chan_names) all go through one masked register write, so any
@@ -42,7 +42,7 @@ typedef struct {
     const char *extra_boot;  /* optional "key=value,..." appended to the boot line, or NULL */
     const char *extra_spec;  /* optional "key=value,..." inserted into the spec line, or NULL */
     uint32_t    sys_clk_khz; /* rig_init calls set_sys_clock_khz(sys_clk_khz, true) if != 0 */
-    uint8_t     pin_d0;      /* GPIO of D0; Dn is pin_d0 + n (<= 22, so D7 <= GP29) */
+    uint8_t     pin_d0;      /* GPIO of D0; Dn is pin_d0 + n; 2..22 (GP0/1 = UART, D7 <= GP29) */
     uint8_t     d_window, d_forward, d_backward, d_optim;          /* PPK2 logic channels */
     const char *chan_names[8]; /* further channels, NULL = unnamed; [A-Za-z][A-Za-z0-9_-]{0,15} */
     uint16_t    steps_per_window;

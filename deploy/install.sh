@@ -118,6 +118,7 @@ if [ -d "$PICO_SDK_PATH" ] && command -v arm-none-eabi-gcc >/dev/null && command
     done
 else
     echo "WARNING: no pico-sdk at $PICO_SDK_PATH or no arm-none-eabi-gcc/cmake: selftest elfs not rebuilt" >&2
+    echo "         elfs from before v0.3.0 have no D4..D7 signature: rigctl selftest fails with 'D4: 0 pulses'" >&2
 fi
 
 step "openocd for the rigd user"

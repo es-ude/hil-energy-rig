@@ -158,7 +158,7 @@ normale Ruhezustand des Chips. GP2..GP9 sind auf allen vier Boards frei.
 4. `uv run python flash.py --probe-serial <probe> --ppk2-serial <ppk2> --power firmware/build-<dut>/rig_selftest.elf` -> Gate 6c (Build je DUT, README "Firmware bauen")
 5. `uv run python uart_collect.py --probe-serial <probe> --ppk2-serial <ppk2> --power` -> Gate 6d
 6. `uv run python smoke_ppk2.py --ppk2-serial <ppk2> --power-on --logic --seconds 3` -> Gate 6e
-7. `rigctl selftest <rig>` und `rigctl selftest <rig> --hi` -> Abnahme D0..D3 und D4..D7
+7. `rigctl selftest <rig>` -> Abnahme aller acht Kanaele D0..D7
 
 Der Pico muss beim Flashen vom PPK2 versorgt sein -- ohne 3,3 V antwortet
 das DUT nicht auf SWD.

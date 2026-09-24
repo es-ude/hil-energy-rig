@@ -144,3 +144,12 @@ def test_clipped_frame_tolerated():
 
 def test_too_few_frames():
     assert any("frames" in p for p in check_selftest(rows(), ENTRY, ch_rows(frames=2)))
+
+
+def test_partial_windows_at_both_ends_are_tolerated():
+    """Complete phase pulses inside the partial windows at both capture ends
+    count, complete windows do not: up to two extra windows' worth (seen on
+    rig-a 2026-09-15: 27 frames, 286 forward pulses)."""
+    assert check_selftest(rows(), ENTRY, ch_rows(frames=27, n={1: 286, 2: 289, 3: 290, 4: 28})) == []
+    assert any("D1" in p for p in check_selftest(rows(), ENTRY, ch_rows(frames=27, n={1: 291})))
+    assert any("D1" in p for p in check_selftest(rows(), ENTRY, ch_rows(frames=27, n={1: 259})))

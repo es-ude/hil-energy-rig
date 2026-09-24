@@ -189,6 +189,8 @@ BAD_CONFIGS = {
     "range": "cfg.d_optim = 9;",
     "pin_d0": "cfg.pin_d0 = 23;",
     "dupname": 'cfg.chan_names[6] = "s4";',
+    "pin_d0_uart": "cfg.pin_d0 = 1;",
+    "long": 'cfg.config_id = "' + "c" * 200 + '";',
 }
 
 
@@ -216,7 +218,8 @@ def test_bad_config_emits_err_instead_of_spec_and_drives_no_pin(tmp_path, bad):
     out = build_and_run(tmp_path, bad, prog, env={**os.environ, "RIG_HOST_TRACE": "1"})
     lines = out.splitlines()
     assert not any(l.startswith("spec,") for l in lines)
-    assert f"err,chan,{bad.replace('dupname', 'dup')}" in lines
+    reason = {"dupname": "dup", "pin_d0_uart": "pin_d0"}.get(bad, bad)
+    assert f"err,chan,{reason}" in lines
     assert not any(l.startswith("chan,") for l in lines)
     with pytest.raises(SpecError, match="spec"):
         parse_banner(lines)

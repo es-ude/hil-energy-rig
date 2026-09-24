@@ -237,7 +237,8 @@ also 0,01 % nicht zugeordnet.
 **Zaehlung bis 2026-09-01 (measure.py) war 9 statt 10 fuer forward und
 optimizer.** Die erste Forward-Phase beginnt exakt auf der Fensterflanke, die
 letzte Optimizer-Phase endet darauf; `np.diff` ueber den Fensterausschnitt
-sieht diese Flanken nicht, und beide Phasen fielen heraus. `rig.analysis`
+sieht diese Flanken nicht, und beide Phasen fielen heraus. Die Analyse (heute
+`rig.profiles.train_steps.analysis`)
 nimmt seit dem Spooler-Umbau ein Sample Kontext auf jeder Seite mit und zaehlt
 alle 10 -- so, wie die Firmware sie erzeugt (`STEPS_PER_WINDOW = 10`, jeder
 Step alle drei Phasen). Die Tabelle oben zeigt die korrigierten N.

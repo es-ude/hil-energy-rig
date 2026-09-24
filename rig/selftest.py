@@ -87,9 +87,12 @@ def check_channels(channel_rows: list[dict]) -> list[str]:
         for c, (per, _) in EXPECTED_CHANNELS.items():
             row = by_ch.get(f"D{c}", {})
             n = int(_num(row.get("n_high")) or 0)
-            if not (frames - 1) * per <= n <= (frames + 1) * per:
-                problems.append(f"repeat {rep}: D{c}: {n} pulses, expected {frames * per} "
-                                f"(+-{per}) -- wire swapped or dead?")
+            # Complete pulses in the partial frames at both capture ends count,
+            # complete frames do not (frames = complete D0 windows): up to two
+            # extra frames' worth; one frame's signature may be clipped.
+            if not (frames - 1) * per <= n <= (frames + 2) * per:
+                problems.append(f"repeat {rep}: D{c}: {n} pulses, expected "
+                                f"{(frames - 1) * per}..{(frames + 2) * per} -- wire swapped or dead?")
             t = _num(row.get("t_high_us"))
             if t is not None:
                 widths[c].append(t)
