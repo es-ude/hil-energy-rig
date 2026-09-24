@@ -25,9 +25,6 @@ target_link_libraries(rig_selftest pico_stdlib rig_marker)
 # Rechentyp des Messpunkts: -DRIG_WORK_INT=1 baut die Integer-Variante.
 set(RIG_WORK_INT 0 CACHE STRING "1 = Integer-Arbeit statt Float")
 target_compile_definitions(rig_selftest PRIVATE RIG_WORK_INT=${RIG_WORK_INT})
-# Verdrahtungsabnahme der oberen Kanaele: -DRIG_SELFTEST_HI=1 -> GP6..GP9 auf D4..D7.
-set(RIG_SELFTEST_HI 0 CACHE STRING "1 = Marker auf GP6..GP9 -> D4..D7")
-target_compile_definitions(rig_selftest PRIVATE RIG_SELFTEST_HI=${RIG_SELFTEST_HI})
 
 pico_enable_stdio_usb(rig_selftest 0)
 pico_enable_stdio_uart(rig_selftest 0)

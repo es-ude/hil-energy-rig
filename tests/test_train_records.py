@@ -107,3 +107,9 @@ def test_phase_cycles_without_extras_gives_window_only():
     cyc = phase_cycles([WinLine(1, 10, 50038, 7505710, {})], 10, 1,
                        {"window": 0, "forward": 1})
     assert cyc == {"window": 7505710.0}
+
+
+def test_trainspec_ignores_channels_that_are_not_its_roles():
+    t = TrainSpec.of(parse_banner([BOOT, "spec,steps_per_window=10,"
+                                         "chan=D0:window|D1:forward|D4:s4|D6:dataload"]))
+    assert t.markers == {"window": 0, "forward": 1}

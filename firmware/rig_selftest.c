@@ -1,18 +1,22 @@
 /*
  * rig_selftest -- validiert das Energie-Messrig gegen bekannte Referenzwerte.
  *
- * Vier Kanaele auf den PPK2-Logic-Port:
+ * Alle acht Kanaele des PPK2-Logic-Ports, jeder mit eigener Signatur, damit
+ * ein vertauschter oder toter Draht auffaellt:
  *
  *   GP2 -> D0   Messfenster: umschliesst N identische "Trainingsschritte"
- *   GP3 -> D1   Phase Forward
- *   GP4 -> D2   Phase Backward
- *   GP5 -> D3   Phase Optimizer
+ *   GP3 -> D1   Phase Forward    (10x 2000 us je Fenster)
+ *   GP4 -> D2   Phase Backward   (10x 2500 us)
+ *   GP5 -> D3   Phase Optimizer  (10x  500 us)
+ *   GP6..GP9 -> D4..D7   s4..s7: in der Pause 5 ms nach dem Fenster steigen
+ *               alle vier mit EINEM Registerschreibzugriff, fallen nach
+ *               1/2/3/4 ms. Ausserhalb des Fensters: E_step bleibt gleich.
  *
  * Zeitstruktur (die Zahlen sind die Referenzwahrheit, gegen die der Host
  * seine Auswertung prueft):
  *
  *   |<---------------- Fenster 50 ms, GP2 high ---------------->|<- 50 ms ->|
- *   [ Step 0 ][ Step 1 ] ...  [ Step 9 ]                           idle
+ *   [ Step 0 ][ Step 1 ] ...  [ Step 9 ]                         idle + s4..s7
  *     Step = Forward 2000 us + Backward 2500 us + Optimizer 500 us = 5 ms
  *
  * Ergibt 10 Hz Fensterrate und 10 Steps je Fenster.
@@ -83,14 +87,18 @@ static void work_int(absolute_time_t end) {    /* Integer -- deutlich guenstiger
 #define WORK_NAME "float32"
 #endif
 
-/* Obere Logic-Kanaele abnehmen: -DRIG_SELFTEST_HI=1 legt die vier Marker auf
- * GP6..GP9 -> D4..D7 statt GP2..GP5 -> D0..D3. Gleiche Firmware, gleiche
- * Sollwerte, gleiche config_id; der Host nimmt die Kanalnummern aus der
- * spec-Zeile. So wird die zweite Haelfte der Verdrahtung (Pins 9-12, Pin 8
- * ist GND) mit `rigctl selftest <rig> --elf` genauso geprueft wie die erste. */
-#ifndef RIG_SELFTEST_HI
-#define RIG_SELFTEST_HI 0
-#endif
+/* Signatur auf D4..D7 (spec 2026-09-24 §6.1), in der Pause nach dem Fenster. */
+#define SIG_DELAY_MS 5
+#define SIG_CHANNELS 0xF0u        /* D4..D7 */
+
+static void signature(void) {
+    sleep_ms(SIG_DELAY_MS);
+    rig_chan_put(SIG_CHANNELS, SIG_CHANNELS);    /* gemeinsame Flanke */
+    for (uint8_t ch = 4; ch <= 7; ch++) {        /* D4 1 ms ... D7 4 ms */
+        sleep_ms(1);
+        rig_chan_set(ch, 0);
+    }
+}
 
 /* Marker setzen, bis zum Ablauf der Zeit arbeiten, Marker loeschen.
  * Zeitgebunden, nicht iterationsgebunden -- damit die Phasendauern auf
@@ -110,10 +118,8 @@ int main(void) {
     cfg.extra_spec = SPEC_EXTRA;
     cfg.steps_per_window = STEPS_PER_WINDOW;
     cfg.batch = 1;              /* ein Optimizer-Schritt je Forward/Backward */
-#if RIG_SELFTEST_HI
-    cfg.pin_window = 6; cfg.pin_forward = 7; cfg.pin_backward = 8; cfg.pin_optim = 9;
-    cfg.d_window = 4;   cfg.d_forward = 5;   cfg.d_backward = 6;   cfg.d_optim = 7;
-#endif
+    cfg.chan_names[4] = "s4"; cfg.chan_names[5] = "s5";
+    cfg.chan_names[6] = "s6"; cfg.chan_names[7] = "s7";
     rig_init(&cfg);
 
     uint32_t window = 0;
@@ -127,6 +133,7 @@ int main(void) {
             phase(RIG_OPTIM,    OPTIM_US,    WORK_FN);
         }
         rig_window_end(NAN);    /* der Selbsttest hat keinen Loss */
-        sleep_ms(IDLE_MS);
+        signature();            /* SIG_DELAY_MS + 4 ms der Pause */
+        sleep_ms(IDLE_MS - SIG_DELAY_MS - 4);
     }
 }

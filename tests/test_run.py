@@ -14,7 +14,7 @@ from rig.registry import RigEntry, parse_registry
 from rig.profiles.train_steps.energy import read_energy_csv
 
 ENTRY = RigEntry("rig-f", "rp2350", "P", "K", 1,
-                 {"d0": "GP2", "d1": "GP3", "d2": "GP4", "d3": "GP5"}, backend="fake")
+                 {f"d{n}": f"GP{n + 2}" for n in range(8)}, backend="fake")
 REG = '''
 [rig-f]
 dut = "rp2350"
@@ -269,3 +269,18 @@ def test_rig_analyze_reproduces_energy_csv(job):
     for a, b in zip(after, before):
         if b["e_uJ"] != "":
             assert a["e_uJ"] == pytest.approx(b["e_uJ"], rel=1e-6)
+
+
+def test_fake_signature_passes_the_selftest_channel_check(job):
+    """synth's D4..D7 signature through the real core: channels.csv from a
+    run_job satisfies check_channels, and names s4..s7 reach meta.toml."""
+    from rig.selftest import check_channels
+    m = (job / "manifest.toml").read_text().replace("seconds_per_repeat = 0.35",
+                                                    "seconds_per_repeat = 0.6")
+    (job / "manifest.toml").write_text(m)
+    RUN.run_job(ENTRY, job, FakeBackend(), logging.getLogger("t"))
+    rows = read_channels_csv(job / "results" / "channels.csv")
+    assert check_channels(rows) == []
+    meta = tomllib.loads((job / "results" / "meta.toml").read_text())
+    assert meta["channels"]["D7"] == "s7" and meta["markers"] == {
+        "window": "D0", "forward": "D1", "backward": "D2", "optim": "D3"}

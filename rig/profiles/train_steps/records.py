@@ -8,6 +8,7 @@ import math
 from ...uart import FirmwareSpec, SpecError, _kv, parse_tolerant
 
 WINDOW = "window"
+ROLES = (WINDOW, "forward", "backward", "optim")
 PHASE_CYC_KEYS = {"forward": "fwd_cyc", "backward": "bwd_cyc", "optim": "opt_cyc"}
 
 
@@ -21,7 +22,9 @@ class TrainSpec:
 
     @classmethod
     def of(cls, spec: FirmwareSpec) -> "TrainSpec":
-        markers = {name: n for n, name in spec.channels.items()}
+        # Only the profile's own roles; any other named channel belongs to the
+        # core (channels.csv) and is not a training phase.
+        markers = {name: n for n, name in spec.channels.items() if name in ROLES}
         if WINDOW not in markers:
             raise SpecError(f"train_steps needs a '{WINDOW}' channel, firmware names "
                             f"{sorted(markers) or 'none'}")

@@ -1,5 +1,6 @@
 import os
 import pathlib
+import sys
 import pwd
 
 import numpy as np
@@ -119,6 +120,16 @@ def _write_energy_csv(path: pathlib.Path, repeats=2):
                               for i in range(repeats)])
 
 
+def _write_channels_csv(path: pathlib.Path, repeats=2):
+    """channels.csv of the same synthetic trace: D0..D7 signatures (synth)."""
+    from rig.channels import aggregate_rows, channel_rows, write_channels_csv
+    from rig.synth import NAMES
+    cur, bits = build_period()
+    cur, bits = np.tile(cur, 4), np.tile(bits, 4)
+    rows = [r for i in range(repeats) for r in channel_rows(cur, bits, NAMES, i)]
+    write_channels_csv(path, rows + aggregate_rows(rows))
+
+
 def _fake_daemon(spool: Spool, ok=True):
     """One spool transition per (monkeypatched) sleep: claim, then finish."""
     def step(_seconds):
@@ -127,6 +138,7 @@ def _fake_daemon(spool: Spool, ok=True):
         elif running := spool.running_jobs():
             if ok:
                 _write_energy_csv(running[0].path / "results" / "energy.csv")
+                _write_channels_csv(running[0].path / "results" / "channels.csv")
             spool.finish("rig-f", running[0].job_id, ok, None if ok else "flash failed")
     return step
 
@@ -205,7 +217,7 @@ def test_status_labels_failed_jobs_as_error(env, capsys):
 
 
 def test_selftest_default_elf_is_per_dut(env, tmp_path, capsys, monkeypatch):
-    """No --elf: rig_selftest-<dut>.elf from the build dir, -hi with --hi. A bare
+    """No --elf: rig_selftest-<dut>.elf from the build dir. A bare
     rig_selftest.elf is not accepted (two DUT types share the bench); the error
     names what was looked for, a run prints which elf it flashes."""
     build = tmp_path / "build"
@@ -224,12 +236,6 @@ def test_selftest_default_elf_is_per_dut(env, tmp_path, capsys, monkeypatch):
     assert "selftest elf " in out and "v0.2.9 2026-09-15T12:00:00" in out
     jid = out.split("selftest job ")[1].split()[0]
     assert (env.done / jid / "rig_selftest.elf").read_bytes() == b"\x7fELF2"
-    assert ctl.main(["selftest", "rig-f", "--hi"]) == 2
-    assert "rig_selftest-rp2350-hi.elf" in capsys.readouterr().err
-    (build / "rig_selftest-rp2350-hi.elf").write_bytes(b"\x7fELF3")
-    assert ctl.main(["selftest", "rig-f", "--repeats", "2", "--hi"]) == 0
-    jid = capsys.readouterr().out.split("selftest job ")[1].split()[0]
-    assert (env.done / jid / "rig_selftest.elf").read_bytes() == b"\x7fELF3"
 
 
 def test_spool_permission_error_is_a_message_not_a_traceback(env, capsys):
@@ -312,3 +318,22 @@ def test_check_dispatches_on_profile_none(env, capsys):
     rows = channel_rows(cur, bits, {}, 0)
     write_channels_csv(d / "results" / "channels.csv", rows + aggregate_rows(rows))
     assert ctl.main(["check", jid]) == 0
+
+
+def test_selftest_fails_on_a_swapped_wire(env, tmp_path, capsys, monkeypatch):
+    """channels.csv decides too: D5 and D6 swapped -> FAILED naming both."""
+    orig = _write_channels_csv
+
+    def swapped(path, repeats=2):
+        orig(path, repeats)
+        text = path.read_text().splitlines()
+        rows = [l.split(",") for l in text]
+        for r in rows[1:]:
+            if r[2] in ("D5", "D6"):
+                r[6] = {"D5": "3000.0", "D6": "2000.0"}[r[2]]
+        path.write_text("\n".join(",".join(r) for r in rows) + "\n")
+    monkeypatch.setattr(sys.modules[__name__], "_write_channels_csv", swapped)
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--repeats", "2"]) == 1
+    out = capsys.readouterr().out
+    assert "FAILED" in out and "D5" in out and "D6" in out

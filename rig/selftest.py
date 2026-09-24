@@ -19,10 +19,21 @@ T_TOL_PCT = 1.0
 # 0.03-0.05 % on the Pico 2 (2026-09-06), 0.18-0.20 % on the Pico / RP2040
 # (2026-09-15, random between repeats, no warm-up trend).
 SPREAD_TOL_PCT = 0.1
+# Per channel: pulses per frame and median pulse width in us (None: checked
+# via energy.csv above). Every channel has its own signature (spec §6.1), so a
+# swapped or dead wire on any of D0..D7 fails.
+EXPECTED_CHANNELS = {0: (1, None), 1: (STEPS_PER_WINDOW, None), 2: (STEPS_PER_WINDOW, None),
+                     3: (STEPS_PER_WINDOW, None), 4: (1, 1000.0), 5: (1, 2000.0),
+                     6: (1, 3000.0), 7: (1, 4000.0)}
+WIDTH_TOL_PCT = 1.0
+WIDTH_TOL_MIN_US = 20.0       # two samples at 100 kHz
+MIN_FRAMES = 3
+COMMON_EDGE_US = 10.0         # one sample: D4..D7 rise in one register write
 
 
-def check_selftest(rows: list[dict], entry: RigEntry) -> list[str]:
-    problems: list[str] = []
+def check_selftest(rows: list[dict], entry: RigEntry,
+                   channel_rows: list[dict]) -> list[str]:
+    problems: list[str] = check_channels(channel_rows)
     reps = [r for r in rows if r["repeat"] != "agg"]
     for phase, exp in EXPECTED_T_US.items():
         ts = [float(r["t_us"]) for r in reps if r["phase"] == phase and r["t_us"] != ""]
@@ -51,6 +62,50 @@ def check_selftest(rows: list[dict], entry: RigEntry) -> list[str]:
         lo, hi = entry.selftest_e_step_uJ
         if not lo <= med <= hi:
             problems.append(f"E_step {med:.2f} uJ outside band [{lo}, {hi}] uJ")
+    return problems
+
+
+def _num(v) -> float | None:
+    return None if v == "" or v is None else float(v)
+
+
+def check_channels(channel_rows: list[dict]) -> list[str]:
+    """channels.csv against the D0..D7 signatures: pulse counts per frame,
+    D4..D7 widths, and D4..D7 rising in the same sample."""
+    problems: list[str] = []
+    reps = sorted({r["repeat"] for r in channel_rows if r["repeat"] != "agg"})
+    if not reps:
+        return ["channels.csv has no repeat rows"]
+    widths: dict[int, list[float]] = {c: [] for c in EXPECTED_CHANNELS}
+    for rep in reps:
+        by_ch = {r["ch"]: r for r in channel_rows if r["repeat"] == rep}
+        frames = int(_num(by_ch.get("D0", {}).get("n_high")) or 0)
+        if frames < MIN_FRAMES:
+            problems.append(f"repeat {rep}: {frames} complete frames on D0, need >= {MIN_FRAMES}")
+            continue
+        rises = []
+        for c, (per, _) in EXPECTED_CHANNELS.items():
+            row = by_ch.get(f"D{c}", {})
+            n = int(_num(row.get("n_high")) or 0)
+            if not (frames - 1) * per <= n <= (frames + 1) * per:
+                problems.append(f"repeat {rep}: D{c}: {n} pulses, expected {frames * per} "
+                                f"(+-{per}) -- wire swapped or dead?")
+            t = _num(row.get("t_high_us"))
+            if t is not None:
+                widths[c].append(t)
+            if c >= 4:
+                rises.append(_num(row.get("t_first_rise_us")))
+        if None not in rises and max(rises) - min(rises) > COMMON_EDGE_US:
+            problems.append(f"repeat {rep}: D4..D7 have no common edge (first rises "
+                            + ", ".join(f"{x:.0f}" for x in rises) + " us)")
+    for c, (_, exp) in EXPECTED_CHANNELS.items():
+        if exp is None or not widths[c]:
+            continue
+        t = statistics.median(widths[c])
+        tol = max(exp * WIDTH_TOL_PCT / 100, WIDTH_TOL_MIN_US)
+        if abs(t - exp) > tol:
+            problems.append(f"D{c}: pulse {t:.0f} us, expected {exp:.0f} us (+-{tol:.0f} us) "
+                            "-- wire swapped or dead?")
     return problems
 
 
