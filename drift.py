@@ -19,7 +19,8 @@ import time
 import numpy as np
 import serial
 
-from rig import analysis, devices, ppk2
+from rig import devices, ppk2
+from rig import signals
 from rig.logging_setup import LOG_DIR, setup, stamp
 
 # Kanalbelegung der Selbsttest-Firmware (siehe README, Abschnitt Phasen-Split).
@@ -71,21 +72,21 @@ def main() -> int:
         while time.monotonic() < t_end:
             cur, bits = rig.collect(args.window)
             t = time.monotonic() - t0
-            wins = analysis.find_windows(bits, MARKER_WINDOW_CH)
+            wins = signals.find_windows(bits, MARKER_WINDOW_CH)
             row = {"t_s": round(t, 1),
                    "i_mean_uA": round(float(cur.mean()), 2) if len(cur) else float("nan"),
                    "windows": len(wins), "samples": len(cur)}
             if wins:
-                e = [analysis.energy_mJ(cur[a:b]) for a, b in wins]
+                e = [signals.energy_mJ(cur[a:b]) for a, b in wins]
                 row["e_window_mJ"] = round(statistics.median(e), 6)
                 row["e_step_uJ"] = round(statistics.median(e) / 10 * 1e3, 4)
                 for ph, ch in MARKER_PHASE_CHS.items():
                     good = []
                     for a, b in wins:
-                        iv = analysis.phase_intervals(bits, ch, a, b)
+                        iv = signals.phase_intervals(bits, ch, a, b)
                         if iv:
                             good.append(statistics.median(
-                                [analysis.energy_mJ(cur[lo:hi]) for lo, hi in iv]))
+                                [signals.energy_mJ(cur[lo:hi]) for lo, hi in iv]))
                     row[f"{ph}_e_uJ"] = (round(statistics.median(good) * 1e3, 4)
                                          if good else float("nan"))
             else:
