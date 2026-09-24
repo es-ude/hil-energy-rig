@@ -18,7 +18,7 @@
 - Manifest `[measurement] profile` ∈ {`train_steps`, `none`}, default `train_steps`; `n_steps` optional in the parser, required by `train_steps`.
 - Memory: never more than one repeat's samples in memory in core or profile.
 - Old elfs (`markers=`) and old bundles (no `profile`) run unchanged; old finished jobs are checked as `train_steps`.
-- Firmware: `pin_window/pin_forward/pin_backward/pin_optim` removed; `pin_d0` default 2; `rig_chan_set`, `rig_chan_put`; spec line `chan=`; invalid config → `err,chan,<reason>` instead of the spec line.
+- Firmware: `pin_window/pin_forward/pin_backward/pin_optim` removed; `pin_d0` default 2, must be <= 22; `rig_chan_set`, `rig_chan_put`; spec line `chan=`; invalid config → `err,chan,<reason>` instead of the spec line.
 - Selftest: D4..D7 named `s4..s7`, pulses 1/2/3/4 ms, common rise; `RIG_SELFTEST_HI`, `-hi` elfs, `--hi` removed.
 - Version 0.3.0. Code comments follow the file's language (German in older modules, English in newer ones).
 - Run the full suite with `uv run pytest -q` after every task; it must stay green.
@@ -608,7 +608,7 @@ def read_uart_lines(path: pathlib.Path) -> dict[str, list[str]]:
     with path.open(newline="") as fh:
         for row in csv.DictReader(fh):
             line, label = row.get("line"), row.get("repeat")
-            if isinstance(line, str) and isinstance(label, str):
+            if isinstance(line, str) and isinstance(label, str) and line.strip():
                 out.setdefault(label, []).append(line)
     return out
 
@@ -760,7 +760,7 @@ def check(res_dir: pathlib.Path, meta: dict) -> list[str]:
 
 *`run.py` core flow* (replaces steps 4-7 of `run_job`; everything before `meter.start()` stays except the checks):
 1. After `parse_banner`: `profile = get_profile(manifest.profile)`; `check_spec(spec, manifest, entry)` (core part: chip, clk, config, wiring of every `spec.channels` entry, message `firmware names D{n} ({name}) but rig ... has no D{n} wired (logic_map)`); `profile.validate(spec, manifest)`; `meta.update(chip=..., sys_clk_khz=..., dwt_cyccnt=..., firmware=spec.name, config=spec.config, profile=profile.NAME, channels={f"D{n}": v for n, v in sorted(spec.channels.items())})`. `meta["n_steps"]` only when not None.
-2. Trigger: `trg = profile.trigger(spec)`; if None: `trg = min(spec.channels) if spec.channels else None`. Warm-up loop: `active = has_activity(bits, trg) if trg is not None else any_activity(bits)`; error text `f"{'D%d' % trg if trg is not None else 'no logic channel'} shows no edges within {waited:.2g} s: check logic-port VCC (pin 36 -> PPK2 VCC), or the trigger channel is quiet longer than one repeat ({manifest.seconds_per_repeat} s)"`.
+2. Trigger: `trg = profile.trigger(spec)`; if None: `trg = min(spec.channels) if spec.channels else None`. With `trg is None` (no named channel at all: a pure power capture) the core collects one `WARMUP_S` slice, discards it and starts without an edge guard. Otherwise the warm-up loop: `active = has_activity(bits, trg)`; error text `f"D{trg} shows no edges within {waited:.2g} s: check logic-port VCC (pin 36 -> PPK2 VCC), or the trigger channel is quiet longer than one repeat ({manifest.seconds_per_repeat} s)"`.
 3. Per repeat: `cur, bits = meter.collect(...)`, `lines = uart.stop()`, `write_trace(...)`, `ch_rows += channel_rows(cur, bits, spec.channels, rep)`, `keep(str(rep), lines, ...)`, log `repeat %d: %d samples, E=%.3f uJ`. No analysis in the loop; `cur`/`bits` go out of scope each iteration.
 4. After the `with` (power off) and the `finally` that writes `uart.csv`: `write_channels_csv(res_dir / "channels.csv", ch_rows + aggregate_rows(ch_rows))`; `meta["finished"] = _now()`; `write_meta(...)` (generic, BEFORE the profile so a failing profile leaves it); then `for w in profile.analyze(Capture(spec, manifest, res_dir, manifest.repeats), meta): log.warning("%s", w)`; `write_meta(...)` again with the profile's additions.
 5. `main`: add `ProfileError`, `CaptureError` to the handled errors (both are RuntimeError; keep the comment accurate). Remove `analysis.AnalysisError` import path → `from .profiles.train_steps.analysis import AnalysisError`.
@@ -893,7 +893,7 @@ def test_bad_config_emits_err_instead_of_spec(tmp_path, bad):
 
 - [ ] **Step 2:** run → FAIL.
 - [ ] **Step 3: implement.** `rig_marker.c`:
-  - `rig_init`: copy cfg; build `names[8]` from `d_*` markers + `chan_names`; validate (channel ≤ 7, no double use, name pattern `[A-Za-z][A-Za-z0-9_-]{0,15}` checked by a small loop); on failure `emit("err,chan,%s\r\n", reason)` after the boot line and return without the spec line (channels are still initialised low so the pins are defined). Otherwise `rig_hw_chan_init(cfg->pin_d0)`, boot line, spec line with `chan=` built into a local `char chan[160]` via `snprintf` loop over n = 0..7.
+  - `rig_init`: copy cfg; build `names[8]` from `d_*` markers + `chan_names`; validate (`pin_d0 <= 22` so D7 <= GP29, else reason `pin_d0`; channel ≤ 7, else `range`; a channel used by two markers or by a marker AND a non-NULL `chan_names[n]`, or the same name twice, is reason `dup`; name pattern `[A-Za-z][A-Za-z0-9_-]{0,15}` checked by a small loop); on failure `emit("err,chan,%s\r\n", reason)` after the boot line and return without the spec line (channels are still initialised low so the pins are defined). Otherwise `rig_hw_chan_init(cfg->pin_d0)`, boot line, spec line with `chan=` built into a local `char chan[160]` via `snprintf` loop over n = 0..7.
   - `rig_chan_put(mask, value)` → `rig_hw_chan_put(mask, value)`; `rig_chan_set(ch, level)` → `rig_chan_put(1u << ch, level ? 1u << ch : 0)` for ch ≤ 7, else ignored.
   - window/phase functions call `rig_chan_set(g_cfg.d_window, ...)` / `rig_chan_set(d_of(p), ...)`; `g_pin[]` becomes `g_d[]`.
   - `rig_hw_pico.c`: `rig_hw_chan_init(pin_d0)`: `uint32_t m = 0xFFu << pin_d0; gpio_init_mask(m); gpio_set_dir_out_masked(m); gpio_clr_mask(m);` ; `rig_hw_chan_put`: `gpio_put_masked((uint32_t)mask << g_pin_d0, (uint32_t)value << g_pin_d0);` (`g_pin_d0` static). Comment: one register write, not ISR/multicore-safe on RP2040 (read-modify-write).
