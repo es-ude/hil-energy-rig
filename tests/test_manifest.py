@@ -40,7 +40,7 @@ def test_rig_id_and_seconds():
     assert m.rig_id == "rig-a" and m.seconds_per_repeat == 1.5
 
 
-@pytest.mark.parametrize("line", ["elf ", "git_sha", "config_id", "dut", "n_steps", "repeats", "timeout_s"])
+@pytest.mark.parametrize("line", ["elf ", "git_sha", "config_id", "dut", "repeats", "timeout_s"])
 def test_missing_mandatory(line):
     text = "\n".join(l for l in GOOD.splitlines() if not l.startswith(line))
     with pytest.raises(ManifestError, match=line.strip()):
@@ -125,3 +125,14 @@ def test_bundle_rejects_reserved_names(tmp_path, name):
 def test_load_manifest_missing(tmp_path):
     with pytest.raises(ManifestError, match="manifest.toml"):
         load_manifest(tmp_path)
+
+
+def test_n_steps_optional_and_profile_default():
+    m = parse_manifest("\n".join(l for l in GOOD.splitlines() if not l.startswith("n_steps")))
+    assert m.n_steps is None and m.profile == "train_steps"
+
+
+def test_profile_none_and_unknown():
+    assert parse_manifest(GOOD.replace("[measurement]", '[measurement]\nprofile = "none"')).profile == "none"
+    with pytest.raises(ManifestError, match="profile"):
+        parse_manifest(GOOD.replace("[measurement]", '[measurement]\nprofile = "bogus"'))

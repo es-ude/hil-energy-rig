@@ -15,6 +15,7 @@ dependencies = [
 rigd = "rig.daemon:main"
 rigctl = "rig.ctl:main"
 rig-run = "rig.run:main"
+rig-analyze = "rig.analyze:main"
 
 [build-system]
 requires = ["hatchling"]

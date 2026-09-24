@@ -11,12 +11,12 @@ import sys
 import time
 import tomllib
 
-from .check import check_job, read_uart_csv
+from .profiles import get_profile
 from . import version
 from .config import ConfigError, load_config
 from .manifest import ManifestError, validate_bundle
 from .registry import RegistryError, load_registry
-from .results import read_energy_csv
+from .profiles.train_steps.energy import read_energy_csv
 from .selftest import check_selftest, write_selftest_bundle
 from .spool import ERROR_FILE, Spool, SpoolError
 
@@ -178,10 +178,9 @@ def cmd_check(args, cfg, spool) -> int:
         return 1
     res = info.path / "results"
     try:
-        rows = read_energy_csv(res / "energy.csv")
         meta = tomllib.loads((res / "meta.toml").read_text())
-        wins = read_uart_csv(res / "uart.csv") if (res / "uart.csv").exists() else {}
-        problems = check_job(rows, meta, wins)
+        # Jobs from before profiles (v0.3.0) have none recorded: train_steps.
+        problems = get_profile(meta.get("profile")).check(res, meta)
     except (OSError, csv.Error, ValueError, TypeError, KeyError) as e:
         # A corrupt results file is a message, not a traceback: an empty repeat cell
         # makes check_job's sorted() raise TypeError, a truncated line csv.Error.

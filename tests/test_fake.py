@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from rig.profiles.train_steps.records import TrainSpec, parse_wins, phase_cycles
-from rig import analysis as A
+from rig.profiles.train_steps import analysis as A
 from rig.backends import FlashError, get_backend
 from rig.fake import FakeBackend
 from rig.registry import RigEntry
@@ -92,7 +92,7 @@ def test_off_log_written(_mode):
 
 
 def test_fake_batch_eight_structure(monkeypatch):
-    from rig import analysis as A
+    from rig.profiles.train_steps import analysis as A
     from rig.fake import FakeBackend
     from rig.registry import RigEntry
     from rig.uart import parse_banner

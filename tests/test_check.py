@@ -1,4 +1,4 @@
-from rig.check import check_job, read_uart_csv
+from rig.profiles.train_steps.check import check_job, read_uart_csv
 from rig.profiles.train_steps.records import WinLine
 
 META = {"markers": {"window": "D0", "forward": "D1", "backward": "D2", "optim": "D3"},

@@ -5,9 +5,10 @@ import pwd
 import numpy as np
 import pytest
 
-from rig import analysis as A
+from rig.profiles.train_steps import analysis as A
 from rig import ctl
 from rig import results as R
+from rig.profiles.train_steps import energy as E
 from rig.spool import Spool, read_job
 from rig.synth import MARKERS, build_period
 
@@ -114,7 +115,7 @@ def _write_energy_csv(path: pathlib.Path, repeats=2):
     bits = np.concatenate([idle, bits])
     cur, bits = np.tile(cur, 3), np.tile(bits, 3)
     path.parent.mkdir(parents=True, exist_ok=True)
-    R.write_energy_csv(path, [A.analyze_repeat(cur, bits, MARKERS, 10, i, 50000)
+    E.write_energy_csv(path, [A.analyze_repeat(cur, bits, MARKERS, 10, i, 50000)
                               for i in range(repeats)])
 
 
@@ -294,3 +295,20 @@ def test_check_on_corrupt_results_is_a_message_not_a_traceback(env, capsys):
     (d / "results" / "uart.csv").write_text('repeat,line\n0,"win,0,10,1,2"\n0\n')
     assert ctl.main(["check", jid]) == 1
     assert "cannot read results" in capsys.readouterr().err
+
+
+def test_check_dispatches_on_profile_none(env, capsys):
+    """profile none: only channels.csv is judged; no energy.csv needed."""
+    from rig.channels import aggregate_rows, channel_rows, write_channels_csv
+    ctl.main(["submit", str(bundle(env))])
+    jid = capsys.readouterr().out.strip()
+    env.claim(jid, "rig-f", wiring=1)
+    d = env.finish("rig-f", jid, ok=True)
+    (d / "results").mkdir(exist_ok=True)
+    (d / "results" / "meta.toml").write_text('profile = "none"\n')
+    assert ctl.main(["check", jid]) == 1
+    assert "channels.csv missing" in capsys.readouterr().out
+    cur, bits = build_period()
+    rows = channel_rows(cur, bits, {}, 0)
+    write_channels_csv(d / "results" / "channels.csv", rows + aggregate_rows(rows))
+    assert ctl.main(["check", jid]) == 0

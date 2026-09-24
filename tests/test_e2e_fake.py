@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from rig.results import read_energy_csv
+from rig.profiles.train_steps.energy import read_energy_csv
 
 REG = '''
 [rig-f]

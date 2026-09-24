@@ -10,18 +10,21 @@ import datetime as dt
 import logging
 import os
 import pathlib
-import statistics
 import sys
 import time
 
-from . import __version__, analysis, results
+from . import __version__, results
 from .backends import Backend, get_backend
+from .capture import Capture
+from .channels import aggregate_rows, channel_rows, write_channels_csv
 from .devices import DeviceNotFound
 from .logging_setup import file_logger
 from .manifest import Manifest, ManifestError, elf_path, load_manifest
+from .profiles import get_profile
+from .profiles.train_steps.analysis import AnalysisError
 from .registry import RegistryError, RigEntry, load_registry
+from .signals import SAMPLE_RATE_HZ, VDD_V, energy_uJ, has_activity
 from .spool import read_job
-from .profiles.train_steps.records import TrainSpec, parse_wins, phase_cycles
 from .uart import FirmwareSpec, SpecError, parse_banner
 
 SETTLE_S = 1.0        # power-on -> SWD; shorter fails with 'multidrop' errors
@@ -39,15 +42,11 @@ class RunError(RuntimeError):
     pass
 
 
-def check_spec(spec: FirmwareSpec, ts: TrainSpec, manifest: Manifest, entry: RigEntry) -> None:
-    """Manifest = submitter's claim; spec line = flashed firmware's truth."""
+def check_spec(spec: FirmwareSpec, manifest: Manifest, entry: RigEntry) -> None:
+    """Manifest = submitter's claim; spec line = flashed firmware's truth.
+    Core part only; what a channel must mean is the profile's validate()."""
     if spec.chip != entry.dut:
         raise RunError(f"firmware reports chip {spec.chip}, rig {entry.rig_id} is {entry.dut}")
-    if ts.steps_per_window != manifest.n_steps:
-        raise RunError(f"firmware steps_per_window={ts.steps_per_window} but "
-                       f"manifest n_steps={manifest.n_steps}: wrong or stale .elf?")
-    if ts.batch < 1:              # divisor of the per-phase occurrence counts
-        raise RunError(f"firmware reports batch={ts.batch}, must be >= 1")
     if spec.config is not None and spec.config != manifest.config_id:
         raise RunError(f"firmware config {spec.config} but manifest config_id "
                        f"{manifest.config_id}: wrong or stale .elf?")
@@ -55,9 +54,8 @@ def check_spec(spec: FirmwareSpec, ts: TrainSpec, manifest: Manifest, entry: Rig
     if exp and abs(spec.sys_clk_khz - exp) > exp * 0.01:
         raise RunError(f"sys_clk {spec.sys_clk_khz} kHz, expected {exp} kHz for {entry.dut}")
     for ch, name in spec.channels.items():
-        key = f"d{ch}"
-        if entry.logic_map and key not in entry.logic_map:
-            raise RunError(f"firmware uses marker D{ch} ({name}) but rig "
+        if entry.logic_map and f"d{ch}" not in entry.logic_map:
+            raise RunError(f"firmware names D{ch} ({name}) but rig "
                            f"{entry.rig_id} has no D{ch} wired (logic_map)")
 
 
@@ -85,12 +83,12 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
         "job_id": job_id, "rig_id": entry.rig_id, "dut": entry.dut,
         "wiring": entry.wiring, "probe_serial": entry.probe_serial,
         "ppk2_serial": entry.ppk2_serial, "backend": backend.name,
-        "rigd_version": __version__, "sample_rate_hz": analysis.SAMPLE_RATE_HZ,
-        "vdd_v": analysis.VDD_V, "elf": manifest.elf, "git_sha": manifest.git_sha,
+        "rigd_version": __version__, "sample_rate_hz": SAMPLE_RATE_HZ,
+        "vdd_v": VDD_V, "elf": manifest.elf, "git_sha": manifest.git_sha,
         "config_id": manifest.config_id, "seconds_per_repeat": manifest.seconds_per_repeat,
         "repeats": manifest.repeats, "n_steps": manifest.n_steps,
         "timeout_s": manifest.timeout_s, "started": _now(),
-    }
+    }                                       # write_meta drops n_steps=None
     if entry.logic_map:                     # Verdrahtung mitschreiben: sonst ist im
         meta["logic_map"] = dict(entry.logic_map)   # Nachhinein nicht klar, was Dn war
     try:
@@ -104,7 +102,8 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
     if err:
         raise RunError(f"preflight: {err}")
 
-    repeat_results: list[analysis.RepeatResult] = []
+    profile = get_profile(manifest.profile)
+    ch_rows: list[dict] = []
     uart_lines: list[tuple[str, str, str]] = []
 
     def keep(phase: str, lines: list[str], stamps: list[float]) -> None:
@@ -133,64 +132,47 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
                 log.error("banner did not parse; %d UART line(s) received: %r",
                           len(banner), banner[:12])
                 raise
-            ts = TrainSpec.of(spec)
-            check_spec(spec, ts, manifest, entry)
+            check_spec(spec, manifest, entry)
+            profile.validate(spec, manifest)
             meta.update(chip=spec.chip, sys_clk_khz=spec.sys_clk_khz,
                         dwt_cyccnt=spec.dwt_cyccnt, firmware=spec.name,
-                        steps_per_window=ts.steps_per_window,
-                        config=spec.config, batch=ts.batch,
-                        markers={k: f"D{v}" for k, v in ts.markers.items()})
-            log.info("firmware %s: chip=%s clk=%d kHz steps=%d markers=%s",
-                     spec.name, spec.chip, spec.sys_clk_khz, ts.steps_per_window, ts.markers)
+                        config=spec.config, profile=profile.NAME,
+                        channels={f"D{n}": v for n, v in sorted(spec.channels.items())})
+            log.info("firmware %s: chip=%s clk=%d kHz channels=%s profile=%s",
+                     spec.name, spec.chip, spec.sys_clk_khz, spec.channels, profile.NAME)
 
             meter.start()                                             # 5.
-            # D0 guard (#18): a window longer than WARMUP_S has no edge in the first
-            # slice, so keep listening for up to one repeat before blaming the wiring;
-            # a window longer than a repeat could not yield the >= 3 windows check
-            # needs anyway. Everything collected here is warm-up and discarded.
-            d0 = ts.markers[analysis.WINDOW]
+            # Start guard (#18): a trigger channel without edges means no logic-port
+            # VCC. A slow trigger has no edge in the first slice, so keep listening
+            # for up to one repeat before blaming the wiring. Everything collected
+            # here is warm-up and discarded. No named channel at all is a pure power
+            # capture: one slice of warm-up, no guard.
+            trg = profile.trigger(spec)
+            if trg is None and spec.channels:
+                trg = min(spec.channels)
             waited = 0.0
             uart.start()
             while True:
                 _, bits = meter.collect(WARMUP_S)
                 waited += WARMUP_S
-                if analysis.has_activity(bits, d0):
+                if trg is None or has_activity(bits, trg):
                     break
                 if waited >= manifest.seconds_per_repeat:
-                    raise RunError(f"D{d0} shows no edges within {waited:.2g} s: "
-                                   "check logic-port VCC (pin 36 -> PPK2 VCC), or the window is "
-                                   f"longer than one repeat ({manifest.seconds_per_repeat} s)")
+                    raise RunError(f"D{trg} shows no edges within {waited:.2g} s: "
+                                   "check logic-port VCC (pin 36 -> PPK2 VCC), or the trigger "
+                                   f"channel is quiet longer than one repeat "
+                                   f"({manifest.seconds_per_repeat} s)")
             keep("warmup", uart.stop(), uart.stamps())
-            losses_first: list[float] = []
-            losses_last: list[float] = []
-            accs_first: list[float] = []
-            accs_last: list[float] = []
-            for rep in range(manifest.repeats):
+            for rep in range(manifest.repeats):                       # 6.
                 uart.start()
                 cur, bits = meter.collect(manifest.seconds_per_repeat)
                 lines = uart.stop()
-                wins = parse_wins(lines)
-                uart_us = statistics.median(w.us for w in wins) if wins else None
-                # No cycle counter (RP2040): the firmware sends zeros, which are not
-                # measurements. Leave cyc empty instead of failing rigctl check.
-                cyc = (phase_cycles(wins, ts.steps_per_window, ts.batch, ts.markers)
-                       if spec.dwt_cyccnt else {})
-                r = analysis.analyze_repeat(cur, bits, ts.markers,          # 6.
-                                            ts.steps_per_window, rep, uart_us, cyc)
-                with_loss = [w.loss for w in wins if w.loss is not None]
-                if with_loss:
-                    losses_first.append(with_loss[0])
-                    losses_last.append(with_loss[-1])
-                with_acc = [w.acc for w in wins if w.acc is not None]
-                if with_acc:
-                    accs_first.append(with_acc[0])
-                    accs_last.append(with_acc[-1])
                 results.write_trace(res_dir / f"trace_{rep}.npz", cur, bits)
-                repeat_results.append(r)
+                ch_rows += channel_rows(cur, bits, spec.channels, rep)
                 keep(str(rep), lines, uart.stamps())
-                log.info("repeat %d: %d windows, E_step=%.3f uJ, I=%.1f uA, "
-                         "uart dt %+.3f %%, %d samples", rep, r.windows, r.e_step_uJ,
-                         r.i_mean_uA, r.uart_dt_pct, r.samples)
+                log.info("repeat %d: %d samples, E=%.3f uJ, I=%.1f uA, %d UART lines",
+                         rep, len(cur), energy_uJ(cur), float(cur.mean()) if len(cur) else 0.0,
+                         len(lines))
             meter.stop()
             keep("tail", uart.read_for(TAIL_S), uart.stamps())     # what the DUT said after the last repeat
     finally:
@@ -202,17 +184,14 @@ def run_job(entry: RigEntry, job_dir: pathlib.Path, backend: Backend,
                     raise
                 log.error("uart.csv not written: %s", e)   # keep the job's own error
 
-    for w in results.uart_warnings(repeat_results):
-        log.warning("%s", w)
-    results.write_energy_csv(res_dir / "energy.csv", repeat_results)       # 7.
-    if losses_first:
-        meta["loss_first"], meta["loss_last"] = losses_first, losses_last
-    if accs_first:                          # information only; rigctl check does not judge it
-        meta["acc_first"], meta["acc_last"] = accs_first, accs_last
+    # 7. Core results first: a failing profile leaves traces, uart.csv,
+    # channels.csv and the generic meta.toml behind.
+    write_channels_csv(res_dir / "channels.csv", ch_rows + aggregate_rows(ch_rows))
     meta["finished"] = _now()
     results.write_meta(res_dir / "meta.toml", meta)
-    agg = analysis.aggregate(repeat_results)
-    log.info("aggregate: E_step=%.3f uJ over %d repeats", agg.e_step_uJ, len(repeat_results))
+    for w in profile.analyze(Capture(spec, manifest, res_dir, manifest.repeats), meta, log):
+        log.warning("%s", w)
+    results.write_meta(res_dir / "meta.toml", meta)
 
 
 def _setup_log(job_dir: pathlib.Path) -> logging.Logger:
@@ -240,12 +219,12 @@ def main(argv: list[str] | None = None) -> int:
     except DeviceNotFound as e:
         log.error("device not found: %s", e)
         return 3
-    # RuntimeError deckt RunError/FlashError/SpoolError und die nackten
-    # RuntimeErrors der Hardware-Schicht ab (Ppk2Rig.open, SerialUart.stop);
+    # RuntimeError deckt RunError/FlashError/SpoolError/ProfileError und die
+    # nackten RuntimeErrors der Hardware-Schicht ab (Ppk2Rig.open, SerialUart.stop);
     # die uebrigen sind ValueError-Nachfahren. DeviceNotFound (auch ein
     # RuntimeError) faengt die Klausel darueber ab und bleibt rc=3.
     except (RuntimeError, RegistryError, ManifestError, SpecError,
-            analysis.AnalysisError) as e:
+            AnalysisError) as e:
         log.error("%s", e)
         return 1
     except KeyboardInterrupt:

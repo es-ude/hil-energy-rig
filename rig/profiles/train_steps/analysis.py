@@ -6,10 +6,9 @@ import statistics
 
 import numpy as np
 
-from .signals import (DT_S, SAMPLE_RATE_HZ, VDD_V, channel, edges,  # noqa: F401
-                      energy_mJ, energy_uJ, has_activity, high_intervals as _high_intervals)
-
-WINDOW = "window"
+from ...signals import (DT_S, SAMPLE_RATE_HZ, VDD_V, channel, edges,  # noqa: F401
+                        energy_mJ, energy_uJ, has_activity, high_intervals as _high_intervals)
+from .records import WINDOW
 
 
 class AnalysisError(ValueError):
