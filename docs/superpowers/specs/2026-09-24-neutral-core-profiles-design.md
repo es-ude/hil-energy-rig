@@ -151,7 +151,9 @@ the `win` line parsing with loss/acc/`*_cyc` and `expected_occurrences`
 (from `uart.py`), `energy.csv` writing (`results.py`), `check.py`, the
 uart-dt warnings. `validate`: `window` channel named, `steps_per_window` and
 `n_steps` equal, `batch >= 1`. `trigger`: the `window` channel.
-`energy.csv` stays schema 2, byte-compatible for the same input.
+`energy.csv` stays schema 2 (same columns and rows). Values come from the
+stored float32 traces instead of in-memory float64, so they can differ from
+today's in the 7th significant digit; the tests compare with rel 1e-6.
 
 ### 4.4 `none`
 
