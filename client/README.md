@@ -3,121 +3,102 @@
 Use the energy-rig queue from your own Linux or macOS machine: upload a bundle,
 wait for the measurement, check it and fetch the results — one command.
 
-`rig-remote` wraps the manual workflow of `deploy/INSTALL.md` (`rsync` into your
-staging directory, `ssh … rigctl submit`, `rsync` the results back). The
-workstation's address lives in an env file that you never commit, and the script
-never prints it: not in progress messages, not in errors (ssh's and rsync's error
-text is shown with the address replaced by `<rig-host>`).
+It needs only `ssh` and `rsync` on your machine. The workstation's address lives
+in a small env file that you never commit, and `rig-remote` never prints it (see
+[What is hidden](#what-is-hidden-and-what-is-not)).
 
-What that does **not** cover: if `RIG_HOST` is an alias from your `~/.ssh/config`,
-ssh may print the alias's real hostname or IP in its errors, which the script
-cannot know to hide. And anyone with an account on the workstation knows its
-address anyway — this is about keeping it out of git, logs and screenshots, not
-about secrecy. Very short addresses or aliases (one or two characters) make
-redaction garble unrelated words in messages; use a longer alias.
+## Before you start
 
-Also not covered: ssh's own interactive prompts (the password prompt and the
-first-connection host-key confirmation) are written by ssh directly to the
-terminal and show the address; the script cannot capture them. Use an SSH key,
-and accept the host key once (for example with `rig-remote doctor`) before taking
-screenshots or recordings.
-
-## Prerequisites
-
-- An SSH account on the rig workstation. A rig admin creates it and your staging
-  directory with `deploy/add-rig-user.sh <login>`.
-- Network access to the workstation: the uni network or the VPN.
+- **An SSH account on the rig workstation.** A rig admin creates it, together
+  with your staging directory, and tells you the workstation's address.
+- **Network access:** the uni network or the VPN.
+- **Read access to this repository** (`es-ude/odt-energy-rig`, private) — ask a
+  rig admin.
 - `ssh` and `rsync` — preinstalled on macOS and on most Linux distributions.
-- Recommended: an SSH key (`ssh-copy-id` it once), so you are not asked for a
-  password. With a password, `rig-remote` keeps one connection open per command,
-  so `wait` and `run` ask only once.
+- Recommended: an SSH key on the workstation (`ssh-keygen`, then
+  `ssh-copy-id <your-login>@<address>` once), so you are not asked for a password.
 
-## Setup
+## Quick start
 
-1. Copy the env-file template to your user config:
+1. **Get the script:**
+
+   ```sh
+   git clone git@github.com:es-ude/odt-energy-rig.git
+   cd odt-energy-rig
+   mkdir -p ~/.local/bin
+   ln -s "$PWD/client/rig-remote" ~/.local/bin/rig-remote
+   ```
+
+   `~/.local/bin` must be on your `PATH` (check with `command -v rig-remote`).
+   Without the link, call it as `client/rig-remote` from the repository instead.
+
+2. **Create your env file:**
 
    ```sh
    mkdir -p ~/.config/odt-rig
    cp client/rig.env.example ~/.config/odt-rig/rig.env
    ```
 
-2. Fill in the two required values (ask a rig admin for the address):
+   Open `~/.config/odt-rig/rig.env` in an editor and fill in the two required
+   values:
 
    ```sh
-   RIG_HOST=<ip-or-hostname-or-ssh-alias>
+   RIG_HOST=<address-of-the-workstation>
    RIG_USER=<your-login-on-the-workstation>
    ```
 
-   `RIG_USER` is the login `rig-remote` passes to ssh (`-l`), so it overrides a
-   `User` set in an `~/.ssh/config` alias. It must be your workstation login:
-   rigctl names the submitter after the remote login.
+   - `RIG_HOST` is the IP or hostname the admin gave you, or an alias from your
+     `~/.ssh/config`. Do not use a very short alias (one or two characters, like
+     `ws`): hiding it in messages would garble ordinary words that contain it.
+   - `RIG_USER` must be your login on the workstation. `rig-remote` logs in with
+     it (it overrides a `User` set in an ssh-config alias), and the rig names your
+     jobs after it.
 
-3. Check the setup:
+3. **Check the setup:**
 
    ```sh
-   client/rig-remote doctor
+   rig-remote doctor
    ```
 
-   The `ssh` and `staging` lines must say `ok`, and `rigctl` must show the
-   installed version. Optional: put it on your PATH,
-   `ln -s "$PWD/client/rig-remote" ~/.local/bin/rig-remote`.
+   Expected: the `ssh` and `staging` lines say `ok`, the `rigctl` line shows the
+   installed version. If not, see [Troubleshooting](#troubleshooting).
 
-### Where the env file is looked up
+4. **Measure a bundle:**
 
-First match wins:
+   ```sh
+   rig-remote run path/to/my_bundle
+   ```
 
-1. `-e ENVFILE` on the command line
-2. `$RIG_ENV_FILE`
-3. `./rig.env` in the current directory
-4. `${XDG_CONFIG_HOME:-~/.config}/odt-rig/rig.env`
+   This uploads the bundle, queues it, waits until the rig is done (progress is
+   printed as the job goes `queued` → `running` → `done`), runs the plausibility
+   check and copies the results to `results/<job-id>/` **in the directory you ran
+   the command from**. The last line printed is that results directory.
 
-A file named with `-e` or `$RIG_ENV_FILE` must exist — it never silently falls
-back to the others. `RIG_*` variables in your shell do not override the file.
+## Making a bundle
 
-### Env-file format
+A bundle is a directory with a `manifest.toml` and the firmware `.elf` it names.
+The format is specified in `INTERFACE-419.md`. For an example, see
+`scripts/build-har-bundles.sh` in OnDeviceTraining-base-project: it builds the
+HAR benchmark firmware and writes one ready-to-submit bundle per variant to
+`build/rig-bundles/<variant>/`.
 
-`KEY=VALUE`, one per line; blank lines and lines starting with `#` are ignored.
-The file is read, never executed: values are taken literally (`$HOME` stays
-`$HOME`, only a leading `~/` in `RIG_SSH_KEY` is expanded). A value may be
-wrapped in `'…'` or `"…"`, and must be if it contains spaces. Comments must be
-on their own line: `RIG_HOST=10.0.0.5  # ws` is an error, on purpose. Unknown
-keys (typos) and duplicate keys are errors too.
+## Step by step instead of `run`
 
-| Key | Required | Default | Meaning |
-|---|---|---|---|
-| `RIG_HOST` | yes | — | IP, hostname or `~/.ssh/config` alias of the workstation |
-| `RIG_USER` | yes | — | your login there, passed to ssh as `-l` (overrides an alias's `User`); also your staging directory name |
-| `RIG_SSH_PORT` | no | ssh's / your alias's | SSH port |
-| `RIG_SSH_KEY` | no | ssh's default / agent | private key file |
-| `RIG_RIGCTL` | no | `/opt/odt-energy-rig/.venv/bin/rigctl` | rigctl on the workstation |
-| `RIG_SPOOL` | no | `/srv/rig/spool` | spool root on the workstation |
-
-## Typical workflow
-
-Build your bundle (a directory with `manifest.toml` and the `.elf`, see
-`INTERFACE-419.md`), then:
-
-```sh
-rig-remote run path/to/my_bundle
-```
-
-This uploads, queues, waits until the rig is done, runs `rigctl check` and copies
-the results to `./results/<job-id>/`. Progress goes to stderr; the last line on
-stdout is the results directory.
-
-The same in single steps — useful for long queues, scripts, or several jobs:
+Useful for long queues, scripts, or several jobs at once:
 
 ```sh
 job=$(rig-remote submit path/to/my_bundle)   # prints only the job id
 rig-remote status "$job"
 rig-remote wait "$job"                       # Ctrl-C is safe: the job keeps running
 rig-remote check "$job"
-rig-remote fetch "$job"                      # -> ./results/<job-id>/
+rig-remote fetch "$job"                      # -> results/<job-id>/
 ```
+
+`rig-remote list` shows the recent jobs, `rig-remote cancel <job>` cancels one.
 
 ## Commands
 
-Global option: `-e ENVFILE` (before the command).
+Global option: `-e ENVFILE` (before the command) uses a different env file.
 
 | Command | What it does | Exit code |
 |---|---|---|
@@ -141,6 +122,59 @@ unreachable, every command exits 1 (never ssh's 255).
 retried, the fourth ends `wait` with a hint how to resume. The job itself keeps
 running on the rig in every case.
 
+## The env file in detail
+
+### Where it is looked up
+
+First match wins:
+
+1. `-e ENVFILE` on the command line
+2. `$RIG_ENV_FILE`
+3. `./rig.env` in the current directory
+4. `${XDG_CONFIG_HOME:-~/.config}/odt-rig/rig.env`
+
+A file named with `-e` or `$RIG_ENV_FILE` must exist — it never silently falls
+back to the others. `RIG_*` variables in your shell do not override the file.
+A `rig.env` inside this repository is ignored by git.
+
+### Format
+
+`KEY=VALUE`, one per line; blank lines and lines starting with `#` are ignored.
+The file is read, never executed: values are taken literally (`$HOME` stays
+`$HOME`, only a leading `~/` in `RIG_SSH_KEY` is expanded). A value may be
+wrapped in `'…'` or `"…"`, and must be if it contains spaces. Comments must be
+on their own line: `RIG_HOST=10.0.0.5  # ws` is an error, on purpose. Unknown
+keys (typos) and duplicate keys are errors too.
+
+| Key | Required | Default | Meaning |
+|---|---|---|---|
+| `RIG_HOST` | yes | — | IP, hostname or `~/.ssh/config` alias of the workstation |
+| `RIG_USER` | yes | — | your login there, passed to ssh as `-l` (overrides an alias's `User`); also your staging directory name |
+| `RIG_SSH_PORT` | no | ssh's / your alias's | SSH port |
+| `RIG_SSH_KEY` | no | ssh's default / agent | private key file |
+| `RIG_RIGCTL` | no | `/opt/odt-energy-rig/.venv/bin/rigctl` | rigctl on the workstation |
+| `RIG_SPOOL` | no | `/srv/rig/spool` | spool root on the workstation |
+
+## What is hidden and what is not
+
+`rig-remote` never prints the workstation's address: not in progress messages,
+not in errors. ssh's and rsync's error text is shown with the address replaced
+by `<rig-host>`. What the script prints as data on stdout — the job id and the
+results directory — is never altered.
+
+This is about keeping the address out of git, logs and screenshots, not about
+secrecy: anyone with an account on the workstation knows it. Limits:
+
+- ssh's own interactive prompts (the password prompt and the first-connection
+  host-key confirmation) are written by ssh directly to the terminal and show
+  the address. Use an SSH key, and accept the host key once (for example with
+  `rig-remote doctor`) before taking screenshots or recordings.
+- If `RIG_HOST` is an alias from your `~/.ssh/config`, ssh may print the
+  alias's real hostname or IP in its errors, which the script cannot know to
+  hide.
+- Very short addresses or aliases (one or two characters) make the replacement
+  garble unrelated words in messages; use a longer one.
+
 ## Troubleshooting
 
 **`hint: cannot reach the workstation`** — not on the uni network / VPN, wrong
@@ -151,6 +185,12 @@ key is not authorized there. Test by hand: `ssh <user>@<host> true`.
 
 **`hint: unknown host key`** — connect once by hand with `ssh` and accept the key.
 
+**`staging: FAIL`** in `doctor` — your staging directory does not exist yet; ask
+a rig admin to run `deploy/add-rig-user.sh <your-login>`.
+
+**`invalid submitter name`** / **`RIG_USER … is not a valid rig submitter name`**
+— logins must be lowercase, `[a-z_][a-z0-9_-]*`, at most 32 characters.
+
 **`submit refused: …`** — rigctl rejected the bundle: the manifest does not match
 `INTERFACE-419.md` or names a DUT no rig has. The upload stays in your staging
 directory; it is harmless and reused by nothing.
@@ -160,13 +200,8 @@ directory; it is harmless and reused by nothing.
 though the job may be queued. Check `rig-remote list` before submitting again, or
 you will get a duplicate job.
 
-**`invalid submitter name`** / **`RIG_USER … is not a valid rig submitter name`**
-— logins must be lowercase, `[a-z_][a-z0-9_-]*`, at most 32 characters.
-
 **`check FAILED for <job>`** — the measurement ran but is implausible (marker
 counts, UART cross-check, energy balance, loss trend). `run` fetches the results
-anyway; start with `meta.toml` and `run.log` in the results directory. See the
-README section on `rigctl check` in the benchmark repo for what each check means.
-
-**`staging: FAIL`** in `doctor` — your staging directory does not exist yet; ask
-a rig admin to run `deploy/add-rig-user.sh <your-login>`.
+anyway; start with `meta.toml` and `run.log` in the results directory. What each
+check means is described in the "Was `rigctl check` prüft" section of
+OnDeviceTraining-base-project's README.
