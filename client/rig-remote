@@ -228,6 +228,53 @@ cmd_doctor() {
     echo "staging:  ok"
 }
 
+# check_job JOB: job ids go into a remote command line, so only [A-Za-z0-9._-].
+check_job() {
+    [[ $1 =~ $NAME_RE ]] && [ "${1#-}" = "$1" ] || die "invalid job id '$1'"
+}
+
+# passthrough RIGCTL_ARGS...: rigctl on the workstation, output and exit code
+# unchanged; a failed connection (255) becomes 1.
+passthrough() {
+    local rc=0
+    remote "$RIG_RIGCTL" "$@" || rc=$?
+    [ "$rc" -ne 255 ] || rc=1
+    return "$rc"
+}
+
+cmd_status() {
+    [ $# -eq 1 ] || usage_die "status <job>"
+    check_job "$1"
+    passthrough status "$1"
+}
+
+cmd_check() {
+    [ $# -eq 1 ] || usage_die "check <job>"
+    check_job "$1"
+    passthrough check "$1"
+}
+
+cmd_cancel() {
+    case $# in
+        1) check_job "$1"; passthrough cancel "$1" ;;
+        2)
+            [ "$2" = --force ] || usage_die "cancel <job> [--force]"
+            check_job "$1"
+            passthrough cancel "$1" --force ;;
+        *) usage_die "cancel <job> [--force]" ;;
+    esac
+}
+
+cmd_list() {
+    case $# in
+        0) passthrough list ;;
+        2)
+            [ "$1" = --limit ] && [[ $2 =~ ^[0-9]+$ ]] || usage_die "list [--limit N]"
+            passthrough list --limit "$2" ;;
+        *) usage_die "list [--limit N]" ;;
+    esac
+}
+
 main() {
     local opt_env="" cmd
     while [ $# -gt 0 ]; do
@@ -243,7 +290,7 @@ main() {
     shift
     case $cmd in
         help) usage; exit 0 ;;
-        doctor) ;;
+        doctor | status | check | cancel | list) ;;
         *) die "unknown command '$cmd' (see: $PROG help)" ;;
     esac
     ENV_FILE=$(find_env_file "$opt_env")

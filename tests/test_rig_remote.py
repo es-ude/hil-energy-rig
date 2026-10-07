@@ -294,3 +294,82 @@ def test_shellcheck_clean():
     r = subprocess.run(["shellcheck", "-s", "bash", "-S", "warning", str(SCRIPT)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout
+
+
+# --- job helpers (spool transitions done directly, like rigd would) ---------------
+
+def staged_bundle(w: W, name="b", where=None) -> pathlib.Path:
+    b = (where or w.spool.staging / USER) / name
+    b.mkdir(parents=True)
+    (b / "manifest.toml").write_text(MANIFEST)
+    (b / "fw.elf").write_bytes(b"\x7fELF")
+    return b
+
+
+def queued_job(w: W, name="b") -> str:
+    return w.spool.submit(staged_bundle(w, name), USER)
+
+
+def finish(w: W, job: str, ok=True, results=True) -> None:
+    w.spool.claim(job, "rig-f", 1)
+    if results:
+        res = w.spool.running / "rig-f" / job / "results"
+        res.mkdir()
+        (res / "energy.csv").write_text("schema,2\n")
+    w.spool.finish("rig-f", job, ok, None if ok else "flash failed: no probe")
+
+
+# --- pass-through -----------------------------------------------------------------
+
+def test_status_list_passthrough(world):
+    job = queued_job(world)
+    r = run(world, "status", job)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split()[:2] == ["queued", job]
+    r = run(world, "list", "--limit", "5")
+    assert r.returncode == 0 and job in r.stdout
+
+
+def test_status_unknown_job_keeps_rigctl_rc(world):
+    r = run(world, "status", "20260101-000000-nobody-0000")
+    assert r.returncode == 1 and "unknown job" in r.stderr
+
+
+def test_check_on_queued_job(world):
+    job = queued_job(world)
+    r = run(world, "check", job)
+    assert r.returncode == 1 and "job is queued" in r.stdout
+
+
+def test_cancel_queued(world):
+    job = queued_job(world)
+    r = run(world, "cancel", job)
+    assert r.returncode == 0, r.stderr
+    assert "canceled" in r.stdout
+    assert run(world, "cancel", job, "--force").returncode == 1     # already failed
+
+
+def test_passthrough_usage_errors(world):
+    for args in (["status"], ["status", "a", "b"], ["cancel", "a", "--now"],
+                 ["list", "--limit"], ["list", "--limit", "x"], ["list", "x"]):
+        r = run(world, *args)
+        assert r.returncode == 2, args
+        assert "usage: rig-remote" in r.stderr
+    assert ssh_calls(world) == []
+
+
+def test_job_id_injection_rejected(world):
+    for bad in ("x;touch pwned", "$(id)", "-rf", "a b", "../x"):
+        r = run(world, "status", bad)
+        assert r.returncode == 2, bad
+        assert "invalid job id" in r.stderr
+    assert ssh_calls(world) == []
+    assert not (world.tmp / "pwned").exists()
+
+
+def test_passthrough_unreachable_is_exit_1_and_redacted(world):
+    fail_ssh(world, 1)
+    r = run(world, "status", "20260101-000000-nobody-0000")
+    assert r.returncode == 1
+    assert "ssh: connect to host <rig-host> port 22" in r.stderr
+    assert "VPN" in r.stderr
