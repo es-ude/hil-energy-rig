@@ -19,3 +19,7 @@ firmware/rig_*.elf
 
 # lokale Kopien der Deployment-Beispiele
 deploy/*.local
+
+# rig-remote: filled-in env files and fetched results (client/README.md)
+rig.env
+/results/

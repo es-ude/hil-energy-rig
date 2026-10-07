@@ -1,0 +1,280 @@
+"""client/rig-remote end to end, without a workstation.
+
+A fake `ssh` on PATH drops its options and the host and runs the "remote"
+command locally. rsync uses it as transport (-e), so the real rsync of the
+platform runs (GNU rsync, Apple rsync or openrsync), and RIG_RIGCTL points at
+the repo's real rigctl on a tmp spool. Every call asserts that the host never
+shows up in the script's output.
+"""
+import collections
+import os
+import pathlib
+import pwd
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+from rig.spool import Spool
+from tests.test_ctl import MANIFEST, REG
+
+ROOT = pathlib.Path(__file__).parents[1]
+SCRIPT = ROOT / "client" / "rig-remote"
+# /bin/bash on macOS is bash 3.2: running the suite there is the 3.2 check.
+BASH = os.environ.get("RIG_TEST_BASH") or ("/bin/bash" if os.path.exists("/bin/bash") else "bash")
+HOST = "203.0.113.77"           # TEST-NET-3; must never appear in the script's output
+USER = pwd.getpwuid(os.getuid()).pw_name
+
+FAKE_SSH = r"""#!/bin/sh
+# Fake ssh: log argv (one line per call, each argument in [...] so an argument
+# containing a space stays recognisable), drop options and host, run the
+# "remote" command locally.
+for a; do printf '[%s]' "$a"; done >> "$RIG_TEST_DIR/ssh-argv"
+echo >> "$RIG_TEST_DIR/ssh-argv"
+while [ $# -gt 0 ]; do
+    case $1 in
+        -o|-p|-i|-l|-O|-F) shift 2 ;;
+        -n) exec </dev/null; shift ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
+host=$1; shift
+fails=$(cat "$RIG_TEST_DIR/ssh-fail" 2>/dev/null || echo 0)
+if [ "$fails" -gt 0 ]; then
+    echo $((fails - 1)) > "$RIG_TEST_DIR/ssh-fail"
+    echo "ssh: connect to host $host port 22: Operation timed out" >&2
+    exit 255
+fi
+exec sh -c "$*"
+"""
+
+# Real rigctl on the tmp spool. RIG_TEST_CHECK_RC stubs `check` (a passing
+# check needs real measurement results); unset, the real check runs.
+RIGCTL = """#!/bin/sh
+if [ "$1" = check ] && [ -n "${{RIG_TEST_CHECK_RC:-}}" ]; then
+    echo "check PASSED (stub)"; exit "$RIG_TEST_CHECK_RC"
+fi
+RIG_CONFIG="{cfg}" PYTHONPATH="{root}" exec "{py}" -c 'import sys; from rig.ctl import main; sys.exit(main(sys.argv[1:]))' "$@"
+"""
+
+W = collections.namedtuple("W", "tmp spool env_file bin home")
+
+
+def _exe(path: pathlib.Path, text: str) -> None:
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def world(tmp_path):
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", USER):
+        pytest.skip(f"local user {USER!r} is not a valid rig submitter name")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    _exe(bin_ / "ssh", FAKE_SSH)
+    (tmp_path / "rigs.toml").write_text(REG)
+    cfg = tmp_path / "rigd.toml"
+    cfg.write_text(f'spool = "{tmp_path / "spool"}"\nregistry = "{tmp_path / "rigs.toml"}"\n'
+                   f'log = "{tmp_path / "rigd.log"}"\n')
+    spool = Spool(tmp_path / "spool")
+    spool.ensure_layout()
+    (spool.staging / USER).mkdir()
+    _exe(tmp_path / "rigctl", RIGCTL.format(cfg=cfg, root=ROOT, py=sys.executable))
+    home = tmp_path / "home"
+    home.mkdir()
+    # Not named rig.env: tests run in tmp_path, where ./rig.env would be picked up.
+    w = W(tmp_path, spool, tmp_path / "test.env", bin_, home)
+    write_env(w, "")
+    return w
+
+
+def write_env(w: W, extra: str, base: bool = True) -> None:
+    text = (f"RIG_HOST={HOST}\nRIG_USER={USER}\nRIG_RIGCTL={w.tmp / 'rigctl'}\n"
+            f"RIG_SPOOL={w.spool.root}\n") if base else ""
+    w.env_file.write_text(text + extra)
+
+
+def run(w: W, *args, env_file=True, extra_env=None, cwd=None, timeout=60):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RIG_")}
+    env.update(PATH=f"{w.bin}{os.pathsep}{os.environ['PATH']}", HOME=str(w.home),
+               TMPDIR=str(w.tmp), RIG_TEST_DIR=str(w.tmp))
+    env.pop("XDG_CONFIG_HOME", None)
+    if env_file:
+        env["RIG_ENV_FILE"] = str(w.env_file)
+    env.update(extra_env or {})
+    r = subprocess.run([BASH, str(SCRIPT), *args], env=env, cwd=cwd or w.tmp,
+                       capture_output=True, text=True, timeout=timeout)
+    assert HOST not in r.stdout + r.stderr, f"host leaked:\n{r.stdout}\n{r.stderr}"
+    return r
+
+
+def ssh_calls(w: W) -> list[list[str]]:
+    f = w.tmp / "ssh-argv"
+    lines = f.read_text().splitlines() if f.exists() else []
+    return [re.findall(r"\[([^\]]*)\]", line) for line in lines]
+
+
+def fail_ssh(w: W, n: int) -> None:
+    (w.tmp / "ssh-fail").write_text(f"{n}\n")
+
+
+# --- help / dispatch ----------------------------------------------------------
+
+def test_help_needs_no_env_file(world):
+    r = run(world, "help", env_file=False)
+    assert r.returncode == 0
+    assert "usage: rig-remote" in r.stdout and "rig.env.example" in r.stdout
+
+
+def test_unknown_command_and_option(world):
+    assert run(world, "frobnicate").returncode == 2
+    assert run(world, "-x", "doctor").returncode == 2
+    assert run(world).returncode == 2
+
+
+# --- env file lookup ------------------------------------------------------------
+
+def test_lookup_order(world):
+    a, b = world.tmp / "a.env", world.tmp / "b.env"
+    for p in (a, b):
+        p.write_text(world.env_file.read_text())
+    cfg = world.home / ".config" / "odt-rig"
+    cfg.mkdir(parents=True)
+    (cfg / "rig.env").write_text(world.env_file.read_text())
+    cwd = world.tmp / "cwd"
+    cwd.mkdir()
+    (cwd / "rig.env").write_text(world.env_file.read_text())
+
+    r = run(world, "-e", str(a), "doctor", env_file=False, extra_env={"RIG_ENV_FILE": str(b)}, cwd=cwd)
+    assert f"env file: {a}" in r.stdout
+    r = run(world, "doctor", env_file=False, extra_env={"RIG_ENV_FILE": str(b)}, cwd=cwd)
+    assert f"env file: {b}" in r.stdout
+    r = run(world, "doctor", env_file=False, cwd=cwd)
+    assert "env file: ./rig.env" in r.stdout
+    r = run(world, "doctor", env_file=False)
+    assert f"env file: {cfg / 'rig.env'}" in r.stdout
+    xdg = world.tmp / "xdg"
+    (xdg / "odt-rig").mkdir(parents=True)
+    (xdg / "odt-rig" / "rig.env").write_text(world.env_file.read_text())
+    r = run(world, "doctor", env_file=False, extra_env={"XDG_CONFIG_HOME": str(xdg)})
+    assert f"env file: {xdg / 'odt-rig' / 'rig.env'}" in r.stdout
+
+
+def test_explicit_missing_env_file_is_an_error(world):
+    cwd = world.tmp / "cwd"
+    cwd.mkdir()
+    (cwd / "rig.env").write_text(world.env_file.read_text())   # must NOT be used
+    r = run(world, "doctor", env_file=False, extra_env={"RIG_ENV_FILE": str(world.tmp / "nope")}, cwd=cwd)
+    assert r.returncode == 2 and "env file not found" in r.stderr
+
+
+def test_no_env_file_found(world):
+    r = run(world, "doctor", env_file=False)
+    assert r.returncode == 2
+    assert "rig.env.example" in r.stderr and "./rig.env" in r.stderr
+
+
+# --- env file parsing and validation --------------------------------------------
+
+@pytest.mark.parametrize("extra, base, msg", [
+    ("RIG_HOTS=x\n", True, "unknown key"),
+    ("RIG_USER=other\n", True, "duplicate key RIG_USER"),
+    ("RIG_SSH_PORT=22  # default\n", True, "whitespace"),
+    ('RIG_SSH_PORT="22\n', True, "unterminated quote"),
+    ("just text\n", True, "expected KEY=VALUE"),
+    (f"RIG_USER={USER}\n", False, "RIG_HOST is not set"),
+    ("RIG_HOST=-oProxyCommand=evil\nRIG_USER=leo\n", False, "RIG_HOST must not"),
+    ("RIG_HOST=h\nRIG_USER=Leo\n", False, "not a valid rig submitter name"),
+    ("RIG_SSH_PORT=70000\n", True, "RIG_SSH_PORT"),
+    ("RIG_SSH_PORT=ssh\n", True, "RIG_SSH_PORT"),
+    ("RIG_SSH_KEY=/does/not/exist\n", True, "RIG_SSH_KEY not found"),
+    ("RIG_HOST=h\nRIG_USER=leo\nRIG_RIGCTL=rigctl\n", False, "RIG_RIGCTL"),
+    ("RIG_HOST=h\nRIG_USER=leo\nRIG_SPOOL=/srv/rig spool\n", False, "whitespace"),
+])
+def test_env_errors(world, extra, base, msg):
+    write_env(world, extra, base=base)
+    r = run(world, "doctor")
+    assert r.returncode == 2, r.stderr
+    assert msg in r.stderr
+    assert str(world.env_file) in r.stderr             # every env error names the file
+    assert ssh_calls(world) == []                      # nothing reached the network
+
+
+def test_quotes_comments_blank_lines(world):
+    world.env_file.write_text(
+        "# comment\n\n   # indented comment\n"
+        f"RIG_HOST='{HOST}'\nRIG_USER=\"{USER}\"\n"
+        f"RIG_RIGCTL={world.tmp / 'rigctl'}\nRIG_SPOOL={world.spool.root}\n")
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+
+
+def test_crlf_and_no_trailing_newline(world):
+    text = world.env_file.read_text().replace("\n", "\r\n").rstrip("\r\n")
+    world.env_file.write_text(text)                     # CRLF, last line unterminated
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+
+
+def test_process_env_does_not_override_file(world):
+    r = run(world, "doctor", extra_env={"RIG_HOST": "198.51.100.9", "RIG_USER": "nobody"})
+    assert r.returncode == 0, r.stderr
+    calls = ssh_calls(world)
+    assert calls and all(HOST in argv and "198.51.100.9" not in argv for argv in calls)
+
+
+def test_no_port_flag_by_default(world):
+    run(world, "doctor")
+    assert ssh_calls(world) and all("-p" not in argv for argv in ssh_calls(world))
+    write_env(world, "RIG_SSH_PORT=2222\n")
+    run(world, "doctor")
+    assert any(argv[argv.index("-p") + 1] == "2222" for argv in ssh_calls(world) if "-p" in argv)
+
+
+def test_ssh_key_tilde_is_expanded(world):
+    (world.home / "id_rig").write_text("key")
+    write_env(world, "RIG_SSH_KEY=~/id_rig\n")
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    assert any(str(world.home / "id_rig") in argv for argv in ssh_calls(world))
+
+
+# --- doctor ---------------------------------------------------------------------
+
+def test_doctor_all_ok(world):
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    assert "ssh:      ok" in r.stdout
+    assert "rigctl:   installed v" in r.stdout
+    assert "staging:  ok" in r.stdout
+    assert (world.home / ".ssh").is_dir()
+
+
+def test_doctor_unreachable(world):
+    fail_ssh(world, 1)
+    r = run(world, "doctor")
+    assert r.returncode == 1
+    assert "<rig-host>" in r.stderr and "VPN" in r.stderr
+    assert "ssh:      FAIL" in r.stdout
+
+
+def test_doctor_missing_staging_dir(world):
+    (world.spool.staging / USER).rmdir()
+    r = run(world, "doctor")
+    assert r.returncode == 1
+    assert "add-rig-user.sh" in r.stdout
+
+
+def test_shellcheck_clean():
+    import shutil
+    if not shutil.which("shellcheck"):
+        pytest.skip("shellcheck not installed")
+    # -S warning: info/style notes (e.g. SC2015 on `a && b || die`) are not failures.
+    r = subprocess.run(["shellcheck", "-s", "bash", "-S", "warning", str(SCRIPT)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout
