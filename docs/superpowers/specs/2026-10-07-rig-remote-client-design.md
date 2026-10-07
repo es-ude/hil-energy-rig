@@ -30,7 +30,7 @@ copyable env file that is never committed.
 **Non-goals**
 
 - Secrecy of the host. The goal is keeping it out of git and out of shared logs/screenshots
-  of the script's output; `ssh`'s own error messages still contain it (documented).
+  of the script's output; ssh/rsync errors are shown with `RIG_HOST` replaced by `<rig-host>`; when `RIG_HOST` is an `~/.ssh/config` alias, ssh may still print the resolved name, which the script cannot know (documented).
 - `selftest` (admin command, needs hardware access), `version --install-dir` and other
   admin-side `rigctl` flags.
 - Any change to `rigctl`, `rigd` or the spool.
@@ -60,7 +60,7 @@ client/rig-remote          the script, executable, #!/usr/bin/env bash
 client/rig.env.example     copy template
 client/README.md           user documentation
 tests/test_rig_remote.py   pytest (subprocess + bash, like tests/test_version_check.py)
-.gitignore                 + rig.env
+.gitignore                 + rig.env, /results/
 ```
 
 Plus pointer edits: root `README.md` ("Skripte" section, one line), `deploy/INSTALL.md`
@@ -85,7 +85,8 @@ rig-remote [-e ENVFILE] <command> [args]
   wait <job> [--timeout S] [--interval S]
                                poll until done/failed
   fetch <job> [dest]           copy the job's results to dest (default ./results/<job>/)
-  run <bundle-dir>             submit → wait → check → fetch
+  run <bundle-dir> [--interval S]
+                               submit → wait → check → fetch
   help                         usage, env-file lookup order, exit codes
 ```
 
@@ -125,7 +126,7 @@ exists and is writable (`test -w`). Exit 0 only if all pass.
 and `run` as described above.
 
 **IP hiding**: the script never echoes `RIG_HOST` — not in progress messages, errors,
-`doctor` or `help`. Remote paths may be printed (they are not sensitive).
+`doctor` or `help`. Remote paths may be printed (they are not sensitive). All captured ssh/rsync stderr is printed with `RIG_HOST` literally replaced by `<rig-host>`, on every exit path including successful connections (ssh prints the host in "Permanently added …" warnings).
 
 ## 5. Env file
 
@@ -140,8 +141,9 @@ RIG_HOST=
 # Your SSH account on the workstation (also your staging directory name).
 RIG_USER=
 
-# Optional, defaults shown.
-# RIG_SSH_PORT=22
+# Optional.
+# SSH port; empty = ssh default / your ~/.ssh/config alias (no -p is passed).
+# RIG_SSH_PORT=
 # Private key to use; empty = ssh default / agent.
 # RIG_SSH_KEY=
 # RIG_RIGCTL=/opt/odt-energy-rig/.venv/bin/rigctl
@@ -168,8 +170,8 @@ is found: error listing the paths tried plus the `cp client/rig.env.example …`
 
 - `RIG_HOST`, `RIG_USER` required, non-empty.
 - `RIG_HOST`: no whitespace, must not start with `-` (ssh option injection).
-- `RIG_USER`: `SUBMITTER_RE` — fails locally, before any upload.
-- `RIG_SSH_PORT`: digits, 1–65535.
+- `RIG_USER`: `SUBMITTER_RE` — fails locally, before any upload. It is always passed to ssh as `-l` (and thus to rsync's `-e`), overriding a `User` of an ssh-config alias; it must equal the workstation login because rigctl names the submitter after it.
+- `RIG_SSH_PORT`: empty (default, no `-p` passed: `-p 22` would override the `Port` of an ssh-config alias) or digits, 1–65535.
 - `RIG_SSH_KEY`: leading `~/` expanded; file must exist.
 - `RIG_RIGCTL`, `RIG_SPOOL`: absolute paths matching `^/[A-Za-z0-9._/-]+$`.
 
@@ -182,7 +184,7 @@ is found: error listing the paths tried plus the `cp client/rig.env.example …`
   Anything else is rejected locally (exit 2).
 - **ssh options** (one array, reused for rsync's `-e`):
   `-o ConnectTimeout=10 -o ControlMaster=auto -o ControlPersist=60
-  -o ControlPath=~/.ssh/rig-remote-%C`, plus `-p`/`-i` when set. No `BatchMode`
+  -o ControlPath=~/.ssh/rig-remote-%C`, plus `-l "$RIG_USER"` always and `-p`/`-i` when set. No `BatchMode`
   (password users must still work); multiplexing means a password is typed once per
   `wait`/`run`. `%C` (hash) keeps the socket path under macOS's 104-byte limit, which a
   `$TMPDIR` path would not. `~/.ssh` is created with mode 700 if missing.

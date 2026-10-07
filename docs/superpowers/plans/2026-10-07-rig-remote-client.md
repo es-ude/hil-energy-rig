@@ -25,9 +25,10 @@
 **Spec amendments made by this plan** (the docs task writes them back into the spec):
 
 1. `RIG_SSH_PORT` defaults to *empty* (ssh default / `~/.ssh/config`), not `22`: an explicit `-p 22` would override the `Port` of a config alias used as `RIG_HOST`.
-2. ssh/rsync error output is shown with `RIG_HOST` literally replaced by `<rig-host>`, instead of the spec's "ssh's own errors still contain the host". Residual leak, documented: when `RIG_HOST` is a `~/.ssh/config` alias, ssh may print the *resolved* name/IP, which the script cannot know.
+2. ssh/rsync error output is shown with `RIG_HOST` literally replaced by `<rig-host>` (all captured ssh/rsync stderr, on every exit path), instead of the spec's "ssh's own errors still contain the host". Residual leak, documented: when `RIG_HOST` is a `~/.ssh/config` alias, ssh may print the *resolved* name/IP, which the script cannot know.
 3. `run` takes `--interval S` (needed by tests, useful for short jobs).
 4. `.gitignore` also gets `/results/` (default `fetch` destination when run from the repo root).
+5. `RIG_USER` is always passed to ssh as `-l "$RIG_USER"` (and to rsync's `-e`), overriding a `User` of a config alias; it must equal the workstation login because rigctl names the submitter after it.
 
 ## Review Focus
 
