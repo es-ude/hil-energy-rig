@@ -6,6 +6,7 @@ name: release
 on:
   push:
     branches: [master]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -18,8 +19,20 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv run pytest -q
 
+  # rig-remote must run on submitters' Macs: /bin/bash 3.2 and Apple's rsync /
+  # openrsync. tests/test_rig_remote.py prefers /bin/bash, so this is the check.
+  # It can be run manually (workflow_dispatch) before merging.
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: /bin/bash --version | head -1 && rsync --version | head -1
+      - run: uv run pytest -q tests/test_rig_remote.py
+
   tag:
-    needs: test
+    needs: [test, test-macos]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

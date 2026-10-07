@@ -30,8 +30,10 @@ bring-up; `measure.py` + `rig/` are refactored into the executor):
 | `rig-run` | executor: (rig-id, job-dir) → measurement → results written into the job-dir |
 
 Clients install nothing. Submit = `rsync` the bundle into per-user staging +
-`ssh <ws> rigctl submit <dir>`; fetch = `rsync` from `done/`. Only the `rigd`
-user (and leo) can access the USB devices; submitters never touch hardware —
+`ssh <ws> rigctl submit <dir>`; fetch = `rsync` from `done/`.
+`client/rig-remote` wraps exactly these commands in one bash script (ssh +
+rsync only), so the client side still installs nothing.
+Only the `rigd` user (and leo) can access the USB devices; submitters never touch hardware —
 they only talk to the queue.
 
 ## 3. Rig registry and device identity

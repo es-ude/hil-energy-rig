@@ -84,7 +84,8 @@ exists or the transport fails. Either install postfix with the uni mailhub as
 `relayhost` (satellite setup), or `msmtp-mta` with a system-wide
 `/etc/msmtprc`. Test as above with `rig-mail <recipient> healthy rig-a test`.
 
-Submitter workflow:
+Submitter workflow — `client/rig-remote` does all of this from the submitter's
+machine (`client/README.md`); by hand it is:
 
 ```sh
 rsync -a bundle/ ws:/srv/rig/spool/staging/$USER/bundle/

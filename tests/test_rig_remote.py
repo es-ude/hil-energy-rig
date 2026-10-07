@@ -1,0 +1,754 @@
+"""client/rig-remote end to end, without a workstation.
+
+A fake `ssh` on PATH drops its options and the host and runs the "remote"
+command locally. rsync uses it as transport (-e), so the real rsync of the
+platform runs (GNU rsync, Apple rsync or openrsync), and RIG_RIGCTL points at
+the repo's real rigctl on a tmp spool. Every call asserts that the host never
+shows up in the script's output.
+"""
+import collections
+import os
+import pathlib
+import pwd
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+from rig.spool import Spool
+from tests.test_ctl import MANIFEST, REG
+
+ROOT = pathlib.Path(__file__).parents[1]
+SCRIPT = ROOT / "client" / "rig-remote"
+# /bin/bash on macOS is bash 3.2: running the suite there is the 3.2 check.
+BASH = os.environ.get("RIG_TEST_BASH") or ("/bin/bash" if os.path.exists("/bin/bash") else "bash")
+HOST = "203.0.113.77"           # TEST-NET-3; must never appear in the script's output
+USER = pwd.getpwuid(os.getuid()).pw_name
+
+FAKE_SSH = r"""#!/bin/sh
+# Fake ssh: log argv (one line per call, each argument in [...] so an argument
+# containing a space stays recognisable), drop options and host, run the
+# "remote" command locally.
+for a; do printf '[%s]' "$a"; done >> "$RIG_TEST_DIR/ssh-argv"
+echo >> "$RIG_TEST_DIR/ssh-argv"
+while [ $# -gt 0 ]; do
+    case $1 in
+        -o|-p|-i|-l|-O|-F) shift 2 ;;
+        -n) exec </dev/null; shift ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
+host=$1; shift
+fails=$(cat "$RIG_TEST_DIR/ssh-fail" 2>/dev/null || echo 0)
+if [ "$fails" -gt 0 ]; then
+    echo $((fails - 1)) > "$RIG_TEST_DIR/ssh-fail"
+    echo "ssh: connect to host $host port 22: Operation timed out" >&2
+    exit 255
+fi
+[ -f "$RIG_TEST_DIR/ssh-warn" ] && echo "Warning: Permanently added '$host' (ED25519) to the list of known hosts." >&2
+[ -f "$RIG_TEST_DIR/ssh-warn-lower" ] && echo "ssh: Could not resolve hostname $(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" >&2
+exec sh -c "$*"
+"""
+
+# Real rigctl on the tmp spool. RIG_TEST_CHECK_RC stubs `check` (a passing
+# check needs real measurement results); unset, the real check runs.
+RIGCTL = """#!/bin/sh
+if [ "$1" = check ] && [ -n "${{RIG_TEST_CHECK_RC:-}}" ]; then
+    echo "check PASSED (stub)"; exit "$RIG_TEST_CHECK_RC"
+fi
+RIG_CONFIG="{cfg}" PYTHONPATH="{root}" exec "{py}" -c 'import sys; from rig.ctl import main; sys.exit(main(sys.argv[1:]))' "$@"
+"""
+
+W = collections.namedtuple("W", "tmp spool env_file bin home")
+
+
+def _exe(path: pathlib.Path, text: str) -> None:
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def world(tmp_path):
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", USER):
+        pytest.skip(f"local user {USER!r} is not a valid rig submitter name")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    _exe(bin_ / "ssh", FAKE_SSH)
+    (tmp_path / "rigs.toml").write_text(REG)
+    cfg = tmp_path / "rigd.toml"
+    cfg.write_text(f'spool = "{tmp_path / "spool"}"\nregistry = "{tmp_path / "rigs.toml"}"\n'
+                   f'log = "{tmp_path / "rigd.log"}"\n')
+    spool = Spool(tmp_path / "spool")
+    spool.ensure_layout()
+    (spool.staging / USER).mkdir()
+    _exe(tmp_path / "rigctl", RIGCTL.format(cfg=cfg, root=ROOT, py=sys.executable))
+    home = tmp_path / "home"
+    home.mkdir()
+    # Not named rig.env: tests run in tmp_path, where ./rig.env would be picked up.
+    w = W(tmp_path, spool, tmp_path / "test.env", bin_, home)
+    write_env(w, "")
+    return w
+
+
+def write_env(w: W, extra: str, base: bool = True) -> None:
+    text = (f"RIG_HOST={HOST}\nRIG_USER={USER}\nRIG_RIGCTL={w.tmp / 'rigctl'}\n"
+            f"RIG_SPOOL={w.spool.root}\n") if base else ""
+    w.env_file.write_text(text + extra)
+
+
+def run(w: W, *args, env_file=True, extra_env=None, cwd=None, timeout=60):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RIG_")}
+    env.update(PATH=f"{w.bin}{os.pathsep}{os.environ['PATH']}", HOME=str(w.home),
+               TMPDIR=str(w.tmp), RIG_TEST_DIR=str(w.tmp))
+    env.pop("XDG_CONFIG_HOME", None)
+    if env_file:
+        env["RIG_ENV_FILE"] = str(w.env_file)
+    env.update(extra_env or {})
+    r = subprocess.run([BASH, str(SCRIPT), *args], env=env, cwd=cwd or w.tmp,
+                       capture_output=True, text=True, timeout=timeout)
+    assert HOST not in r.stdout + r.stderr, f"host leaked:\n{r.stdout}\n{r.stderr}"
+    return r
+
+
+def ssh_calls(w: W) -> list[list[str]]:
+    f = w.tmp / "ssh-argv"
+    lines = f.read_text().splitlines() if f.exists() else []
+    return [re.findall(r"\[([^\]]*)\]", line) for line in lines]
+
+
+def fail_ssh(w: W, n: int) -> None:
+    (w.tmp / "ssh-fail").write_text(f"{n}\n")
+
+
+# --- help / dispatch ----------------------------------------------------------
+
+def test_help_needs_no_env_file(world):
+    r = run(world, "help", env_file=False)
+    assert r.returncode == 0
+    assert "usage: rig-remote" in r.stdout and "rig.env.example" in r.stdout
+
+
+def test_unknown_command_and_option(world):
+    assert run(world, "frobnicate").returncode == 2
+    assert run(world, "-x", "doctor").returncode == 2
+    assert run(world).returncode == 2
+
+
+# --- env file lookup ------------------------------------------------------------
+
+def test_lookup_order(world):
+    a, b = world.tmp / "a.env", world.tmp / "b.env"
+    for p in (a, b):
+        p.write_text(world.env_file.read_text())
+    cfg = world.home / ".config" / "odt-rig"
+    cfg.mkdir(parents=True)
+    (cfg / "rig.env").write_text(world.env_file.read_text())
+    cwd = world.tmp / "cwd"
+    cwd.mkdir()
+    (cwd / "rig.env").write_text(world.env_file.read_text())
+
+    r = run(world, "-e", str(a), "doctor", env_file=False, extra_env={"RIG_ENV_FILE": str(b)}, cwd=cwd)
+    assert f"env file: {a}" in r.stdout
+    r = run(world, "doctor", env_file=False, extra_env={"RIG_ENV_FILE": str(b)}, cwd=cwd)
+    assert f"env file: {b}" in r.stdout
+    r = run(world, "doctor", env_file=False, cwd=cwd)
+    assert "env file: ./rig.env" in r.stdout
+    r = run(world, "doctor", env_file=False)
+    assert f"env file: {cfg / 'rig.env'}" in r.stdout
+    xdg = world.tmp / "xdg"
+    (xdg / "odt-rig").mkdir(parents=True)
+    (xdg / "odt-rig" / "rig.env").write_text(world.env_file.read_text())
+    r = run(world, "doctor", env_file=False, extra_env={"XDG_CONFIG_HOME": str(xdg)})
+    assert f"env file: {xdg / 'odt-rig' / 'rig.env'}" in r.stdout
+
+
+def test_explicit_missing_env_file_is_an_error(world):
+    cwd = world.tmp / "cwd"
+    cwd.mkdir()
+    (cwd / "rig.env").write_text(world.env_file.read_text())   # must NOT be used
+    r = run(world, "doctor", env_file=False, extra_env={"RIG_ENV_FILE": str(world.tmp / "nope")}, cwd=cwd)
+    assert r.returncode == 2 and "env file not found" in r.stderr
+
+
+def test_no_env_file_found(world):
+    r = run(world, "doctor", env_file=False)
+    assert r.returncode == 2
+    assert "rig.env.example" in r.stderr and "./rig.env" in r.stderr
+
+
+# --- env file parsing and validation --------------------------------------------
+
+@pytest.mark.parametrize("extra, base, msg", [
+    ("RIG_HOTS=x\n", True, "unknown key"),
+    ("RIG_USER=other\n", True, "duplicate key RIG_USER"),
+    ("RIG_SSH_PORT=22  # default\n", True, "whitespace"),
+    ('RIG_SSH_PORT="22\n', True, "unterminated quote"),
+    ("just text\n", True, "expected KEY=VALUE"),
+    (f"RIG_USER={USER}\n", False, "RIG_HOST is not set"),
+    ("RIG_HOST=-oProxyCommand=evil\nRIG_USER=leo\n", False, "RIG_HOST must not"),
+    ("RIG_HOST=leo@h\nRIG_USER=leo\n", False, "put the login in RIG_USER"),
+    ("RIG_HOST=fe80::1\nRIG_USER=leo\n", False, "alias from ~/.ssh/config"),
+    ("RIG_HOST=h:2222\nRIG_USER=leo\n", False, "alias from ~/.ssh/config"),
+    ("RIG_HOST=ws.example\nRIG_USER=Leo\n", False, "not a valid rig submitter name"),
+    ("RIG_SSH_PORT=70000\n", True, "RIG_SSH_PORT"),
+    ("RIG_SSH_PORT=ssh\n", True, "RIG_SSH_PORT"),
+    ("RIG_SSH_KEY=/does/not/exist\n", True, "RIG_SSH_KEY not found"),
+    ("RIG_HOST=ws.example\nRIG_USER=leo\nRIG_RIGCTL=rigctl\n", False, "RIG_RIGCTL"),
+    ("RIG_HOST=ws.example\nRIG_USER=leo\nRIG_SPOOL=/srv/rig spool\n", False, "whitespace"),
+])
+def test_env_errors(world, extra, base, msg):
+    write_env(world, extra, base=base)
+    r = run(world, "doctor")
+    assert r.returncode == 2, r.stderr
+    assert msg in r.stderr
+    assert str(world.env_file) in r.stderr             # every env error names the file
+    assert ssh_calls(world) == []                      # nothing reached the network
+
+
+def test_quotes_comments_blank_lines(world):
+    world.env_file.write_text(
+        "# comment\n\n   # indented comment\n"
+        f"RIG_HOST='{HOST}'\nRIG_USER=\"{USER}\"\n"
+        f"RIG_RIGCTL={world.tmp / 'rigctl'}\nRIG_SPOOL={world.spool.root}\n")
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+
+
+def test_crlf_and_no_trailing_newline(world):
+    text = world.env_file.read_text().replace("\n", "\r\n").rstrip("\r\n")
+    world.env_file.write_text(text)                     # CRLF, last line unterminated
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+
+
+def test_process_env_does_not_override_file(world):
+    r = run(world, "doctor", extra_env={"RIG_HOST": "198.51.100.9", "RIG_USER": "nobody"})
+    assert r.returncode == 0, r.stderr
+    calls = ssh_calls(world)
+    assert calls and all(HOST in argv and "198.51.100.9" not in argv for argv in calls)
+
+
+def test_no_port_flag_by_default(world):
+    run(world, "doctor")
+    assert ssh_calls(world) and all("-p" not in argv for argv in ssh_calls(world))
+    write_env(world, "RIG_SSH_PORT=2222\n")
+    run(world, "doctor")
+    assert any(argv[argv.index("-p") + 1] == "2222" for argv in ssh_calls(world) if "-p" in argv)
+
+
+def test_ssh_key_tilde_is_expanded(world):
+    (world.home / "id_rig").write_text("key")
+    write_env(world, "RIG_SSH_KEY=~/id_rig\n")
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    assert any(str(world.home / "id_rig") in argv for argv in ssh_calls(world))
+
+
+# --- doctor ---------------------------------------------------------------------
+
+def test_doctor_all_ok(world):
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    assert "ssh:      ok" in r.stdout
+    assert "rigctl:   installed v" in r.stdout
+    assert "staging:  ok" in r.stdout
+    assert (world.home / ".ssh").is_dir()
+
+
+def test_concurrent_first_runs_with_empty_home(world):
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(2) as ex:
+        results = list(ex.map(lambda _: run(world, "doctor"), range(2)))
+    assert [r.returncode for r in results] == [0, 0], [r.stderr for r in results]
+    assert (world.home / ".ssh").is_dir()
+
+
+def test_existing_ssh_dir_is_left_untouched(world):
+    ssh = world.home / ".ssh"
+    ssh.mkdir()
+    ssh.chmod(0o755)
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    assert (ssh.stat().st_mode & 0o777) == 0o755
+
+
+def test_new_ssh_dir_is_mode_700(world):
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    assert ((world.home / ".ssh").stat().st_mode & 0o777) == 0o700
+
+
+def test_host_equal_to_user_is_redacted_in_doctor(world):
+    world.env_file.write_text(
+        f"RIG_HOST={USER}\nRIG_USER={USER}\nRIG_RIGCTL={world.tmp / 'rigctl'}\n"
+        f"RIG_SPOOL={world.spool.root}\n")
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    assert "RIG_USER=<rig-host>" in r.stdout
+    assert f"RIG_USER={USER}" not in r.stdout + r.stderr
+
+
+def test_doctor_unreachable(world):
+    fail_ssh(world, 1)
+    r = run(world, "doctor")
+    assert r.returncode == 1
+    assert "<rig-host>" in r.stderr and "VPN" in r.stderr
+    assert "ssh:      FAIL" in r.stdout
+
+
+def test_doctor_missing_staging_dir(world):
+    (world.spool.staging / USER).rmdir()
+    r = run(world, "doctor")
+    assert r.returncode == 1
+    assert "add-rig-user.sh" in r.stdout
+
+
+def test_ssh_warning_on_success_is_redacted(world):
+    (world.tmp / "ssh-warn").write_text("")
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    assert "Permanently added '<rig-host>'" in r.stderr
+
+
+def test_redaction_covers_the_lowercased_host(world):
+    # ssh prints the host lowercased; the mixed-case RIG_HOST must not leak either way.
+    write_env(world, "", base=False)
+    world.env_file.write_text(
+        f"RIG_HOST=Rig-Host.Example\nRIG_USER={USER}\nRIG_RIGCTL={world.tmp / 'rigctl'}\n"
+        f"RIG_SPOOL={world.spool.root}\n")
+    (world.tmp / "ssh-warn").write_text("")
+    (world.tmp / "ssh-warn-lower").write_text("")
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    assert "Permanently added '<rig-host>'" in r.stderr
+    assert "Could not resolve hostname <rig-host>" in r.stderr
+    assert "Rig-Host.Example" not in r.stdout + r.stderr
+    assert "rig-host.example" not in r.stdout + r.stderr
+
+
+def test_ssh_keepalive_options_reach_ssh(world):
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    calls = ssh_calls(world)
+    assert calls
+    for argv in calls:
+        assert "ServerAliveInterval=15" in argv and "ServerAliveCountMax=3" in argv
+        assert argv[argv.index("ServerAliveInterval=15") - 1] == "-o"
+        assert argv[argv.index("ServerAliveCountMax=3") - 1] == "-o"
+
+
+def test_ssh_login_is_rig_user(world):
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    calls = ssh_calls(world)
+    assert calls and all(argv[argv.index("-l") + 1] == USER for argv in calls if "-l" in argv)
+    assert all("-l" in argv for argv in calls)
+
+
+def test_shellcheck_clean():
+    import shutil
+    if not shutil.which("shellcheck"):
+        pytest.skip("shellcheck not installed")
+    # -S warning: info/style notes (e.g. SC2015 on `a && b || die`) are not failures.
+    r = subprocess.run(["shellcheck", "-s", "bash", "-S", "warning", str(SCRIPT)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout
+
+
+# --- job helpers (spool transitions done directly, like rigd would) ---------------
+
+def staged_bundle(w: W, name="b", where=None) -> pathlib.Path:
+    b = (where or w.spool.staging / USER) / name
+    b.mkdir(parents=True)
+    (b / "manifest.toml").write_text(MANIFEST)
+    (b / "fw.elf").write_bytes(b"\x7fELF")
+    return b
+
+
+def queued_job(w: W, name="b") -> str:
+    return w.spool.submit(staged_bundle(w, name), USER)
+
+
+def finish(w: W, job: str, ok=True, results=True) -> None:
+    w.spool.claim(job, "rig-f", 1)
+    if results:
+        res = w.spool.running / "rig-f" / job / "results"
+        res.mkdir()
+        (res / "energy.csv").write_text("schema,2\n")
+    w.spool.finish("rig-f", job, ok, None if ok else "flash failed: no probe")
+
+
+# --- pass-through -----------------------------------------------------------------
+
+def test_status_list_passthrough(world):
+    job = queued_job(world)
+    r = run(world, "status", job)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split()[:2] == ["queued", job]
+    r = run(world, "list", "--limit", "5")
+    assert r.returncode == 0 and job in r.stdout
+
+
+def test_status_unknown_job_keeps_rigctl_rc(world):
+    r = run(world, "status", "20260101-000000-nobody-0000")
+    assert r.returncode == 1 and "unknown job" in r.stderr
+
+
+def test_check_on_queued_job(world):
+    job = queued_job(world)
+    r = run(world, "check", job)
+    assert r.returncode == 1 and "job is queued" in r.stdout
+
+
+def test_cancel_queued(world):
+    job = queued_job(world)
+    r = run(world, "cancel", job)
+    assert r.returncode == 0, r.stderr
+    assert "canceled" in r.stdout
+    assert run(world, "cancel", job, "--force").returncode == 1     # already failed
+
+
+def test_passthrough_usage_errors(world):
+    for args in (["status"], ["status", "a", "b"], ["cancel", "a", "--now"],
+                 ["list", "--limit"], ["list", "--limit", "x"], ["list", "x"]):
+        r = run(world, *args)
+        assert r.returncode == 2, args
+        assert "usage: rig-remote" in r.stderr
+    assert ssh_calls(world) == []
+
+
+def test_job_id_injection_rejected(world):
+    for bad in ("x;touch pwned", "$(id)", "-rf", "a b", "../x"):
+        r = run(world, "status", bad)
+        assert r.returncode == 2, bad
+        assert "invalid job id" in r.stderr
+    assert ssh_calls(world) == []
+    assert not (world.tmp / "pwned").exists()
+
+
+def test_passthrough_unreachable_is_exit_1_and_redacted(world):
+    fail_ssh(world, 1)
+    r = run(world, "status", "20260101-000000-nobody-0000")
+    assert r.returncode == 1
+    assert "ssh: connect to host <rig-host> port 22" in r.stderr
+    assert "VPN" in r.stderr
+
+
+def local_bundle(w: W, name="har") -> pathlib.Path:
+    return staged_bundle(w, name, where=w.tmp / "bundles")
+
+
+def test_submit_queues_and_prints_only_the_job_id(world):
+    b = local_bundle(world)
+    r = run(world, "submit", str(b))
+    assert r.returncode == 0, r.stderr
+    job = r.stdout.strip()
+    assert r.stdout == job + "\n"
+    assert re.fullmatch(rf"\d{{8}}-\d{{6}}-{USER}-[0-9a-f]{{4}}", job)
+    assert (world.spool.queue / job / "fw.elf").exists()
+    assert list((world.spool.staging / USER).iterdir()) == []     # moved, not copied
+    assert "uploading" in r.stderr and f"staging/{USER}/har-" in r.stderr
+    assert not (b / "job.toml").exists()                          # local bundle untouched
+
+
+def test_concurrent_submits_of_one_bundle_stay_separate(world):
+    import concurrent.futures
+    b = local_bundle(world)
+    with concurrent.futures.ThreadPoolExecutor(2) as ex:
+        results = list(ex.map(lambda _: run(world, "submit", str(b)), range(2)))
+    assert [r.returncode for r in results] == [0, 0], [r.stderr for r in results]
+    jobs = [r.stdout.strip() for r in results]
+    assert len(set(jobs)) == 2
+    for job in jobs:
+        files = {p.name for p in (world.spool.queue / job).iterdir()} - {"job.toml"}
+        assert files == {"manifest.toml", "fw.elf"}
+    assert list((world.spool.staging / USER).iterdir()) == []
+
+
+def test_submit_bundle_path_containing_the_host_is_redacted(world):
+    b = local_bundle(world, HOST)               # run() fails on any HOST in the output
+    r = run(world, "submit", str(b))
+    assert r.returncode == 0, r.stderr
+    assert "uploading" in r.stderr and "<rig-host>" in r.stderr
+
+
+def test_job_id_on_stdout_is_never_redacted(world):
+    # Host equal to the login: the host string is a substring of the job id.
+    world.env_file.write_text(
+        f"RIG_HOST={USER}\nRIG_USER={USER}\nRIG_RIGCTL={world.tmp / 'rigctl'}\n"
+        f"RIG_SPOOL={world.spool.root}\n")
+    r = run(world, "submit", str(local_bundle(world)))
+    assert r.returncode == 0, r.stderr
+    job = r.stdout.strip()
+    assert re.fullmatch(rf"\d{{8}}-\d{{6}}-{USER}-[0-9a-f]{{4}}", job), r.stdout
+    assert (world.spool.queue / job).is_dir()
+
+
+def test_submit_dot_and_trailing_slash(world):
+    b = local_bundle(world, "my_bundle.v2")
+    r = run(world, "submit", ".", cwd=b)
+    assert r.returncode == 0, r.stderr
+    assert f"staging/{USER}/my_bundle.v2-" in r.stderr
+    r = run(world, "submit", str(b) + "/")
+    assert r.returncode == 0, r.stderr
+    assert f"staging/{USER}/my_bundle.v2-" in r.stderr
+
+
+def test_submit_local_refusals(world):
+    assert run(world, "submit", str(world.tmp / "missing")).returncode == 2
+    b = local_bundle(world)
+    (b / "job.toml").write_text("x")
+    r = run(world, "submit", str(b))
+    assert r.returncode == 2 and "job.toml" in r.stderr
+    b2 = local_bundle(world, "no-manifest")
+    (b2 / "manifest.toml").unlink()
+    r = run(world, "submit", str(b2))
+    assert r.returncode == 2 and "manifest.toml" in r.stderr
+    b3 = local_bundle(world, "bad name")
+    r = run(world, "submit", str(b3))
+    assert r.returncode == 2 and "may only contain" in r.stderr
+    assert ssh_calls(world) == []
+
+
+def test_submit_refused_by_rigctl_keeps_rc_and_upload(world):
+    b = local_bundle(world)
+    (b / "fw.elf").unlink()                       # manifest names fw.elf
+    r = run(world, "submit", str(b))
+    assert r.returncode == 2
+    assert "submit refused" in r.stderr and "stays in" in r.stderr
+    assert r.stdout == ""
+    assert len(list((world.spool.staging / USER).iterdir())) == 1
+
+
+def test_submit_unreachable(world):
+    fail_ssh(world, 1)                            # rsync's ssh fails
+    r = run(world, "submit", str(local_bundle(world)))
+    assert r.returncode == 1
+    assert "<rig-host>" in r.stderr and "VPN" in r.stderr and "upload failed" in r.stderr
+    assert r.stdout == ""
+
+
+def test_submit_with_key_path_containing_space(world):
+    key = world.home / "my keys" / "id rig"
+    key.parent.mkdir()
+    key.write_text("key")
+    write_env(world, f'RIG_SSH_KEY="{key}"\n')
+    r = run(world, "submit", str(local_bundle(world)))
+    assert r.returncode == 0, r.stderr
+    rsync_call = next(argv for argv in ssh_calls(world) if "--server" in argv)
+    assert str(key) in rsync_call                 # reached ssh as ONE argument
+
+
+def finish_later(w: W, delay=1.0, **kw) -> threading.Thread:
+    """Finish the first queued job `delay` s after it shows up (rigd stand-in)."""
+    def go():
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            jobs = sorted(p.name for p in w.spool.queue.iterdir())
+            if jobs:
+                time.sleep(delay)
+                finish(w, jobs[0], **kw)
+                return
+            time.sleep(0.05)
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    return t
+
+
+def test_wait_done(world):
+    job = queued_job(world)
+    finish(world, job)
+    r = run(world, "wait", job)
+    assert r.returncode == 0, r.stderr
+    assert f"{job}: done" in r.stderr
+
+
+def test_wait_follows_transitions(world):
+    job = queued_job(world)
+    t = finish_later(world, delay=1.5)
+    r = run(world, "wait", job, "--interval", "1")
+    t.join()
+    assert r.returncode == 0, r.stderr
+    assert r.stderr.count(f"{job}: queued") == 1          # state changes only
+    assert f"{job}: done" in r.stderr
+
+
+def test_wait_failed(world):
+    job = queued_job(world)
+    finish(world, job, ok=False)
+    r = run(world, "wait", job)
+    assert r.returncode == 1
+    assert "error:" in r.stderr and "flash failed" in r.stderr
+
+
+def test_wait_timeout(world):
+    job = queued_job(world)
+    r = run(world, "wait", job, "--timeout", "1", "--interval", "1")
+    assert r.returncode == 1
+    assert "timeout" in r.stderr and f"rig-remote wait {job}" in r.stderr
+
+
+def test_wait_timeout_is_not_overshot_by_a_long_interval(world):
+    job = queued_job(world)
+    t0 = time.monotonic()
+    r = run(world, "wait", job, "--timeout", "2", "--interval", "30")
+    elapsed = time.monotonic() - t0
+    assert r.returncode == 1
+    assert "timeout" in r.stderr
+    assert elapsed < 10, elapsed
+
+
+def test_wait_tolerates_three_ssh_failures(world):
+    job = queued_job(world)
+    finish(world, job)
+    fail_ssh(world, 3)
+    r = run(world, "wait", job, "--interval", "1")
+    assert r.returncode == 0, r.stderr
+    assert r.stderr.count("retrying") == 3
+
+
+def test_wait_gives_up_after_fourth_ssh_failure(world):
+    job = queued_job(world)
+    fail_ssh(world, 4)
+    r = run(world, "wait", job, "--interval", "1")
+    assert r.returncode == 1
+    assert "keeps running on the rig" in r.stderr and f"rig-remote wait {job}" in r.stderr
+    assert "<rig-host>" in r.stderr
+
+
+def test_wait_unknown_job(world):
+    r = run(world, "wait", "20260101-000000-nobody-0000")
+    assert r.returncode == 1 and "unknown job" in r.stderr
+
+
+def test_wait_usage(world):
+    for args in (["wait"], ["wait", "j", "--interval", "0"], ["wait", "j", "--timeout", "x"],
+                 ["wait", "j", "k"], ["wait", "j", "--bogus"]):
+        assert run(world, *args).returncode == 2, args
+
+
+def test_wait_ctrl_c_prints_resume_hint(world):
+    job = queued_job(world)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RIG_")}
+    env.update(PATH=f"{world.bin}{os.pathsep}{os.environ['PATH']}", HOME=str(world.home),
+               TMPDIR=str(world.tmp), RIG_TEST_DIR=str(world.tmp), RIG_ENV_FILE=str(world.env_file))
+    p = subprocess.Popen([BASH, str(SCRIPT), "wait", job, "--interval", "1"], env=env,
+                         cwd=world.tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(2.0)
+    p.send_signal(signal.SIGINT)
+    out, err = p.communicate(timeout=20)
+    assert p.returncode == 130, err
+    assert f"interrupted; resume with: rig-remote wait {job}" in err
+    assert HOST not in out + err
+
+
+# --- fetch --------------------------------------------------------------------------
+
+def test_fetch_done_default_dest(world):
+    job = queued_job(world)
+    finish(world, job)
+    r = run(world, "fetch", job)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == f"results/{job}\n"
+    assert (world.tmp / "results" / job / "energy.csv").read_text() == "schema,2\n"
+
+
+def test_fetch_custom_dest(world):
+    job = queued_job(world)
+    finish(world, job)
+    r = run(world, "fetch", job, "out/x")
+    assert r.returncode == 0, r.stderr
+    assert (world.tmp / "out" / "x" / "energy.csv").exists()
+
+
+def test_fetch_failed_job_copies_what_exists(world):
+    job = queued_job(world)
+    finish(world, job, ok=False, results=False)
+    r = run(world, "fetch", job)
+    assert r.returncode == 0, r.stderr
+    assert "failed" in r.stderr
+    assert "flash failed" in (world.tmp / "results" / job / "error.txt").read_text()
+
+
+def test_fetch_not_finished(world):
+    job = queued_job(world)
+    r = run(world, "fetch", job)
+    assert r.returncode == 1
+    assert "nothing to fetch yet" in r.stderr and f"rig-remote wait {job}" in r.stderr
+    assert not (world.tmp / "results").exists()
+
+
+def test_fetch_unknown_and_usage(world):
+    assert run(world, "fetch", "20260101-000000-nobody-0000").returncode == 1
+    assert run(world, "fetch").returncode == 2
+    assert run(world, "fetch", "a", "b", "c").returncode == 2
+
+
+def job_from(stderr: str) -> str:
+    return re.search(r"submitted (\S+)", stderr).group(1)
+
+
+def test_run_happy_path(world):
+    t = finish_later(world)
+    r = run(world, "run", str(local_bundle(world)), "--interval", "1",
+            extra_env={"RIG_TEST_CHECK_RC": "0"})
+    t.join()
+    assert r.returncode == 0, r.stderr
+    job = job_from(r.stderr)
+    assert r.stdout.splitlines()[-1] == f"results/{job}"
+    assert (world.tmp / "results" / job / "energy.csv").exists()
+
+
+def test_run_check_fail_still_fetches(world):
+    t = finish_later(world)                       # fake results: the real check fails
+    r = run(world, "run", str(local_bundle(world)), "--interval", "1")
+    t.join()
+    assert r.returncode == 1
+    job = job_from(r.stderr)
+    assert f"check FAILED for {job}" in r.stderr
+    assert (world.tmp / "results" / job / "energy.csv").exists()
+    assert r.stdout.splitlines()[-1] == f"results/{job}"
+
+
+def test_run_job_failed_on_rig(world):
+    t = finish_later(world, ok=False, results=False)
+    r = run(world, "run", str(local_bundle(world)), "--interval", "1")
+    t.join()
+    assert r.returncode == 1
+    job = job_from(r.stderr)
+    assert f"job {job} failed on the rig" in r.stderr
+    assert (world.tmp / "results" / job / "error.txt").exists()
+
+
+def test_run_submit_refused(world):
+    b = local_bundle(world)
+    (b / "fw.elf").unlink()
+    r = run(world, "run", str(b), "--interval", "1")
+    assert r.returncode == 2
+    assert "submit refused" in r.stderr and "submitted" not in r.stderr
+
+
+def test_run_unreachable_during_wait(world):
+    def cut_later():
+        end = time.monotonic() + 30
+        while time.monotonic() < end and not any(world.spool.queue.iterdir()):
+            time.sleep(0.05)
+        fail_ssh(world, 99)
+    t = threading.Thread(target=cut_later, daemon=True)
+    t.start()
+    r = run(world, "run", str(local_bundle(world)), "--interval", "1")
+    t.join()
+    assert r.returncode == 1
+    job = job_from(r.stderr)
+    assert f"rig-remote wait {job}" in r.stderr and f"rig-remote fetch {job}" in r.stderr
+
+
+def test_run_usage(world):
+    assert run(world, "run").returncode == 2
+    assert run(world, "run", "a", "b").returncode == 2
+    assert run(world, "run", "a", "--interval", "0").returncode == 2

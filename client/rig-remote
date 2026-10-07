@@ -1,0 +1,521 @@
+#!/usr/bin/env bash
+# rig-remote -- use the odt-energy-rig queue from your own machine.
+#
+# Wraps the rsync + `ssh <workstation> rigctl ...` workflow of deploy/INSTALL.md.
+# The workstation's address lives in an env file that is never committed
+# (template: client/rig.env.example) and that this script never prints.
+# Runs on Linux and macOS: bash 3.2 subset, needs only ssh and rsync
+# (GNU rsync, Apple rsync 2.6.9 or openrsync). User docs: client/README.md.
+#
+# Usage: rig-remote help
+set -euo pipefail
+
+PROG=rig-remote
+ENV_KEYS="RIG_HOST RIG_USER RIG_SSH_PORT RIG_SSH_KEY RIG_RIGCTL RIG_SPOOL"
+# Same rule as SUBMITTER_RE in rig/spool.py: fail here, before any upload.
+SUBMITTER_RE='^[a-z_][a-z0-9_-]{0,31}$'
+# Everything put into a remote command is validated against one of these
+# instead of quoted: the remote login shell may be bash or zsh.
+NAME_RE='^[A-Za-z0-9._-]+$'
+ABS_PATH_RE='^/[A-Za-z0-9._/-]+$'
+
+ENV_FILE=""
+TMP_DIR=""
+REMOTE_QUIET=0
+RESUME_HINT=""
+
+say() { echo "$PROG: $(redact_text "$*")" >&2; }
+die() { say "$*"; exit 2; }                 # bad env file or usage
+usage_die() { die "usage: $PROG $*"; }
+
+usage() {
+    cat <<'EOF'
+usage: rig-remote [-e ENVFILE] <command> [args]
+
+commands:
+  doctor                       check env file, ssh connection, rigctl, staging dir
+  submit <bundle-dir>          upload a bundle and queue it; prints the job id
+  status <job>                 state of a job (rigctl status)
+  check <job>                  plausibility verdict for a done job (rigctl check)
+  cancel <job> [--force]       cancel a queued or running job (rigctl cancel)
+  list [--limit N]             recent jobs (rigctl list)
+  wait <job> [--timeout S] [--interval S]
+                               poll until the job is done (exit 0) or failed (exit 1)
+  fetch <job> [dest]           copy the results to dest (default ./results/<job>/)
+  run <bundle-dir> [--interval S]
+                               submit, wait, check, fetch
+  help                         this text
+
+env file (first match wins; KEY=VALUE lines, read but never sourced):
+  -e ENVFILE, $RIG_ENV_FILE, ./rig.env, ${XDG_CONFIG_HOME:-~/.config}/odt-rig/rig.env
+  template: client/rig.env.example
+
+exit codes: 0 ok; 1 job or check failed, timeout, workstation unreachable;
+  2 bad env file or usage, or rigctl refused a bundle (submit, run);
+  status/check/cancel/list return rigctl's code unchanged.
+EOF
+}
+
+# --- env file -----------------------------------------------------------------
+
+# find_env_file EXPLICIT: print the env file to use. An explicitly named file
+# (-e or $RIG_ENV_FILE) must exist; it never falls through to the defaults.
+find_env_file() {
+    local explicit=${1:-${RIG_ENV_FILE:-}}
+    local user_file=${XDG_CONFIG_HOME:-$HOME/.config}/odt-rig/rig.env
+    if [ -n "$explicit" ]; then
+        [ -f "$explicit" ] || die "env file not found: $explicit"
+        echo "$explicit"
+    elif [ -f ./rig.env ]; then
+        echo ./rig.env
+    elif [ -f "$user_file" ]; then
+        echo "$user_file"
+    else
+        die "no env file found (tried ./rig.env and $user_file). Create one:
+    mkdir -p \"$(dirname "$user_file")\"
+    cp client/rig.env.example \"$user_file\"    # then fill in RIG_HOST and RIG_USER"
+    fi
+}
+
+# load_env FILE: strict KEY=VALUE parser. Only the keys in ENV_KEYS, each at
+# most once; one pair of '...' or "..." is stripped, nothing is expanded.
+# RIG_* from the process environment are dropped: the file is the one source.
+load_env() {
+    local file=$1 line key val n=0 seen=" "
+    for key in $ENV_KEYS; do unset "$key"; done
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n + 1))
+        line=${line%$'\r'}
+        line=${line#"${line%%[![:space:]]*}"}
+        case $line in '' | '#'*) continue ;; esac
+        case $line in *=*) ;; *) die "$file:$n: expected KEY=VALUE" ;; esac
+        key=${line%%=*}
+        val=${line#*=}
+        case " $ENV_KEYS " in
+            *" $key "*) ;;
+            *) die "$file:$n: unknown key '$key' (allowed: $ENV_KEYS)" ;;
+        esac
+        case $seen in *" $key "*) die "$file:$n: duplicate key $key" ;; esac
+        seen="$seen$key "
+        case $val in
+            \"*)
+                [ "${#val}" -ge 2 ] && [ "${val%\"}" != "$val" ] || die "$file:$n: unterminated quote"
+                val=${val#\"}; val=${val%\"} ;;
+            \'*)
+                [ "${#val}" -ge 2 ] && [ "${val%\'}" != "$val" ] || die "$file:$n: unterminated quote"
+                val=${val#\'}; val=${val%\'} ;;
+            *[[:space:]]*)
+                die "$file:$n: value contains whitespace (quote it; comments go on their own line)" ;;
+        esac
+        printf -v "$key" '%s' "$val"
+    done < "$file"
+}
+
+# validate_env FILE: required keys, defaults, and the shape of every value.
+validate_env() {
+    local file=$1
+    RIG_SSH_PORT=${RIG_SSH_PORT:-}
+    RIG_SSH_KEY=${RIG_SSH_KEY:-}
+    RIG_RIGCTL=${RIG_RIGCTL:-/opt/odt-energy-rig/.venv/bin/rigctl}
+    RIG_SPOOL=${RIG_SPOOL:-/srv/rig/spool}
+    [ -n "${RIG_HOST:-}" ] || die "$file: RIG_HOST is not set"
+    [ -n "${RIG_USER:-}" ] || die "$file: RIG_USER is not set"
+    case $RIG_HOST in
+        -* | *[[:space:]]*) die "$file: RIG_HOST must not start with '-' or contain whitespace" ;;
+        *@*) die "$file: RIG_HOST must not contain '@' - put the login in RIG_USER" ;;
+        *:*) die "$file: RIG_HOST must not contain ':' - for IPv6 literals or ports use an alias from ~/.ssh/config" ;;
+    esac
+    [[ $RIG_USER =~ $SUBMITTER_RE ]] ||
+        die "$file: RIG_USER '$RIG_USER' is not a valid rig submitter name (lowercase, [a-z_][a-z0-9_-]*, at most 32)"
+    if [ -n "$RIG_SSH_PORT" ]; then
+        [[ $RIG_SSH_PORT =~ ^[0-9]{1,5}$ ]] && [ "$RIG_SSH_PORT" -ge 1 ] && [ "$RIG_SSH_PORT" -le 65535 ] ||
+            die "$file: RIG_SSH_PORT must be a number 1-65535"
+    fi
+    if [ -n "$RIG_SSH_KEY" ]; then
+        case $RIG_SSH_KEY in \~/*) RIG_SSH_KEY=$HOME/${RIG_SSH_KEY#\~/} ;; esac
+        case $RIG_SSH_KEY in *"'"*) die "$file: RIG_SSH_KEY must not contain a single quote" ;; esac
+        [ -f "$RIG_SSH_KEY" ] || die "$file: RIG_SSH_KEY not found: $RIG_SSH_KEY"
+    fi
+    [[ $RIG_RIGCTL =~ $ABS_PATH_RE ]] || die "$file: RIG_RIGCTL must be an absolute path (A-Z a-z 0-9 . _ - /)"
+    [[ $RIG_SPOOL =~ $ABS_PATH_RE ]] || die "$file: RIG_SPOOL must be an absolute path (A-Z a-z 0-9 . _ - /)"
+}
+
+# --- transport ----------------------------------------------------------------
+
+# setup_ssh: SSH_OPTS for ssh, the same options as one string for rsync -e.
+setup_ssh() {
+    # A concurrent first run may create it between a test and the mkdir: an
+    # existing directory is fine and is left as it is.
+    mkdir -m 700 "$HOME/.ssh" 2>/dev/null || [ -d "$HOME/.ssh" ] || die "cannot create $HOME/.ssh"
+    # One master connection: wait/run poll without reconnecting, and a password
+    # is typed once. %C is a hash, so the socket path stays below macOS's
+    # 104-byte limit (a $TMPDIR path would not). ssh expands the ~ itself.
+    # shellcheck disable=SC2088
+    # ServerAlive*: a dead VPN must make ssh fail (255) within ~45 s, so wait's
+    # timeout and retries can fire instead of hanging on a stuck connection.
+    SSH_OPTS=(-l "$RIG_USER" -o ConnectTimeout=10 -o ControlMaster=auto -o ControlPersist=60
+        -o ServerAliveInterval=15 -o ServerAliveCountMax=3
+        -o "ControlPath=~/.ssh/rig-remote-%C")
+    # No -p/-i unless set: RIG_HOST may be a ~/.ssh/config alias with its own Port.
+    [ -z "$RIG_SSH_PORT" ] || SSH_OPTS+=(-p "$RIG_SSH_PORT")
+    [ -z "$RIG_SSH_KEY" ] || SSH_OPTS+=(-i "$RIG_SSH_KEY")
+    # rsync -e splits its string honoring single quotes (GNU rsync and openrsync);
+    # validate_env keeps single quotes out of RIG_SSH_KEY.
+    local a
+    RSYNC_E=ssh
+    for a in "${SSH_OPTS[@]}"; do RSYNC_E="$RSYNC_E '$a'"; done
+}
+
+# redact_text TEXT: print TEXT with RIG_HOST (once set) replaced by <rig-host>.
+# Every message the script prints goes through this: say, redact, the doctor
+# lines and the printed job id / dest.
+redact_text() {
+    local text=$1 lower
+    if [ -n "${RIG_HOST:-}" ]; then
+        text=${text//"$RIG_HOST"/<rig-host>}
+        # ssh prints the host lowercased; bash 3.2 has no ${v,,}. Skipped when
+        # it is already lowercase, or the pass would mangle <rig-host> itself.
+        lower=$(printf '%s' "$RIG_HOST" | tr '[:upper:]' '[:lower:]')
+        [ "$lower" = "$RIG_HOST" ] || text=${text//"$lower"/<rig-host>}
+    fi
+    printf '%s\n' "$text"
+}
+
+# redact FILE: print captured ssh/rsync stderr with the host replaced.
+redact() {
+    local raw
+    raw=$(cat "$1")
+    [ -n "$raw" ] || return 0
+    redact_text "$raw" >&2
+}
+
+# ssh_hint FILE: one line on what probably went wrong with the connection.
+ssh_hint() {
+    case $(cat "$1") in
+        *"Permission denied (publickey"* | *"Permission denied (password"* | *"Permission denied (keyboard"*)
+            say "hint: ssh login refused - check RIG_USER and RIG_SSH_KEY in $ENV_FILE" ;;
+        *"Host key verification failed"*)
+            say "hint: unknown host key - ssh to the workstation once by hand and accept it" ;;
+        *)
+            say "hint: cannot reach the workstation - on the uni network / VPN? ($PROG doctor checks the setup)" ;;
+    esac
+}
+
+# rsync_failed FILE RC: report a failed rsync without the host; add the ssh
+# hint when the transport (not rsync itself) failed.
+rsync_failed() {
+    redact "$1"
+    case "$2:$(cat "$1")" in
+        255:* | *"ssh: "* | *"Permission denied (publickey"* | *"Host key verification"* | *"connection unexpectedly closed"*)
+            ssh_hint "$1" ;;
+    esac
+}
+
+# remote ARGS...: run ARGS on the workstation. stdout streams through; stderr
+# (rigctl's) is passed on after the call. If ssh itself fails (255), its error
+# is reported without the host - or not at all with REMOTE_QUIET=1 (wait's
+# retries) - and 255 is returned; otherwise the remote exit code.
+remote() {
+    local rc=0
+    ssh -n "${SSH_OPTS[@]}" "$RIG_HOST" "$@" 2>"$TMP_DIR/ssh.err" || rc=$?
+    if [ "$rc" -eq 255 ]; then
+        if [ "$REMOTE_QUIET" != 1 ]; then
+            redact "$TMP_DIR/ssh.err"
+            ssh_hint "$TMP_DIR/ssh.err"
+        fi
+        return 255
+    fi
+    redact "$TMP_DIR/ssh.err"
+    return "$rc"
+}
+
+# --- commands -----------------------------------------------------------------
+
+cmd_doctor() {
+    [ $# -eq 0 ] || usage_die "doctor"
+    local rc=0 out staging=$RIG_SPOOL/staging/$RIG_USER
+    redact_text "env file: $ENV_FILE (ok, RIG_USER=$RIG_USER)"
+    remote true || rc=$?
+    if [ "$rc" -ne 0 ]; then redact_text "ssh:      FAIL"; return 1; fi
+    redact_text "ssh:      ok"
+    out=$(remote "$RIG_RIGCTL" version) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        redact_text "rigctl:   FAIL - $RIG_RIGCTL did not run (check RIG_RIGCTL)"
+        return 1
+    fi
+    redact_text "rigctl:   ${out%%$'\n'*}"
+    remote test -d "$staging" -a -w "$staging" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        redact_text "staging:  FAIL - $staging missing or not writable; ask a rig admin to run deploy/add-rig-user.sh $RIG_USER"
+        return 1
+    fi
+    redact_text "staging:  ok"
+}
+
+# check_job JOB: job ids go into a remote command line, so only [A-Za-z0-9._-].
+check_job() {
+    [[ $1 =~ $NAME_RE ]] && [ "${1#-}" = "$1" ] || die "invalid job id '$1'"
+}
+
+# passthrough RIGCTL_ARGS...: rigctl on the workstation, output and exit code
+# unchanged; a failed connection (255) becomes 1.
+passthrough() {
+    local rc=0
+    remote "$RIG_RIGCTL" "$@" || rc=$?
+    [ "$rc" -ne 255 ] || rc=1
+    return "$rc"
+}
+
+cmd_status() {
+    [ $# -eq 1 ] || usage_die "status <job>"
+    check_job "$1"
+    passthrough status "$1"
+}
+
+cmd_check() {
+    [ $# -eq 1 ] || usage_die "check <job>"
+    check_job "$1"
+    passthrough check "$1"
+}
+
+cmd_cancel() {
+    case $# in
+        1) check_job "$1"; passthrough cancel "$1" ;;
+        2)
+            [ "$2" = --force ] || usage_die "cancel <job> [--force]"
+            check_job "$1"
+            passthrough cancel "$1" --force ;;
+        *) usage_die "cancel <job> [--force]" ;;
+    esac
+}
+
+cmd_list() {
+    case $# in
+        0) passthrough list ;;
+        2)
+            [ "$1" = --limit ] && [[ $2 =~ ^[0-9]+$ ]] || usage_die "list [--limit N]"
+            passthrough list --limit "$2" ;;
+        *) usage_die "list [--limit N]" ;;
+    esac
+}
+
+# submit_bundle DIR: upload DIR into a fresh staging dir (timestamp plus pid and
+# $RANDOM, so neither an aborted earlier upload nor a concurrent submit of a
+# same-named bundle can mix in), queue it, print the job id.
+# rigctl submit moves the staging dir into the queue.
+submit_bundle() {
+    local dir=$1 name stage job rc=0
+    [ -d "$dir" ] || die "not a directory: $dir"
+    [ -f "$dir/manifest.toml" ] || die "$dir has no manifest.toml - not a rig bundle (see INTERFACE-419.md)"
+    [ ! -e "$dir/job.toml" ] || die "$dir contains job.toml (left by an earlier submit) - remove it first"
+    name=$(CDPATH='' cd "$dir" && basename "$PWD")
+    [[ $name =~ $NAME_RE ]] || die "bundle directory name '$name' may only contain A-Z a-z 0-9 . _ -"
+    stage=staging/$RIG_USER/$name-$(date +%Y%m%d-%H%M%S)-$$-$RANDOM
+    say "uploading $dir to $stage"
+    rsync -a -e "$RSYNC_E" "$dir/" "$RIG_HOST:$RIG_SPOOL/$stage/" >/dev/null 2>"$TMP_DIR/rsync.err" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        rsync_failed "$TMP_DIR/rsync.err" "$rc"
+        say "upload failed"
+        return 1
+    fi
+    job=$(remote "$RIG_RIGCTL" submit "$RIG_SPOOL/$stage") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        say "submit failed; the upload stays in $stage"
+        [ "$rc" -ne 255 ] || rc=1
+        return "$rc"
+    fi
+    [[ $job =~ $NAME_RE ]] || { say "unexpected output from rigctl submit: $job"; return 1; }
+    echo "$job"
+}
+
+cmd_submit() {
+    [ $# -eq 1 ] || usage_die "submit <bundle-dir>"
+    local job
+    job=$(submit_bundle "$1")
+    echo "$job"                        # stdout is data, not diagnostics: never redacted
+}
+
+WAIT_STATE=""
+
+on_int() {
+    [ -z "$RESUME_HINT" ] || say "interrupted; $RESUME_HINT"
+    exit 130
+}
+
+# wait_job JOB TIMEOUT INTERVAL: poll rigctl status until done (0) or failed,
+# timed out, unreachable (1). TIMEOUT 0 = no timeout. Up to 3 ssh failures in
+# a row are tolerated (VPN hiccup). State changes only are reported. Sets
+# WAIT_STATE to the last state seen.
+wait_job() {
+    local job=$1 timeout=$2 interval=$3 out state rc fails=0 start=$SECONDS remaining nap err
+    WAIT_STATE=""
+    RESUME_HINT="resume with: $PROG wait $job"
+    while :; do
+        rc=0
+        out=$(REMOTE_QUIET=1 remote "$RIG_RIGCTL" status "$job") || rc=$?
+        if [ "$rc" -eq 255 ]; then
+            fails=$((fails + 1))
+            if [ "$fails" -gt 3 ]; then
+                redact "$TMP_DIR/ssh.err"
+                ssh_hint "$TMP_DIR/ssh.err"
+                say "the job keeps running on the rig; $RESUME_HINT"
+                return 1
+            fi
+            say "workstation unreachable ($fails/3), retrying"
+        elif [ "$rc" -ne 0 ]; then
+            return 1                        # unknown job: rigctl said so on stderr
+        else
+            fails=0
+            state=${out%% *}
+            [ "$state" = "$WAIT_STATE" ] || say "$job: $state"
+            WAIT_STATE=$state
+            case $state in
+                done) return 0 ;;
+                failed)
+                    err=$(printf '%s\n' "$out" | grep '^error:' || true)
+                    [ -z "$err" ] || redact_text "$err" >&2
+                    return 1 ;;
+                queued | running) ;;
+                *) say "unexpected output from rigctl status: ${out%%$'\n'*}"; return 1 ;;
+            esac
+        fi
+        if [ "$timeout" -gt 0 ] && [ $((SECONDS - start)) -ge "$timeout" ]; then
+            say "timeout after ${timeout}s, $job is ${WAIT_STATE:-unknown}; $RESUME_HINT"
+            return 1
+        fi
+        nap=$interval
+        if [ "$timeout" -gt 0 ]; then
+            # Wake at the deadline, not up to one interval after it.
+            remaining=$((timeout - (SECONDS - start)))
+            [ "$remaining" -ge "$interval" ] || nap=$remaining
+        fi
+        sleep "$nap"
+    done
+}
+
+cmd_wait() {
+    local job="" timeout=0 interval=10 syn="wait <job> [--timeout S] [--interval S]"
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --timeout)
+                [ $# -ge 2 ] && [[ $2 =~ ^[0-9]+$ ]] || usage_die "$syn"
+                timeout=$2; shift 2 ;;
+            --interval)
+                [ $# -ge 2 ] && [[ $2 =~ ^[1-9][0-9]*$ ]] || usage_die "$syn"
+                interval=$2; shift 2 ;;
+            -*) usage_die "$syn" ;;
+            *) [ -z "$job" ] || usage_die "$syn"; job=$1; shift ;;
+        esac
+    done
+    [ -n "$job" ] || usage_die "$syn"
+    check_job "$job"
+    wait_job "$job" "$timeout" "$interval"
+}
+
+# fetch_job JOB DEST: copy a finished job to DEST and print DEST. The job dir
+# comes from rigctl status (done/ or failed/); a failed job is copied whole
+# (error.txt, partial results), a done one only results/.
+fetch_job() {
+    local job=$1 dest=$2 out state path src rc=0
+    out=$(remote "$RIG_RIGCTL" status "$job") || rc=$?
+    [ "$rc" -eq 0 ] || return 1
+    state=${out%% *}
+    path=$(printf '%s\n' "$out" | sed -n 's/^path: *//p')
+    [[ $path =~ $ABS_PATH_RE ]] || { say "unexpected output from rigctl status for $job"; return 1; }
+    case $state in
+        done) src=$path/results/ ;;
+        failed)
+            src=$path/
+            say "$job failed; fetching what exists (error.txt, partial results)" ;;
+        *)
+            say "$job is $state - nothing to fetch yet (try: $PROG wait $job)"
+            return 1 ;;
+    esac
+    mkdir -p "$dest"
+    rsync -a -e "$RSYNC_E" "$RIG_HOST:$src" "$dest/" >/dev/null 2>"$TMP_DIR/rsync.err" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        rsync_failed "$TMP_DIR/rsync.err" "$rc"
+        say "fetch of $job failed"
+        return 1
+    fi
+    say "fetched $job to $dest"
+    echo "$dest"                       # stdout is data, not diagnostics: never redacted
+}
+
+cmd_fetch() {
+    [ $# -ge 1 ] && [ $# -le 2 ] || usage_die "fetch <job> [dest]"
+    check_job "$1"
+    fetch_job "$1" "${2:-results/$1}"
+}
+
+# cmd_run: submit -> wait -> check -> fetch. A check FAIL still fetches (the
+# results are what one debugs with) but exits 1. Every failure names the step
+# and how to continue by hand.
+cmd_run() {
+    local dir="" interval=10 job check_rc=0 syn="run <bundle-dir> [--interval S]"
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --interval)
+                [ $# -ge 2 ] && [[ $2 =~ ^[1-9][0-9]*$ ]] || usage_die "$syn"
+                interval=$2; shift 2 ;;
+            -*) usage_die "$syn" ;;
+            *) [ -z "$dir" ] || usage_die "$syn"; dir=$1; shift ;;
+        esac
+    done
+    [ -n "$dir" ] || usage_die "$syn"
+    job=$(submit_bundle "$dir")
+    say "submitted $job"
+    if ! wait_job "$job" 0 "$interval"; then
+        if [ "$WAIT_STATE" = failed ]; then
+            fetch_job "$job" "results/$job" || true
+            say "run: job $job failed on the rig (see error.txt in the fetched files)"
+        else
+            say "run: step wait stopped for $job; continue with: $PROG wait $job && $PROG check $job; $PROG fetch $job"
+        fi
+        return 1
+    fi
+    RESUME_HINT=""
+    remote "$RIG_RIGCTL" check "$job" >&2 || check_rc=$?
+    if [ "$check_rc" -eq 255 ]; then
+        say "run: step check: workstation unreachable; continue with: $PROG check $job; $PROG fetch $job"
+        return 1
+    fi
+    if ! fetch_job "$job" "results/$job"; then
+        say "run: step fetch failed for $job; retry with: $PROG fetch $job"
+        return 1
+    fi
+    if [ "$check_rc" -ne 0 ]; then
+        say "run: check FAILED for $job - results fetched for debugging"
+        return 1
+    fi
+}
+
+main() {
+    local opt_env="" cmd
+    while [ $# -gt 0 ]; do
+        case $1 in
+            -e) [ $# -ge 2 ] || usage_die "-e ENVFILE <command> [args]"; opt_env=$2; shift 2 ;;
+            -h | --help) usage; exit 0 ;;
+            -*) die "unknown option $1 (see: $PROG help)" ;;
+            *) break ;;
+        esac
+    done
+    [ $# -ge 1 ] || { usage >&2; exit 2; }
+    cmd=$1
+    shift
+    case $cmd in
+        help) usage; exit 0 ;;
+        doctor | status | check | cancel | list | submit | wait | fetch | run) ;;
+        *) die "unknown command '$cmd' (see: $PROG help)" ;;
+    esac
+    ENV_FILE=$(find_env_file "$opt_env")
+    load_env "$ENV_FILE"
+    validate_env "$ENV_FILE"
+    setup_ssh
+    TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/rig-remote.XXXXXX")
+    trap 'rm -rf "$TMP_DIR"' EXIT
+    trap on_int INT
+    "cmd_$cmd" "$@"
+}
+
+main "$@"

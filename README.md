@@ -32,6 +32,7 @@ Board braucht, pinnt `rig_id` im Manifest.
 | `uart_collect.py`  | UART-Zeilen von der Probe-Bruecke einsammeln, toleranter Parser |
 | `rigd` / `rigctl` / `rig-run` | Spooler, CLI und Executor -- siehe `docs/DESIGN.md`, Installation in `deploy/INSTALL.md` |
 | `rig-analyze`      | Analyseprofil eines fertigen Jobs neu rechnen (solange die Traces da sind) |
+| `client/rig-remote` | client for submitters: submit, wait, check and fetch jobs from your own machine — see `client/README.md` |
 | `rig/`             | gemeinsame Module: Geraetesuche per VID/PID, PPK2-Wrapper, Logging |
 
 Logs und CSVs landen mit Zeitstempel in `logs/`.
