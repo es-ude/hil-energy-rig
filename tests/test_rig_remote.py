@@ -51,6 +51,7 @@ if [ "$fails" -gt 0 ]; then
     exit 255
 fi
 [ -f "$RIG_TEST_DIR/ssh-warn" ] && echo "Warning: Permanently added '$host' (ED25519) to the list of known hosts." >&2
+[ -f "$RIG_TEST_DIR/ssh-warn-lower" ] && echo "ssh: Could not resolve hostname $(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" >&2
 exec sh -c "$*"
 """
 
@@ -190,6 +191,9 @@ def test_no_env_file_found(world):
     ("just text\n", True, "expected KEY=VALUE"),
     (f"RIG_USER={USER}\n", False, "RIG_HOST is not set"),
     ("RIG_HOST=-oProxyCommand=evil\nRIG_USER=leo\n", False, "RIG_HOST must not"),
+    ("RIG_HOST=leo@h\nRIG_USER=leo\n", False, "put the login in RIG_USER"),
+    ("RIG_HOST=fe80::1\nRIG_USER=leo\n", False, "alias from ~/.ssh/config"),
+    ("RIG_HOST=h:2222\nRIG_USER=leo\n", False, "alias from ~/.ssh/config"),
     ("RIG_HOST=h\nRIG_USER=Leo\n", False, "not a valid rig submitter name"),
     ("RIG_SSH_PORT=70000\n", True, "RIG_SSH_PORT"),
     ("RIG_SSH_PORT=ssh\n", True, "RIG_SSH_PORT"),
@@ -276,6 +280,33 @@ def test_ssh_warning_on_success_is_redacted(world):
     r = run(world, "doctor")
     assert r.returncode == 0, r.stderr
     assert "Permanently added '<rig-host>'" in r.stderr
+
+
+def test_redaction_covers_the_lowercased_host(world):
+    # ssh prints the host lowercased; the mixed-case RIG_HOST must not leak either way.
+    write_env(world, "", base=False)
+    world.env_file.write_text(
+        f"RIG_HOST=Rig-Host.Example\nRIG_USER={USER}\nRIG_RIGCTL={world.tmp / 'rigctl'}\n"
+        f"RIG_SPOOL={world.spool.root}\n")
+    (world.tmp / "ssh-warn").write_text("")
+    (world.tmp / "ssh-warn-lower").write_text("")
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    assert "Permanently added '<rig-host>'" in r.stderr
+    assert "Could not resolve hostname <rig-host>" in r.stderr
+    assert "Rig-Host.Example" not in r.stdout + r.stderr
+    assert "rig-host.example" not in r.stdout + r.stderr
+
+
+def test_ssh_keepalive_options_reach_ssh(world):
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    calls = ssh_calls(world)
+    assert calls
+    for argv in calls:
+        assert "ServerAliveInterval=15" in argv and "ServerAliveCountMax=3" in argv
+        assert argv[argv.index("ServerAliveInterval=15") - 1] == "-o"
+        assert argv[argv.index("ServerAliveCountMax=3") - 1] == "-o"
 
 
 def test_ssh_login_is_rig_user(world):
@@ -390,6 +421,21 @@ def test_submit_queues_and_prints_only_the_job_id(world):
     assert list((world.spool.staging / USER).iterdir()) == []     # moved, not copied
     assert "uploading" in r.stderr and f"staging/{USER}/har-" in r.stderr
     assert not (b / "job.toml").exists()                          # local bundle untouched
+
+
+def test_concurrent_submits_of_one_bundle_stay_separate(world):
+    import concurrent.futures
+    b = local_bundle(world)
+    (world.home / ".ssh").mkdir(mode=0o700)    # avoids the first-run mkdir race (review M1, out of scope)
+    with concurrent.futures.ThreadPoolExecutor(2) as ex:
+        results = list(ex.map(lambda _: run(world, "submit", str(b)), range(2)))
+    assert [r.returncode for r in results] == [0, 0], [r.stderr for r in results]
+    jobs = [r.stdout.strip() for r in results]
+    assert len(set(jobs)) == 2
+    for job in jobs:
+        files = {p.name for p in (world.spool.queue / job).iterdir()} - {"job.toml"}
+        assert files == {"manifest.toml", "fw.elf"}
+    assert list((world.spool.staging / USER).iterdir()) == []
 
 
 def test_submit_dot_and_trailing_slash(world):

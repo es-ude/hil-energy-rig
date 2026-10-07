@@ -51,7 +51,8 @@ env file (first match wins; KEY=VALUE lines, read but never sourced):
   template: client/rig.env.example
 
 exit codes: 0 ok; 1 job or check failed, timeout, workstation unreachable;
-  2 bad env file or usage; status/check/cancel/list return rigctl's code.
+  2 bad env file or usage, or rigctl refused a bundle (submit, run);
+  status/check/cancel/list return rigctl's code unchanged.
 EOF
 }
 
@@ -121,6 +122,8 @@ validate_env() {
     [ -n "${RIG_USER:-}" ] || die "$file: RIG_USER is not set"
     case $RIG_HOST in
         -* | *[[:space:]]*) die "$file: RIG_HOST must not start with '-' or contain whitespace" ;;
+        *@*) die "$file: RIG_HOST must not contain '@' - put the login in RIG_USER" ;;
+        *:*) die "$file: RIG_HOST must not contain ':' - for IPv6 literals or ports use an alias from ~/.ssh/config" ;;
     esac
     [[ $RIG_USER =~ $SUBMITTER_RE ]] ||
         die "$file: RIG_USER '$RIG_USER' is not a valid rig submitter name (lowercase, [a-z_][a-z0-9_-]*, at most 32)"
@@ -129,7 +132,7 @@ validate_env() {
             die "$file: RIG_SSH_PORT must be a number 1-65535"
     fi
     if [ -n "$RIG_SSH_KEY" ]; then
-        case $RIG_SSH_KEY in '~/'*) RIG_SSH_KEY=$HOME/${RIG_SSH_KEY#'~/'} ;; esac
+        case $RIG_SSH_KEY in \~/*) RIG_SSH_KEY=$HOME/${RIG_SSH_KEY#\~/} ;; esac
         case $RIG_SSH_KEY in *"'"*) die "$file: RIG_SSH_KEY must not contain a single quote" ;; esac
         [ -f "$RIG_SSH_KEY" ] || die "$file: RIG_SSH_KEY not found: $RIG_SSH_KEY"
     fi
@@ -146,7 +149,10 @@ setup_ssh() {
     # is typed once. %C is a hash, so the socket path stays below macOS's
     # 104-byte limit (a $TMPDIR path would not). ssh expands the ~ itself.
     # shellcheck disable=SC2088
+    # ServerAlive*: a dead VPN must make ssh fail (255) within ~45 s, so wait's
+    # timeout and retries can fire instead of hanging on a stuck connection.
     SSH_OPTS=(-l "$RIG_USER" -o ConnectTimeout=10 -o ControlMaster=auto -o ControlPersist=60
+        -o ServerAliveInterval=15 -o ServerAliveCountMax=3
         -o "ControlPath=~/.ssh/rig-remote-%C")
     # No -p/-i unless set: RIG_HOST may be a ~/.ssh/config alias with its own Port.
     [ -z "$RIG_SSH_PORT" ] || SSH_OPTS+=(-p "$RIG_SSH_PORT")
@@ -160,9 +166,13 @@ setup_ssh() {
 
 # redact FILE: print captured ssh/rsync stderr with the host replaced.
 redact() {
-    local raw
+    local raw lower
     raw=$(cat "$1")
-    [ -z "$raw" ] || printf '%s\n' "${raw//"$RIG_HOST"/<rig-host>}" >&2
+    [ -n "$raw" ] || return 0
+    # ssh prints the host lowercased; bash 3.2 has no ${v,,}.
+    lower=$(printf '%s' "$RIG_HOST" | tr '[:upper:]' '[:lower:]')
+    raw=${raw//"$RIG_HOST"/<rig-host>}
+    printf '%s\n' "${raw//"$lower"/<rig-host>}" >&2
 }
 
 # ssh_hint FILE: one line on what probably went wrong with the connection.
@@ -275,8 +285,9 @@ cmd_list() {
     esac
 }
 
-# submit_bundle DIR: upload DIR into a fresh staging dir (a unique name, so an
-# aborted earlier upload can never mix in), queue it, print the job id.
+# submit_bundle DIR: upload DIR into a fresh staging dir (timestamp plus pid and
+# $RANDOM, so neither an aborted earlier upload nor a concurrent submit of a
+# same-named bundle can mix in), queue it, print the job id.
 # rigctl submit moves the staging dir into the queue.
 submit_bundle() {
     local dir=$1 name stage job rc=0
@@ -285,7 +296,7 @@ submit_bundle() {
     [ ! -e "$dir/job.toml" ] || die "$dir contains job.toml (left by an earlier submit) - remove it first"
     name=$(CDPATH='' cd "$dir" && basename "$PWD")
     [[ $name =~ $NAME_RE ]] || die "bundle directory name '$name' may only contain A-Z a-z 0-9 . _ -"
-    stage=staging/$RIG_USER/$name-$(date +%Y%m%d-%H%M%S)
+    stage=staging/$RIG_USER/$name-$(date +%Y%m%d-%H%M%S)-$$-$RANDOM
     say "uploading $dir to $stage"
     rsync -a -e "$RSYNC_E" "$dir/" "$RIG_HOST:$RIG_SPOOL/$stage/" >/dev/null 2>"$TMP_DIR/rsync.err" || rc=$?
     if [ "$rc" -ne 0 ]; then
