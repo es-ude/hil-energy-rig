@@ -6,6 +6,7 @@ name: release
 on:
   push:
     branches: [master]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -20,6 +21,7 @@ jobs:
 
   # rig-remote must run on submitters' Macs: /bin/bash 3.2 and Apple's rsync /
   # openrsync. tests/test_rig_remote.py prefers /bin/bash, so this is the check.
+  # It can be run manually (workflow_dispatch) before merging.
   test-macos:
     runs-on: macos-latest
     steps:
@@ -30,6 +32,7 @@ jobs:
 
   tag:
     needs: [test, test-macos]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
