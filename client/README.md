@@ -15,6 +15,12 @@ cannot know to hide. And anyone with an account on the workstation knows its
 address anyway — this is about keeping it out of git, logs and screenshots, not
 about secrecy.
 
+Also not covered: ssh's own interactive prompts (the password prompt and the
+first-connection host-key confirmation) are written by ssh directly to the
+terminal and show the address; the script cannot capture them. Use an SSH key,
+and accept the host key once (for example with `rig-remote doctor`) before taking
+screenshots or recordings.
+
 ## Prerequisites
 
 - An SSH account on the rig workstation. A rig admin creates it and your staging
@@ -125,7 +131,9 @@ Global option: `-e ENVFILE` (before the command).
 | `run <bundle-dir> [--interval S]` | submit, wait, check, fetch | 0 all ok; 1 job/check failed or unreachable; 2 refused |
 | `help` | usage | 0 |
 
-Exit code 2 always means a bad env file or bad usage. When the workstation is
+Exit code 2 means a bad env file or bad usage, or rigctl refused a bundle
+(`submit`, `run`); the pass-through commands return rigctl's code unchanged, which
+can also be 2 (for example an unknown job in `check`). When the workstation is
 unreachable, every command exits 1 (never ssh's 255).
 
 `wait` survives short connection drops: up to three failed polls in a row are
