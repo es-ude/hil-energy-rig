@@ -24,7 +24,7 @@ TMP_DIR=""
 REMOTE_QUIET=0
 RESUME_HINT=""
 
-say() { echo "$PROG: $*" >&2; }
+say() { echo "$PROG: $(redact_text "$*")" >&2; }
 die() { say "$*"; exit 2; }                 # bad env file or usage
 usage_die() { die "usage: $PROG $*"; }
 
@@ -144,7 +144,9 @@ validate_env() {
 
 # setup_ssh: SSH_OPTS for ssh, the same options as one string for rsync -e.
 setup_ssh() {
-    [ -d "$HOME/.ssh" ] || mkdir -m 700 "$HOME/.ssh"
+    # A concurrent first run may create it between a test and the mkdir: an
+    # existing directory is fine and is left as it is.
+    mkdir -m 700 "$HOME/.ssh" 2>/dev/null || [ -d "$HOME/.ssh" ] || die "cannot create $HOME/.ssh"
     # One master connection: wait/run poll without reconnecting, and a password
     # is typed once. %C is a hash, so the socket path stays below macOS's
     # 104-byte limit (a $TMPDIR path would not). ssh expands the ~ itself.
@@ -164,15 +166,27 @@ setup_ssh() {
     for a in "${SSH_OPTS[@]}"; do RSYNC_E="$RSYNC_E '$a'"; done
 }
 
+# redact_text TEXT: print TEXT with RIG_HOST (once set) replaced by <rig-host>.
+# Every message the script prints goes through this: say, redact, the doctor
+# lines and the printed job id / dest.
+redact_text() {
+    local text=$1 lower
+    if [ -n "${RIG_HOST:-}" ]; then
+        text=${text//"$RIG_HOST"/<rig-host>}
+        # ssh prints the host lowercased; bash 3.2 has no ${v,,}. Skipped when
+        # it is already lowercase, or the pass would mangle <rig-host> itself.
+        lower=$(printf '%s' "$RIG_HOST" | tr '[:upper:]' '[:lower:]')
+        [ "$lower" = "$RIG_HOST" ] || text=${text//"$lower"/<rig-host>}
+    fi
+    printf '%s\n' "$text"
+}
+
 # redact FILE: print captured ssh/rsync stderr with the host replaced.
 redact() {
-    local raw lower
+    local raw
     raw=$(cat "$1")
     [ -n "$raw" ] || return 0
-    # ssh prints the host lowercased; bash 3.2 has no ${v,,}.
-    lower=$(printf '%s' "$RIG_HOST" | tr '[:upper:]' '[:lower:]')
-    raw=${raw//"$RIG_HOST"/<rig-host>}
-    printf '%s\n' "${raw//"$lower"/<rig-host>}" >&2
+    redact_text "$raw" >&2
 }
 
 # ssh_hint FILE: one line on what probably went wrong with the connection.
@@ -220,22 +234,22 @@ remote() {
 cmd_doctor() {
     [ $# -eq 0 ] || usage_die "doctor"
     local rc=0 out staging=$RIG_SPOOL/staging/$RIG_USER
-    echo "env file: $ENV_FILE (ok, RIG_USER=$RIG_USER)"
+    redact_text "env file: $ENV_FILE (ok, RIG_USER=$RIG_USER)"
     remote true || rc=$?
-    if [ "$rc" -ne 0 ]; then echo "ssh:      FAIL"; return 1; fi
-    echo "ssh:      ok"
+    if [ "$rc" -ne 0 ]; then redact_text "ssh:      FAIL"; return 1; fi
+    redact_text "ssh:      ok"
     out=$(remote "$RIG_RIGCTL" version) || rc=$?
     if [ "$rc" -ne 0 ]; then
-        echo "rigctl:   FAIL - $RIG_RIGCTL did not run (check RIG_RIGCTL)"
+        redact_text "rigctl:   FAIL - $RIG_RIGCTL did not run (check RIG_RIGCTL)"
         return 1
     fi
-    echo "rigctl:   ${out%%$'\n'*}"
+    redact_text "rigctl:   ${out%%$'\n'*}"
     remote test -d "$staging" -a -w "$staging" || rc=$?
     if [ "$rc" -ne 0 ]; then
-        echo "staging:  FAIL - $staging missing or not writable; ask a rig admin to run deploy/add-rig-user.sh $RIG_USER"
+        redact_text "staging:  FAIL - $staging missing or not writable; ask a rig admin to run deploy/add-rig-user.sh $RIG_USER"
         return 1
     fi
-    echo "staging:  ok"
+    redact_text "staging:  ok"
 }
 
 # check_job JOB: job ids go into a remote command line, so only [A-Za-z0-9._-].
@@ -316,7 +330,9 @@ submit_bundle() {
 
 cmd_submit() {
     [ $# -eq 1 ] || usage_die "submit <bundle-dir>"
-    submit_bundle "$1"
+    local job
+    job=$(submit_bundle "$1")
+    redact_text "$job"
 }
 
 WAIT_STATE=""
@@ -331,7 +347,7 @@ on_int() {
 # a row are tolerated (VPN hiccup). State changes only are reported. Sets
 # WAIT_STATE to the last state seen.
 wait_job() {
-    local job=$1 timeout=$2 interval=$3 out state rc fails=0 start=$SECONDS
+    local job=$1 timeout=$2 interval=$3 out state rc fails=0 start=$SECONDS remaining nap err
     WAIT_STATE=""
     RESUME_HINT="resume with: $PROG wait $job"
     while :; do
@@ -356,7 +372,8 @@ wait_job() {
             case $state in
                 done) return 0 ;;
                 failed)
-                    printf '%s\n' "$out" | grep '^error:' >&2 || true
+                    err=$(printf '%s\n' "$out" | grep '^error:' || true)
+                    [ -z "$err" ] || redact_text "$err" >&2
                     return 1 ;;
                 queued | running) ;;
                 *) say "unexpected output from rigctl status: ${out%%$'\n'*}"; return 1 ;;
@@ -366,7 +383,13 @@ wait_job() {
             say "timeout after ${timeout}s, $job is ${WAIT_STATE:-unknown}; $RESUME_HINT"
             return 1
         fi
-        sleep "$interval"
+        nap=$interval
+        if [ "$timeout" -gt 0 ]; then
+            # Wake at the deadline, not up to one interval after it.
+            remaining=$((timeout - (SECONDS - start)))
+            [ "$remaining" -ge "$interval" ] || nap=$remaining
+        fi
+        sleep "$nap"
     done
 }
 
@@ -416,7 +439,7 @@ fetch_job() {
         return 1
     fi
     say "fetched $job to $dest"
-    echo "$dest"
+    redact_text "$dest"
 }
 
 cmd_fetch() {

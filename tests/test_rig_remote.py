@@ -194,12 +194,12 @@ def test_no_env_file_found(world):
     ("RIG_HOST=leo@h\nRIG_USER=leo\n", False, "put the login in RIG_USER"),
     ("RIG_HOST=fe80::1\nRIG_USER=leo\n", False, "alias from ~/.ssh/config"),
     ("RIG_HOST=h:2222\nRIG_USER=leo\n", False, "alias from ~/.ssh/config"),
-    ("RIG_HOST=h\nRIG_USER=Leo\n", False, "not a valid rig submitter name"),
+    ("RIG_HOST=ws.example\nRIG_USER=Leo\n", False, "not a valid rig submitter name"),
     ("RIG_SSH_PORT=70000\n", True, "RIG_SSH_PORT"),
     ("RIG_SSH_PORT=ssh\n", True, "RIG_SSH_PORT"),
     ("RIG_SSH_KEY=/does/not/exist\n", True, "RIG_SSH_KEY not found"),
-    ("RIG_HOST=h\nRIG_USER=leo\nRIG_RIGCTL=rigctl\n", False, "RIG_RIGCTL"),
-    ("RIG_HOST=h\nRIG_USER=leo\nRIG_SPOOL=/srv/rig spool\n", False, "whitespace"),
+    ("RIG_HOST=ws.example\nRIG_USER=leo\nRIG_RIGCTL=rigctl\n", False, "RIG_RIGCTL"),
+    ("RIG_HOST=ws.example\nRIG_USER=leo\nRIG_SPOOL=/srv/rig spool\n", False, "whitespace"),
 ])
 def test_env_errors(world, extra, base, msg):
     write_env(world, extra, base=base)
@@ -258,6 +258,39 @@ def test_doctor_all_ok(world):
     assert "rigctl:   installed v" in r.stdout
     assert "staging:  ok" in r.stdout
     assert (world.home / ".ssh").is_dir()
+
+
+def test_concurrent_first_runs_with_empty_home(world):
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(2) as ex:
+        results = list(ex.map(lambda _: run(world, "doctor"), range(2)))
+    assert [r.returncode for r in results] == [0, 0], [r.stderr for r in results]
+    assert (world.home / ".ssh").is_dir()
+
+
+def test_existing_ssh_dir_is_left_untouched(world):
+    ssh = world.home / ".ssh"
+    ssh.mkdir()
+    ssh.chmod(0o755)
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    assert (ssh.stat().st_mode & 0o777) == 0o755
+
+
+def test_new_ssh_dir_is_mode_700(world):
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    assert ((world.home / ".ssh").stat().st_mode & 0o777) == 0o700
+
+
+def test_host_equal_to_user_is_redacted_in_doctor(world):
+    world.env_file.write_text(
+        f"RIG_HOST={USER}\nRIG_USER={USER}\nRIG_RIGCTL={world.tmp / 'rigctl'}\n"
+        f"RIG_SPOOL={world.spool.root}\n")
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    assert "RIG_USER=<rig-host>" in r.stdout
+    assert f"RIG_USER={USER}" not in r.stdout + r.stderr
 
 
 def test_doctor_unreachable(world):
@@ -426,7 +459,6 @@ def test_submit_queues_and_prints_only_the_job_id(world):
 def test_concurrent_submits_of_one_bundle_stay_separate(world):
     import concurrent.futures
     b = local_bundle(world)
-    (world.home / ".ssh").mkdir(mode=0o700)    # avoids the first-run mkdir race (review M1, out of scope)
     with concurrent.futures.ThreadPoolExecutor(2) as ex:
         results = list(ex.map(lambda _: run(world, "submit", str(b)), range(2)))
     assert [r.returncode for r in results] == [0, 0], [r.stderr for r in results]
@@ -436,6 +468,13 @@ def test_concurrent_submits_of_one_bundle_stay_separate(world):
         files = {p.name for p in (world.spool.queue / job).iterdir()} - {"job.toml"}
         assert files == {"manifest.toml", "fw.elf"}
     assert list((world.spool.staging / USER).iterdir()) == []
+
+
+def test_submit_bundle_path_containing_the_host_is_redacted(world):
+    b = local_bundle(world, HOST)               # run() fails on any HOST in the output
+    r = run(world, "submit", str(b))
+    assert r.returncode == 0, r.stderr
+    assert "uploading" in r.stderr and "<rig-host>" in r.stderr
 
 
 def test_submit_dot_and_trailing_slash(world):
@@ -540,6 +579,16 @@ def test_wait_timeout(world):
     r = run(world, "wait", job, "--timeout", "1", "--interval", "1")
     assert r.returncode == 1
     assert "timeout" in r.stderr and f"rig-remote wait {job}" in r.stderr
+
+
+def test_wait_timeout_is_not_overshot_by_a_long_interval(world):
+    job = queued_job(world)
+    t0 = time.monotonic()
+    r = run(world, "wait", job, "--timeout", "2", "--interval", "30")
+    elapsed = time.monotonic() - t0
+    assert r.returncode == 1
+    assert "timeout" in r.stderr
+    assert elapsed < 10, elapsed
 
 
 def test_wait_tolerates_three_ssh_failures(world):
