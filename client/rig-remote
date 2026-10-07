@@ -146,7 +146,7 @@ setup_ssh() {
     # is typed once. %C is a hash, so the socket path stays below macOS's
     # 104-byte limit (a $TMPDIR path would not). ssh expands the ~ itself.
     # shellcheck disable=SC2088
-    SSH_OPTS=(-o ConnectTimeout=10 -o ControlMaster=auto -o ControlPersist=60
+    SSH_OPTS=(-l "$RIG_USER" -o ConnectTimeout=10 -o ControlMaster=auto -o ControlPersist=60
         -o "ControlPath=~/.ssh/rig-remote-%C")
     # No -p/-i unless set: RIG_HOST may be a ~/.ssh/config alias with its own Port.
     [ -z "$RIG_SSH_PORT" ] || SSH_OPTS+=(-p "$RIG_SSH_PORT")
@@ -201,7 +201,7 @@ remote() {
         fi
         return 255
     fi
-    cat "$TMP_DIR/ssh.err" >&2
+    redact "$TMP_DIR/ssh.err"
     return "$rc"
 }
 

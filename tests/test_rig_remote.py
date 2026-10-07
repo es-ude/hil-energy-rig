@@ -50,6 +50,7 @@ if [ "$fails" -gt 0 ]; then
     echo "ssh: connect to host $host port 22: Operation timed out" >&2
     exit 255
 fi
+[ -f "$RIG_TEST_DIR/ssh-warn" ] && echo "Warning: Permanently added '$host' (ED25519) to the list of known hosts." >&2
 exec sh -c "$*"
 """
 
@@ -268,6 +269,21 @@ def test_doctor_missing_staging_dir(world):
     r = run(world, "doctor")
     assert r.returncode == 1
     assert "add-rig-user.sh" in r.stdout
+
+
+def test_ssh_warning_on_success_is_redacted(world):
+    (world.tmp / "ssh-warn").write_text("")
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    assert "Permanently added '<rig-host>'" in r.stderr
+
+
+def test_ssh_login_is_rig_user(world):
+    r = run(world, "doctor")
+    assert r.returncode == 0, r.stderr
+    calls = ssh_calls(world)
+    assert calls and all(argv[argv.index("-l") + 1] == USER for argv in calls if "-l" in argv)
+    assert all("-l" in argv for argv in calls)
 
 
 def test_shellcheck_clean():
