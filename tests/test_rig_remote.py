@@ -373,3 +373,75 @@ def test_passthrough_unreachable_is_exit_1_and_redacted(world):
     assert r.returncode == 1
     assert "ssh: connect to host <rig-host> port 22" in r.stderr
     assert "VPN" in r.stderr
+
+
+def local_bundle(w: W, name="har") -> pathlib.Path:
+    return staged_bundle(w, name, where=w.tmp / "bundles")
+
+
+def test_submit_queues_and_prints_only_the_job_id(world):
+    b = local_bundle(world)
+    r = run(world, "submit", str(b))
+    assert r.returncode == 0, r.stderr
+    job = r.stdout.strip()
+    assert r.stdout == job + "\n"
+    assert re.fullmatch(rf"\d{{8}}-\d{{6}}-{USER}-[0-9a-f]{{4}}", job)
+    assert (world.spool.queue / job / "fw.elf").exists()
+    assert list((world.spool.staging / USER).iterdir()) == []     # moved, not copied
+    assert "uploading" in r.stderr and f"staging/{USER}/har-" in r.stderr
+    assert not (b / "job.toml").exists()                          # local bundle untouched
+
+
+def test_submit_dot_and_trailing_slash(world):
+    b = local_bundle(world, "my_bundle.v2")
+    r = run(world, "submit", ".", cwd=b)
+    assert r.returncode == 0, r.stderr
+    assert f"staging/{USER}/my_bundle.v2-" in r.stderr
+    r = run(world, "submit", str(b) + "/")
+    assert r.returncode == 0, r.stderr
+    assert f"staging/{USER}/my_bundle.v2-" in r.stderr
+
+
+def test_submit_local_refusals(world):
+    assert run(world, "submit", str(world.tmp / "missing")).returncode == 2
+    b = local_bundle(world)
+    (b / "job.toml").write_text("x")
+    r = run(world, "submit", str(b))
+    assert r.returncode == 2 and "job.toml" in r.stderr
+    b2 = local_bundle(world, "no-manifest")
+    (b2 / "manifest.toml").unlink()
+    r = run(world, "submit", str(b2))
+    assert r.returncode == 2 and "manifest.toml" in r.stderr
+    b3 = local_bundle(world, "bad name")
+    r = run(world, "submit", str(b3))
+    assert r.returncode == 2 and "may only contain" in r.stderr
+    assert ssh_calls(world) == []
+
+
+def test_submit_refused_by_rigctl_keeps_rc_and_upload(world):
+    b = local_bundle(world)
+    (b / "fw.elf").unlink()                       # manifest names fw.elf
+    r = run(world, "submit", str(b))
+    assert r.returncode == 2
+    assert "submit refused" in r.stderr and "stays in" in r.stderr
+    assert r.stdout == ""
+    assert len(list((world.spool.staging / USER).iterdir())) == 1
+
+
+def test_submit_unreachable(world):
+    fail_ssh(world, 1)                            # rsync's ssh fails
+    r = run(world, "submit", str(local_bundle(world)))
+    assert r.returncode == 1
+    assert "<rig-host>" in r.stderr and "VPN" in r.stderr and "upload failed" in r.stderr
+    assert r.stdout == ""
+
+
+def test_submit_with_key_path_containing_space(world):
+    key = world.home / "my keys" / "id rig"
+    key.parent.mkdir()
+    key.write_text("key")
+    write_env(world, f'RIG_SSH_KEY="{key}"\n')
+    r = run(world, "submit", str(local_bundle(world)))
+    assert r.returncode == 0, r.stderr
+    rsync_call = next(argv for argv in ssh_calls(world) if "--server" in argv)
+    assert str(key) in rsync_call                 # reached ssh as ONE argument

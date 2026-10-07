@@ -275,6 +275,39 @@ cmd_list() {
     esac
 }
 
+# submit_bundle DIR: upload DIR into a fresh staging dir (a unique name, so an
+# aborted earlier upload can never mix in), queue it, print the job id.
+# rigctl submit moves the staging dir into the queue.
+submit_bundle() {
+    local dir=$1 name stage job rc=0
+    [ -d "$dir" ] || die "not a directory: $dir"
+    [ -f "$dir/manifest.toml" ] || die "$dir has no manifest.toml - not a rig bundle (see INTERFACE-419.md)"
+    [ ! -e "$dir/job.toml" ] || die "$dir contains job.toml (left by an earlier submit) - remove it first"
+    name=$(CDPATH='' cd "$dir" && basename "$PWD")
+    [[ $name =~ $NAME_RE ]] || die "bundle directory name '$name' may only contain A-Z a-z 0-9 . _ -"
+    stage=staging/$RIG_USER/$name-$(date +%Y%m%d-%H%M%S)
+    say "uploading $dir to $stage"
+    rsync -a -e "$RSYNC_E" "$dir/" "$RIG_HOST:$RIG_SPOOL/$stage/" >/dev/null 2>"$TMP_DIR/rsync.err" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        rsync_failed "$TMP_DIR/rsync.err" "$rc"
+        say "upload failed"
+        return 1
+    fi
+    job=$(remote "$RIG_RIGCTL" submit "$RIG_SPOOL/$stage") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        say "submit failed; the upload stays in $stage"
+        [ "$rc" -ne 255 ] || rc=1
+        return "$rc"
+    fi
+    [[ $job =~ $NAME_RE ]] || { say "unexpected output from rigctl submit: $job"; return 1; }
+    echo "$job"
+}
+
+cmd_submit() {
+    [ $# -eq 1 ] || usage_die "submit <bundle-dir>"
+    submit_bundle "$1"
+}
+
 main() {
     local opt_env="" cmd
     while [ $# -gt 0 ]; do
@@ -290,7 +323,7 @@ main() {
     shift
     case $cmd in
         help) usage; exit 0 ;;
-        doctor | status | check | cancel | list) ;;
+        doctor | status | check | cancel | list | submit) ;;
         *) die "unknown command '$cmd' (see: $PROG help)" ;;
     esac
     ENV_FILE=$(find_env_file "$opt_env")
