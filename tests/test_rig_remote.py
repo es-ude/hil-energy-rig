@@ -538,3 +538,45 @@ def test_wait_ctrl_c_prints_resume_hint(world):
     assert p.returncode == 130, err
     assert f"interrupted; resume with: rig-remote wait {job}" in err
     assert HOST not in out + err
+
+
+# --- fetch --------------------------------------------------------------------------
+
+def test_fetch_done_default_dest(world):
+    job = queued_job(world)
+    finish(world, job)
+    r = run(world, "fetch", job)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == f"results/{job}\n"
+    assert (world.tmp / "results" / job / "energy.csv").read_text() == "schema,2\n"
+
+
+def test_fetch_custom_dest(world):
+    job = queued_job(world)
+    finish(world, job)
+    r = run(world, "fetch", job, "out/x")
+    assert r.returncode == 0, r.stderr
+    assert (world.tmp / "out" / "x" / "energy.csv").exists()
+
+
+def test_fetch_failed_job_copies_what_exists(world):
+    job = queued_job(world)
+    finish(world, job, ok=False, results=False)
+    r = run(world, "fetch", job)
+    assert r.returncode == 0, r.stderr
+    assert "failed" in r.stderr
+    assert "flash failed" in (world.tmp / "results" / job / "error.txt").read_text()
+
+
+def test_fetch_not_finished(world):
+    job = queued_job(world)
+    r = run(world, "fetch", job)
+    assert r.returncode == 1
+    assert "nothing to fetch yet" in r.stderr and f"rig-remote wait {job}" in r.stderr
+    assert not (world.tmp / "results").exists()
+
+
+def test_fetch_unknown_and_usage(world):
+    assert run(world, "fetch", "20260101-000000-nobody-0000").returncode == 1
+    assert run(world, "fetch").returncode == 2
+    assert run(world, "fetch", "a", "b", "c").returncode == 2

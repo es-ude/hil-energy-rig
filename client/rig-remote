@@ -378,6 +378,42 @@ cmd_wait() {
     wait_job "$job" "$timeout" "$interval"
 }
 
+# fetch_job JOB DEST: copy a finished job to DEST and print DEST. The job dir
+# comes from rigctl status (done/ or failed/); a failed job is copied whole
+# (error.txt, partial results), a done one only results/.
+fetch_job() {
+    local job=$1 dest=$2 out state path src rc=0
+    out=$(remote "$RIG_RIGCTL" status "$job") || rc=$?
+    [ "$rc" -eq 0 ] || return 1
+    state=${out%% *}
+    path=$(printf '%s\n' "$out" | sed -n 's/^path: *//p')
+    [[ $path =~ $ABS_PATH_RE ]] || { say "unexpected output from rigctl status for $job"; return 1; }
+    case $state in
+        done) src=$path/results/ ;;
+        failed)
+            src=$path/
+            say "$job failed; fetching what exists (error.txt, partial results)" ;;
+        *)
+            say "$job is $state - nothing to fetch yet (try: $PROG wait $job)"
+            return 1 ;;
+    esac
+    mkdir -p "$dest"
+    rsync -a -e "$RSYNC_E" "$RIG_HOST:$src" "$dest/" >/dev/null 2>"$TMP_DIR/rsync.err" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        rsync_failed "$TMP_DIR/rsync.err" "$rc"
+        say "fetch of $job failed"
+        return 1
+    fi
+    say "fetched $job to $dest"
+    echo "$dest"
+}
+
+cmd_fetch() {
+    [ $# -ge 1 ] && [ $# -le 2 ] || usage_die "fetch <job> [dest]"
+    check_job "$1"
+    fetch_job "$1" "${2:-results/$1}"
+}
+
 main() {
     local opt_env="" cmd
     while [ $# -gt 0 ]; do
@@ -393,7 +429,7 @@ main() {
     shift
     case $cmd in
         help) usage; exit 0 ;;
-        doctor | status | check | cancel | list | submit | wait) ;;
+        doctor | status | check | cancel | list | submit | wait | fetch) ;;
         *) die "unknown command '$cmd' (see: $PROG help)" ;;
     esac
     ENV_FILE=$(find_env_file "$opt_env")
