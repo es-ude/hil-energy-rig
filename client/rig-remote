@@ -414,6 +414,48 @@ cmd_fetch() {
     fetch_job "$1" "${2:-results/$1}"
 }
 
+# cmd_run: submit -> wait -> check -> fetch. A check FAIL still fetches (the
+# results are what one debugs with) but exits 1. Every failure names the step
+# and how to continue by hand.
+cmd_run() {
+    local dir="" interval=10 job check_rc=0 syn="run <bundle-dir> [--interval S]"
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --interval)
+                [ $# -ge 2 ] && [[ $2 =~ ^[1-9][0-9]*$ ]] || usage_die "$syn"
+                interval=$2; shift 2 ;;
+            -*) usage_die "$syn" ;;
+            *) [ -z "$dir" ] || usage_die "$syn"; dir=$1; shift ;;
+        esac
+    done
+    [ -n "$dir" ] || usage_die "$syn"
+    job=$(submit_bundle "$dir")
+    say "submitted $job"
+    if ! wait_job "$job" 0 "$interval"; then
+        if [ "$WAIT_STATE" = failed ]; then
+            fetch_job "$job" "results/$job" || true
+            say "run: job $job failed on the rig (see error.txt in the fetched files)"
+        else
+            say "run: step wait stopped for $job; continue with: $PROG wait $job && $PROG check $job; $PROG fetch $job"
+        fi
+        return 1
+    fi
+    RESUME_HINT=""
+    remote "$RIG_RIGCTL" check "$job" >&2 || check_rc=$?
+    if [ "$check_rc" -eq 255 ]; then
+        say "run: step check: workstation unreachable; continue with: $PROG check $job; $PROG fetch $job"
+        return 1
+    fi
+    if ! fetch_job "$job" "results/$job"; then
+        say "run: step fetch failed for $job; retry with: $PROG fetch $job"
+        return 1
+    fi
+    if [ "$check_rc" -ne 0 ]; then
+        say "run: check FAILED for $job - results fetched for debugging"
+        return 1
+    fi
+}
+
 main() {
     local opt_env="" cmd
     while [ $# -gt 0 ]; do
@@ -429,7 +471,7 @@ main() {
     shift
     case $cmd in
         help) usage; exit 0 ;;
-        doctor | status | check | cancel | list | submit | wait | fetch) ;;
+        doctor | status | check | cancel | list | submit | wait | fetch | run) ;;
         *) die "unknown command '$cmd' (see: $PROG help)" ;;
     esac
     ENV_FILE=$(find_env_file "$opt_env")

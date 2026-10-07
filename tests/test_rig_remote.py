@@ -580,3 +580,68 @@ def test_fetch_unknown_and_usage(world):
     assert run(world, "fetch", "20260101-000000-nobody-0000").returncode == 1
     assert run(world, "fetch").returncode == 2
     assert run(world, "fetch", "a", "b", "c").returncode == 2
+
+
+def job_from(stderr: str) -> str:
+    return re.search(r"submitted (\S+)", stderr).group(1)
+
+
+def test_run_happy_path(world):
+    t = finish_later(world)
+    r = run(world, "run", str(local_bundle(world)), "--interval", "1",
+            extra_env={"RIG_TEST_CHECK_RC": "0"})
+    t.join()
+    assert r.returncode == 0, r.stderr
+    job = job_from(r.stderr)
+    assert r.stdout.splitlines()[-1] == f"results/{job}"
+    assert (world.tmp / "results" / job / "energy.csv").exists()
+
+
+def test_run_check_fail_still_fetches(world):
+    t = finish_later(world)                       # fake results: the real check fails
+    r = run(world, "run", str(local_bundle(world)), "--interval", "1")
+    t.join()
+    assert r.returncode == 1
+    job = job_from(r.stderr)
+    assert f"check FAILED for {job}" in r.stderr
+    assert (world.tmp / "results" / job / "energy.csv").exists()
+    assert r.stdout.splitlines()[-1] == f"results/{job}"
+
+
+def test_run_job_failed_on_rig(world):
+    t = finish_later(world, ok=False, results=False)
+    r = run(world, "run", str(local_bundle(world)), "--interval", "1")
+    t.join()
+    assert r.returncode == 1
+    job = job_from(r.stderr)
+    assert f"job {job} failed on the rig" in r.stderr
+    assert (world.tmp / "results" / job / "error.txt").exists()
+
+
+def test_run_submit_refused(world):
+    b = local_bundle(world)
+    (b / "fw.elf").unlink()
+    r = run(world, "run", str(b), "--interval", "1")
+    assert r.returncode == 2
+    assert "submit refused" in r.stderr and "submitted" not in r.stderr
+
+
+def test_run_unreachable_during_wait(world):
+    def cut_later():
+        end = time.monotonic() + 30
+        while time.monotonic() < end and not any(world.spool.queue.iterdir()):
+            time.sleep(0.05)
+        fail_ssh(world, 99)
+    t = threading.Thread(target=cut_later, daemon=True)
+    t.start()
+    r = run(world, "run", str(local_bundle(world)), "--interval", "1")
+    t.join()
+    assert r.returncode == 1
+    job = job_from(r.stderr)
+    assert f"rig-remote wait {job}" in r.stderr and f"rig-remote fetch {job}" in r.stderr
+
+
+def test_run_usage(world):
+    assert run(world, "run").returncode == 2
+    assert run(world, "run", "a", "b").returncode == 2
+    assert run(world, "run", "a", "--interval", "0").returncode == 2
