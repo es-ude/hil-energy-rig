@@ -18,7 +18,7 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 DEST=/opt/odt-energy-rig
-REPO=git@github.com:LeoBuron/odt-energy-rig.git
+REPO=git@github.com:es-ude/odt-energy-rig.git
 ADMIN=${SUDO_USER:-leo}                        # the human in group rig, leo
 REF=${1:-}                                     # empty: newest v* tag
 ADMIN_HOME=$(getent passwd "$ADMIN" | cut -d: -f6)
