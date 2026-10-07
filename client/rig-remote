@@ -308,6 +308,76 @@ cmd_submit() {
     submit_bundle "$1"
 }
 
+WAIT_STATE=""
+
+on_int() {
+    [ -z "$RESUME_HINT" ] || say "interrupted; $RESUME_HINT"
+    exit 130
+}
+
+# wait_job JOB TIMEOUT INTERVAL: poll rigctl status until done (0) or failed,
+# timed out, unreachable (1). TIMEOUT 0 = no timeout. Up to 3 ssh failures in
+# a row are tolerated (VPN hiccup). State changes only are reported. Sets
+# WAIT_STATE to the last state seen.
+wait_job() {
+    local job=$1 timeout=$2 interval=$3 out state rc fails=0 start=$SECONDS
+    WAIT_STATE=""
+    RESUME_HINT="resume with: $PROG wait $job"
+    while :; do
+        rc=0
+        out=$(REMOTE_QUIET=1 remote "$RIG_RIGCTL" status "$job") || rc=$?
+        if [ "$rc" -eq 255 ]; then
+            fails=$((fails + 1))
+            if [ "$fails" -gt 3 ]; then
+                redact "$TMP_DIR/ssh.err"
+                ssh_hint "$TMP_DIR/ssh.err"
+                say "the job keeps running on the rig; $RESUME_HINT"
+                return 1
+            fi
+            say "workstation unreachable ($fails/3), retrying"
+        elif [ "$rc" -ne 0 ]; then
+            return 1                        # unknown job: rigctl said so on stderr
+        else
+            fails=0
+            state=${out%% *}
+            [ "$state" = "$WAIT_STATE" ] || say "$job: $state"
+            WAIT_STATE=$state
+            case $state in
+                done) return 0 ;;
+                failed)
+                    printf '%s\n' "$out" | grep '^error:' >&2 || true
+                    return 1 ;;
+                queued | running) ;;
+                *) say "unexpected output from rigctl status: ${out%%$'\n'*}"; return 1 ;;
+            esac
+        fi
+        if [ "$timeout" -gt 0 ] && [ $((SECONDS - start)) -ge "$timeout" ]; then
+            say "timeout after ${timeout}s, $job is ${WAIT_STATE:-unknown}; $RESUME_HINT"
+            return 1
+        fi
+        sleep "$interval"
+    done
+}
+
+cmd_wait() {
+    local job="" timeout=0 interval=10 syn="wait <job> [--timeout S] [--interval S]"
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --timeout)
+                [ $# -ge 2 ] && [[ $2 =~ ^[0-9]+$ ]] || usage_die "$syn"
+                timeout=$2; shift 2 ;;
+            --interval)
+                [ $# -ge 2 ] && [[ $2 =~ ^[1-9][0-9]*$ ]] || usage_die "$syn"
+                interval=$2; shift 2 ;;
+            -*) usage_die "$syn" ;;
+            *) [ -z "$job" ] || usage_die "$syn"; job=$1; shift ;;
+        esac
+    done
+    [ -n "$job" ] || usage_die "$syn"
+    check_job "$job"
+    wait_job "$job" "$timeout" "$interval"
+}
+
 main() {
     local opt_env="" cmd
     while [ $# -gt 0 ]; do
@@ -323,7 +393,7 @@ main() {
     shift
     case $cmd in
         help) usage; exit 0 ;;
-        doctor | status | check | cancel | list | submit) ;;
+        doctor | status | check | cancel | list | submit | wait) ;;
         *) die "unknown command '$cmd' (see: $PROG help)" ;;
     esac
     ENV_FILE=$(find_env_file "$opt_env")
@@ -332,6 +402,7 @@ main() {
     setup_ssh
     TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/rig-remote.XXXXXX")
     trap 'rm -rf "$TMP_DIR"' EXIT
+    trap on_int INT
     "cmd_$cmd" "$@"
 }
 

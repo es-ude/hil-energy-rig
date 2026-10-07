@@ -445,3 +445,96 @@ def test_submit_with_key_path_containing_space(world):
     assert r.returncode == 0, r.stderr
     rsync_call = next(argv for argv in ssh_calls(world) if "--server" in argv)
     assert str(key) in rsync_call                 # reached ssh as ONE argument
+
+
+def finish_later(w: W, delay=1.0, **kw) -> threading.Thread:
+    """Finish the first queued job `delay` s after it shows up (rigd stand-in)."""
+    def go():
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            jobs = sorted(p.name for p in w.spool.queue.iterdir())
+            if jobs:
+                time.sleep(delay)
+                finish(w, jobs[0], **kw)
+                return
+            time.sleep(0.05)
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    return t
+
+
+def test_wait_done(world):
+    job = queued_job(world)
+    finish(world, job)
+    r = run(world, "wait", job)
+    assert r.returncode == 0, r.stderr
+    assert f"{job}: done" in r.stderr
+
+
+def test_wait_follows_transitions(world):
+    job = queued_job(world)
+    t = finish_later(world, delay=1.5)
+    r = run(world, "wait", job, "--interval", "1")
+    t.join()
+    assert r.returncode == 0, r.stderr
+    assert r.stderr.count(f"{job}: queued") == 1          # state changes only
+    assert f"{job}: done" in r.stderr
+
+
+def test_wait_failed(world):
+    job = queued_job(world)
+    finish(world, job, ok=False)
+    r = run(world, "wait", job)
+    assert r.returncode == 1
+    assert "error:" in r.stderr and "flash failed" in r.stderr
+
+
+def test_wait_timeout(world):
+    job = queued_job(world)
+    r = run(world, "wait", job, "--timeout", "1", "--interval", "1")
+    assert r.returncode == 1
+    assert "timeout" in r.stderr and f"rig-remote wait {job}" in r.stderr
+
+
+def test_wait_tolerates_three_ssh_failures(world):
+    job = queued_job(world)
+    finish(world, job)
+    fail_ssh(world, 3)
+    r = run(world, "wait", job, "--interval", "1")
+    assert r.returncode == 0, r.stderr
+    assert r.stderr.count("retrying") == 3
+
+
+def test_wait_gives_up_after_fourth_ssh_failure(world):
+    job = queued_job(world)
+    fail_ssh(world, 4)
+    r = run(world, "wait", job, "--interval", "1")
+    assert r.returncode == 1
+    assert "keeps running on the rig" in r.stderr and f"rig-remote wait {job}" in r.stderr
+    assert "<rig-host>" in r.stderr
+
+
+def test_wait_unknown_job(world):
+    r = run(world, "wait", "20260101-000000-nobody-0000")
+    assert r.returncode == 1 and "unknown job" in r.stderr
+
+
+def test_wait_usage(world):
+    for args in (["wait"], ["wait", "j", "--interval", "0"], ["wait", "j", "--timeout", "x"],
+                 ["wait", "j", "k"], ["wait", "j", "--bogus"]):
+        assert run(world, *args).returncode == 2, args
+
+
+def test_wait_ctrl_c_prints_resume_hint(world):
+    job = queued_job(world)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RIG_")}
+    env.update(PATH=f"{world.bin}{os.pathsep}{os.environ['PATH']}", HOME=str(world.home),
+               TMPDIR=str(world.tmp), RIG_TEST_DIR=str(world.tmp), RIG_ENV_FILE=str(world.env_file))
+    p = subprocess.Popen([BASH, str(SCRIPT), "wait", job, "--interval", "1"], env=env,
+                         cwd=world.tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(2.0)
+    p.send_signal(signal.SIGINT)
+    out, err = p.communicate(timeout=20)
+    assert p.returncode == 130, err
+    assert f"interrupted; resume with: rig-remote wait {job}" in err
+    assert HOST not in out + err
