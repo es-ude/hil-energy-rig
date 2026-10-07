@@ -332,7 +332,7 @@ cmd_submit() {
     [ $# -eq 1 ] || usage_die "submit <bundle-dir>"
     local job
     job=$(submit_bundle "$1")
-    redact_text "$job"
+    echo "$job"                        # stdout is data, not diagnostics: never redacted
 }
 
 WAIT_STATE=""
@@ -439,7 +439,7 @@ fetch_job() {
         return 1
     fi
     say "fetched $job to $dest"
-    redact_text "$dest"
+    echo "$dest"                       # stdout is data, not diagnostics: never redacted
 }
 
 cmd_fetch() {

@@ -13,7 +13,8 @@ What that does **not** cover: if `RIG_HOST` is an alias from your `~/.ssh/config
 ssh may print the alias's real hostname or IP in its errors, which the script
 cannot know to hide. And anyone with an account on the workstation knows its
 address anyway — this is about keeping it out of git, logs and screenshots, not
-about secrecy.
+about secrecy. Very short addresses or aliases (one or two characters) make
+redaction garble unrelated words in messages; use a longer alias.
 
 Also not covered: ssh's own interactive prompts (the password prompt and the
 first-connection host-key confirmation) are written by ssh directly to the

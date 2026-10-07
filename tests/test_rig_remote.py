@@ -477,6 +477,18 @@ def test_submit_bundle_path_containing_the_host_is_redacted(world):
     assert "uploading" in r.stderr and "<rig-host>" in r.stderr
 
 
+def test_job_id_on_stdout_is_never_redacted(world):
+    # Host equal to the login: the host string is a substring of the job id.
+    world.env_file.write_text(
+        f"RIG_HOST={USER}\nRIG_USER={USER}\nRIG_RIGCTL={world.tmp / 'rigctl'}\n"
+        f"RIG_SPOOL={world.spool.root}\n")
+    r = run(world, "submit", str(local_bundle(world)))
+    assert r.returncode == 0, r.stderr
+    job = r.stdout.strip()
+    assert re.fullmatch(rf"\d{{8}}-\d{{6}}-{USER}-[0-9a-f]{{4}}", job), r.stdout
+    assert (world.spool.queue / job).is_dir()
+
+
 def test_submit_dot_and_trailing_slash(world):
     b = local_bundle(world, "my_bundle.v2")
     r = run(world, "submit", ".", cwd=b)
