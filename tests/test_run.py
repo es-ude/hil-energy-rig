@@ -822,6 +822,8 @@ def test_tiny_max_duration_succeeds(job, monkeypatch):
     assert len(cur) == 100
     rows = read_channels_csv(job / "results" / "channels.csv")
     assert [r["signal"] for r in rows] == [f"signal {n}" for n in range(8)] + ["total"]
+    # the first rise is 50 ms in: no complete high interval, so empty medians
+    assert all(r["t_high_us"] == "" and r["e_high_uJ"] == "" for r in rows[:N_SIGNALS])
 
 
 @pytest.mark.parametrize("jump_s", [3600.0, -3600.0])
