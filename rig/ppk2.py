@@ -2,20 +2,33 @@
 
 Regel 1: Der PPK2-Ausgang startet IMMER aus und wird nur explizit
 eingeschaltet; der Context-Manager schaltet ihn auf jedem Pfad wieder ab.
+
+Sampling (Spec §6, §7.1): ein eigener Fetch-Thread liest roh mit
+PPK2_API.get_data() und stempelt jeden nicht-leeren Read sofort mit
+time.monotonic(); poll() dekodiert im aufrufenden Thread. PPK_Fetch aus
+PPK2_MP wird bewusst NICHT benutzt: er gibt Daten nur in 0,1-s-Bloecken
+ohne Zeitstempel heraus und verwirft still alles, was aelter als 10 s ist.
 """
 from __future__ import annotations
 
 import contextlib
 import logging
+import queue
+import threading
 import time
 
 import numpy as np
-from ppk2_api.ppk2_api import PPK2_MP
+from ppk2_api.ppk2_api import PPK2_API, PPK2_MP
 
 from . import devices
+from .backends import Block, MeterError
 from .signals import DT_S, SAMPLE_RATE_HZ, channel, edges, energy_mJ  # noqa: F401  (re-exported for drift.py / smoke_ppk2.py)
 
 log = logging.getLogger(__name__)
+
+SAMPLE_BYTES = 4          # ein PPK2-Sample: 32 Bit little endian (ADC, Range, Logic)
+FETCH_IDLE_S = 0.001      # Pause des Fetch-Threads nach einem leeren Read
+JOIN_S = 2.0              # Obergrenze fuer das Beenden des Fetch-Threads
 
 
 class _PPK2(PPK2_MP):
@@ -42,6 +55,14 @@ class Ppk2Rig:
         self.vdd_mv = vdd_mv
         self.dev: PPK2_MP | None = None
         self._output_on = False
+        # Fetch-Thread (start() .. stop()): er liest nur Bytes; Dekodieren,
+        # Ausrichten und Zaehlen passieren in poll() im Thread des Aufrufers.
+        self._q: queue.Queue[tuple[float, bytes]] = queue.Queue()
+        self._quit = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._error: BaseException | None = None
+        self._carry = b""                 # angefangenes Sample aus dem letzten Read
+        self._n_total = 0                 # dekodierte Samples seit start()
 
     # -- Lebenszyklus ----------------------------------------------------
 
@@ -103,8 +124,10 @@ class Ppk2Rig:
     def close(self) -> None:
         if self.dev is None:
             return
-        # Reihenfolge zaehlt: erst das Sampling anhalten (beendet den
-        # Hintergrund-Thread), dann den Ausgang abschalten, dann den Port zu.
+        # Reihenfolge zaehlt: erst den eigenen Fetch-Thread beenden (er liest
+        # sonst vom gleich geschlossenen Port) und das Sampling anhalten, dann
+        # den Ausgang abschalten, dann den Port zu.
+        self._stop_fetch()
         with contextlib.suppress(Exception):
             self.dev.stop_measuring()
         try:
@@ -143,20 +166,129 @@ class Ppk2Rig:
     # -- Sampling --------------------------------------------------------
 
     def start(self) -> None:
-        self.dev.start_measuring()
+        """Sampling starten und den eigenen Fetch-Thread anwerfen.
+
+        Bewusst PPK2_API.start_measuring (schreibt nur AVERAGE_START), nicht
+        PPK2_MP.start_measuring: das startete PPK_Fetch, der mit unserem
+        Thread um denselben Port konkurriert. n_total zaehlt ab hier von 0.
+        """
+        if self._thread is not None:
+            raise RuntimeError("PPK2 sampling already started")
+        with contextlib.suppress(Exception):
+            self.dev.ser.reset_input_buffer()     # Reste einer frueheren Messung
+        self._reset_stream()
+        PPK2_API.start_measuring(self.dev)
+        self._quit = threading.Event()
+        self._thread = threading.Thread(
+            target=self._fetch, args=(self.dev, self._q, self._quit),
+            name="ppk2-fetch", daemon=True)
+        self._thread.start()
+
+    def _fetch(self, dev: PPK2_API, q: queue.Queue, quit_evt: threading.Event) -> None:
+        """Fetch-Thread: rohe Reads, gestempelt direkt nach dem Read.
+
+        Die Queue ist unbegrenzt: der Verbraucher pollt alle 20 ms, ein
+        Stillstand wird dort erkannt (Spec §5.1). Leere Reads landen nie in
+        der Queue. Eine Exception (Port weg, USB getrennt) wird gemerkt und
+        von poll() als MeterError gemeldet.
+        """
+        try:
+            while not quit_evt.is_set():
+                buf = PPK2_API.get_data(dev)          # ser.read(in_waiting), blockiert nicht
+                if buf:
+                    q.put((time.monotonic(), buf))
+                else:
+                    time.sleep(FETCH_IDLE_S)
+        except BaseException as e:                    # noqa: BLE001 - poll() meldet ihn
+            self._error = e
+
+    def poll(self) -> list[Block]:
+        """Alles seit dem letzten Aufruf Gelesene, dekodiert; blockiert nicht.
+
+        Ein Block je rohem Read. Ist der Fetch-Thread gestorben, kommen erst
+        die Daten, die er vorher noch gelesen hat; der naechste Aufruf ohne
+        neue Daten wirft MeterError. Ohne laufende Messung: [].
+        """
+        # Den Fehler VOR dem Leeren lesen: was der Thread vor dem Fehler
+        # gelesen hat, steckt dann sicher schon in der Queue.
+        err = self._error
+        blocks: list[Block] = []
+        while True:
+            try:
+                t_read, buf = self._q.get_nowait()
+            except queue.Empty:
+                break
+            block = self._decode(t_read, buf)
+            if block is not None:
+                blocks.append(block)
+        if err is not None and not blocks:
+            raise MeterError(f"PPK2 fetch thread died: {err!r}") from err
+        return blocks
+
+    def _decode(self, t_read: float, buf: bytes) -> Block | None:
+        """Einen Read dekodieren, nur ganze Samples.
+
+        get_samples(b'') erfindet ein Sample aus dem leeren Puffer, und ein Rest
+        unter 4 Bytes (mit dem gemerkten Rest der Bibliothek) ergibt ebenfalls
+        ein falsches Sample. Deshalb bekommt get_samples nur 4-Byte-ausgerichtete,
+        nicht-leere Puffer; ein angefangenes Sample wartet in _carry auf den
+        naechsten Read.
+        """
+        data = self._carry + buf
+        n = len(data) - len(data) % SAMPLE_BYTES
+        self._carry = data[n:]
+        if not n:
+            return None
+        cur, bits = self.dev.get_samples(data[:n])
+        if not cur:
+            return None
+        self._n_total += len(cur)
+        return Block(current_uA=np.asarray(cur, dtype=np.float32),
+                     bits=np.asarray(bits, dtype=np.uint8),
+                     t_read=t_read, n_total=self._n_total)
 
     def stop(self) -> None:
-        self.dev.stop_measuring()
+        """Sampling anhalten. Noch nicht abgeholte Daten werden verworfen."""
+        self._stop_fetch()
+        if self.dev is None:
+            return
+        PPK2_API.stop_measuring(self.dev)
+        # Nach AVERAGE_STOP koennen noch Bytes unterwegs sein; start() raeumt
+        # den Port vor der naechsten Messung ein zweites Mal leer.
+        with contextlib.suppress(Exception):
+            self.dev.ser.reset_input_buffer()
+        self._reset_stream()
+
+    def _stop_fetch(self) -> None:
+        thread = self._thread
+        if thread is None:
+            return
+        self._quit.set()
+        thread.join(JOIN_S)
+        if thread.is_alive():             # read() mit in_waiting blockiert nicht; nur zur Sicherheit
+            log.warning("PPK2 fetch thread did not end within %.0f s", JOIN_S)
+        self._thread = None
+
+    def _reset_stream(self) -> None:
+        """Queue, Ausrichtung, Zaehler und Fehler einer Messung verwerfen."""
+        self._q = queue.Queue()
+        self._carry = b""
+        self._n_total = 0
+        self._error = None
+        # Der Dekoder der Bibliothek merkt sich ein angefangenes Sample; ein
+        # Rest aus der letzten Messung verschoebe jedes folgende Sample.
+        self.dev.remainder = {"sequence": b"", "len": 0}
 
     def collect(self, seconds: float,
                 grace_s: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
         """Sammelt `seconds` Messzeit und liefert (strom_uA, digital_bits).
 
-        Gezaehlt wird in Samples, nicht nach Wanduhr. PPK2_MP gibt die Daten
-        ueber einen Hintergrund-Thread in Bloecken von buffer_chunk_seconds
-        heraus (Default 0,1 s). Ein Abbruch nach Wanduhr verliert deshalb
-        systematisch den letzten, noch nicht uebergebenen Block -- bei 3 s
-        Fenster exakt die beobachteten 3,3 Prozent Fehlbetrag.
+        Setzt ein laufendes Sampling voraus (start()); fuer die Handwerkzeuge
+        smoke_ppk2.py und drift.py. rig-run benutzt poll().
+
+        Gezaehlt wird in Samples, nicht nach Wanduhr: Daten kommen in Reads
+        unterschiedlicher Groesse, ein Abbruch nach Wanduhr verloere
+        systematisch den noch nicht abgeholten Rest.
 
         `grace_s` begrenzt die Wartezeit, falls das Geraet wirklich Samples
         verliert; dann kommt eben ein kuerzeres Array zurueck, statt dass der
@@ -165,20 +297,25 @@ class Ppk2Rig:
         digital_bits ist ein uint8-Array; Bit n entspricht PPK2-Logic-Kanal Dn.
         Beide Arrays sind gleich lang und aequidistant mit DT_S.
         """
+        if self._thread is None:
+            raise RuntimeError("collect() needs a running measurement: call start() first")
         target = int(round(seconds * SAMPLE_RATE_HZ))
-        cur: list[float] = []
-        bits: list[int] = []
+        cur: list[np.ndarray] = []
+        bits: list[np.ndarray] = []
+        n = 0
         deadline = time.monotonic() + seconds + grace_s
-        while len(cur) < target and time.monotonic() < deadline:
-            buf = self.dev.get_data()
-            if buf:
-                s, d = self.dev.get_samples(buf)
-                cur.extend(s)
-                bits.extend(d)
-            else:
+        while n < target and time.monotonic() < deadline:
+            blocks = self.poll()
+            for b in blocks:
+                cur.append(b.current_uA)
+                bits.append(b.bits)
+                n += len(b.current_uA)
+            if not blocks:
                 time.sleep(0.002)
+        if not cur:
+            return np.zeros(0, dtype=float), np.zeros(0, dtype=np.uint8)
         # Auf die angeforderte Fensterlaenge kuerzen: der letzte Block laeuft
         # in der Regel darueber hinaus, und ein exaktes Fenster ist fuer die
         # Integrale sauberer als ein zufaellig langes.
-        return (np.asarray(cur[:target], dtype=float),
-                np.asarray(bits[:target], dtype=np.uint8))
+        return (np.concatenate(cur)[:target].astype(float),
+                np.concatenate(bits)[:target])
