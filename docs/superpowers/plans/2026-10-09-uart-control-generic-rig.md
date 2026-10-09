@@ -97,6 +97,7 @@ TRACE_FILES = ("trace_current_uA.npy", "trace_bits.npy")
 
 # rig/channels.py (Task 5)
 SCHEMA = 2
+ANALYSIS_BLOCK = 10_000_000; MAX_EXACT_INTERVALS = 10_000_000
 COLUMNS = ["schema", "signal", "driven", "edges", "n_high", "t_high_us", "t_high_total_us",
            "e_high_uJ", "e_high_total_uJ", "i_high_uA", "duty_pct", "t_first_rise_us", "t_last_fall_us",
            "e_high_median_approx"]
