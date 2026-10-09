@@ -454,7 +454,9 @@ action = "start"
 
 ## 10. Fake backend and tests
 
-The fake meter has a sample clock driven by monotonic time and delivers in 10 000-sample
+The fake meter has a sample clock driven by real monotonic time (never scaled; under
+`RIG_RUN_FAST` the fake shortens its firmware timeline instead, e.g. fewer frames, short
+detect/flash) and delivers in 10 000-sample
 blocks with a configurable delivery lag (default 120 ms behind the UART stamps) and occasional
 empty polls; the fake UART emits banner, events and output keyed to that clock. So a `start`
 can arrive in the same read as `spec`, and cuts are pending as on hardware. Modes
@@ -464,8 +466,7 @@ appended to ordinary lines, wrong case), `stale-image` (old image emits boot/spe
 before `program`), `partial-line` (unterminated output / garbage byte before boot), `reboot`,
 `bad-spec`, `old-spec` (chan=), `boot-silent`, `boot-silent-after-cycle`, `hw-fail` (meter
 raises mid-span), `meter-stall` (polls empty from some point on), `uart-fail`, `hang`, plus
-`unhealthy`, `wrong-chip`, `config-mismatch`, `quiet` (driven signal without edges). The
-fake honours `RIG_RUN_FAST` time scaling so the suite stays fast.
+`unhealthy`, `wrong-chip`, `config-mismatch`, `quiet` (driven signal without edges). 
 
 Tests (all `uv run pytest`): manifest (new keys, rejected old keys, bounds); protocol detection
 table; reader stamps per line; `Ppk2Rig.poll` never decodes empty reads (stub with real
