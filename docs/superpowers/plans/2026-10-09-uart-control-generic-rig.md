@@ -16,7 +16,7 @@
 - Control words are exactly `!rig,start` and `!rig,end` (full cleaned line, case-sensitive); every library-emitted record starts with `\r\n`.
 - Manifest `[measurement]`: `max_duration_s` mandatory number in (0, 14400]; `timeout_s` mandatory int in (0, 3600]; `start` optional `"uart"` (default) | `"boot"`; `repeats`, `seconds_per_repeat`, `profile`, `n_steps` and any other key are rejected with a message.
 - Visible signal names are the strings `signal 0` … `signal 7` (with a space); `D0..D7` / `GPn` only where wiring is described. CSV column names never contain spaces.
-- Constants (names and values are binding): `POLL_S = 0.02`, `MAX_POLL_GAP_S = 0.5`, `PRE_START_S = 2.0`, `CUT_WAIT_S = 1.0`, `TAIL_S = 0.3`, `STALL_S = 1.0`, `MAX_OVERRUN_S = 2.0`, `SYNC_WINDOW_S = 2.0`, `OPENOCD_MAX_S = 60`, `BOOT_OFF_S = 0.2`, `BOOT_BANNER_S = 5.0`, `TERM_GRACE_S = 5`, `START_GRACE_S = 60`, `POST_BASE_S = 120`, `POST_FACTOR = 0.25`, `SYNC_TOL_MS = 20`, `ANALYSIS_BLOCK = 10_000_000`, `MAX_EVENTS_IN_META = 100`, `SAMPLE_RATE_HZ = 100_000`.
+- Constants (names and values are binding): `POLL_S = 0.02`, `MAX_POLL_GAP_S = 0.5`, `PRE_START_S = 2.0`, `CUT_WAIT_S = 1.0`, `TAIL_S = 0.3`, `STALL_S = 1.0`, `MAX_OVERRUN_S = 2.0`, `SYNC_WINDOW_S = 2.0`, `OPENOCD_MAX_S = 60`, `BOOT_OFF_S = 0.2`, `BOOT_BANNER_S = 5.0`, `TERM_GRACE_S = 5`, `START_GRACE_S = 60`, `POST_BASE_S = 120`, `POST_FACTOR = 0.25`, `SYNC_TOL_MS = 20`, `ANALYSIS_BLOCK = 10_000_000`, `MAX_EVENTS_IN_META = 100`, `MAX_WARNINGS_IN_META = 20`, `MAX_LINE_BYTES = 4096`, `MAX_EXACT_INTERVALS = 10_000_000`, `SAMPLE_RATE_HZ = 100_000`.
 - Distribution name `hil-energy-rig`, version `0.5.0` (pyproject + `rig/__init__.py`); Python package `rig` and CLI names unchanged; paths `/opt/hil-energy-rig`, `/etc/hil-energy-rig`, `~/.config/hil-energy-rig/rig.env`.
 - The GitHub URL `git@github.com:es-ude/odt-energy-rig.git` is NOT changed; no other remote URL is invented.
 - Do not modify git history or the binary files under `logs/`.
@@ -98,7 +98,8 @@ TRACE_FILES = ("trace_current_uA.npy", "trace_bits.npy")
 # rig/channels.py (Task 5)
 SCHEMA = 2
 COLUMNS = ["schema", "signal", "driven", "edges", "n_high", "t_high_us", "t_high_total_us",
-           "e_high_uJ", "e_high_total_uJ", "i_high_uA", "duty_pct", "t_first_rise_us", "t_last_fall_us"]
+           "e_high_uJ", "e_high_total_uJ", "i_high_uA", "duty_pct", "t_first_rise_us", "t_last_fall_us",
+           "e_high_median_approx"]
 def analyze_trace(cur, bits, driven: frozenset[int], block: int = ANALYSIS_BLOCK) -> list[dict]
 def write_channels_csv(path, rows); def read_channels_csv(path) -> list[dict]
 
@@ -709,6 +710,7 @@ Spec: §4.1 (records, control-event rule), §4.3 (detection only; the state tabl
 - Produces (exact contract names):
   ```python
   CONTROL_START = "!rig,start"; CONTROL_END = "!rig,end"
+  MAX_LINE_BYTES = 4096; CUT_MARKER = " [cut]"; CUT_PREFIX = "[cut] "
   def clean(line: str) -> str
   def control_event(line: str) -> str | None          # "start" | "end" | None
   @dataclass(frozen=True)
@@ -730,6 +732,7 @@ Spec: §4.1 (records, control-event rule), §4.3 (detection only; the state tabl
   - `stop()` never raises because of a reader failure. It joins the thread and returns every line not yet polled, including lines read before the failure. An unterminated last line is also returned, with the stamp of the read that delivered its last bytes.
   - `drain()` raises `RuntimeError` while the reader runs.
   - `start()` raises `RuntimeError` while a reader is running, or if the port is not open.
+  - Line length is bounded (Review Focus 1/2: a DUT that never sends `\n` must not grow memory). When no newline comes within `MAX_LINE_BYTES` bytes, the first `MAX_LINE_BYTES` bytes are emitted as a `UartLine` whose text ends with `CUT_MARKER` (`" [cut]"`), and reading continues. The rest of that line (every piece up to its newline) starts with `CUT_PREFIX` (`"[cut] "`). Neither can equal a control word after `clean()`, so a cut line never produces an event, while a control word on the next full line still does. Between reads the internal buffer holds at most `MAX_LINE_BYTES` bytes, and at most `MAX_LINE_BYTES` + one read while a read is processed. `stop()` applies the same cap to the unterminated tail it flushes. A line of exactly `MAX_LINE_BYTES` bytes before its `\n` (a trailing `\r` counts) is not cut.
 
 - [ ] **Step 1: Write the failing tests (replace `tests/test_uart.py` entirely)**
 
@@ -741,8 +744,9 @@ import time
 import pytest
 
 import rig.uart
-from rig.uart import (CONTROL_END, CONTROL_START, SerialUart, SpecError, UartLine, clean,
-                      control_event, parse_banner, parse_tolerant)
+from rig.uart import (CONTROL_END, CONTROL_START, CUT_MARKER, CUT_PREFIX, MAX_LINE_BYTES,
+                      SerialUart, SpecError, UartLine, clean, control_event, parse_banner,
+                      parse_tolerant)
 
 B = "boot,fw,chip=rp2350,sys_clk_khz=150000,dwt_cyccnt=yes"
 
@@ -1073,12 +1077,91 @@ def test_drain_drops_stale_bytes_and_the_partial_buffer(port, monkeypatch):
 def test_stop_without_start_returns_nothing(port):
     with SerialUart("/dev/x") as u:
         assert u.poll() == [] and u.stop() == []
+
+
+# -- line length cap --------------------------------------------------------
+
+def run_until_consumed(port, u, timeout=5.0):
+    """Start the reader, poll until the fake port is empty, stop; all lines."""
+    u.start()
+    got, t_end = [], time.monotonic() + timeout
+    while port[0].script and time.monotonic() < t_end:
+        got += u.poll()
+        time.sleep(0.001)
+    return got + u.stop()
+
+
+def test_line_cap_constants():
+    assert MAX_LINE_BYTES == 4096
+    assert (CUT_MARKER, CUT_PREFIX) == (" [cut]", "[cut] ")
+
+
+def test_line_of_exactly_max_bytes_is_not_cut(port):
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, b"a" * MAX_LINE_BYTES + b"\n" + b"b" * (MAX_LINE_BYTES + 1) + b"\n")
+        got = run_until_consumed(port, u)
+    assert [g.text for g in got] == ["a" * MAX_LINE_BYTES,
+                                     "b" * MAX_LINE_BYTES + CUT_MARKER, CUT_PREFIX + "b"]
+
+
+def test_megabyte_without_newline_stays_bounded_and_is_cut_into_marked_pieces(port):
+    total = 1_000_000
+    data = b"x" * total
+    with SerialUart("/dev/x") as u:
+        for i in range(0, total, 1024):
+            port[0].feed(101.0, data[i:i + 1024])
+        seen, split = [], u._split
+
+        def spy(*a):                                 # buffer before and after each split
+            seen.append(len(u._buf))
+            split(*a)
+            seen.append(len(u._buf))
+
+        u._split = spy
+        got = run_until_consumed(port, u)
+    assert max(seen) <= MAX_LINE_BYTES + max(port[0].reads)
+    assert max(seen[1::2]) <= MAX_LINE_BYTES          # what stays between reads
+    n, rest = divmod(total, MAX_LINE_BYTES)           # 244 full pieces, 576 bytes left
+    assert len(got) == n + 1
+    assert got[0].text == "x" * MAX_LINE_BYTES + CUT_MARKER
+    assert all(g.text == CUT_PREFIX + "x" * MAX_LINE_BYTES + CUT_MARKER for g in got[1:n])
+    assert got[n].text == CUT_PREFIX + "x" * rest     # tail flushed by stop()
+    assert all(control_event(g.text) is None for g in got)
+
+
+def test_control_word_after_a_cut_line_is_detected(port):
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, b"z" * 5000 + b"\r\n\r\n!rig,start\r\n")
+        got = run_until_consumed(port, u)
+    assert [g.text for g in got] == ["z" * MAX_LINE_BYTES + CUT_MARKER,
+                                     CUT_PREFIX + "z" * (5000 - MAX_LINE_BYTES), "!rig,start"]
+    assert [control_event(g.text) for g in got] == [None, None, "start"]
+
+
+def test_continuation_of_a_cut_line_is_never_an_event(port):
+    """A cut that lands right before a control word must not turn the tail of
+    a long line into a full line: 'qqq...!rig,start' is ordinary output."""
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, b"q" * MAX_LINE_BYTES + b"!rig,start\r\n!rig,end\r\n")
+        got = run_until_consumed(port, u)
+    assert [g.text for g in got] == ["q" * MAX_LINE_BYTES + CUT_MARKER,
+                                     CUT_PREFIX + "!rig,start", "!rig,end"]
+    assert [control_event(g.text) for g in got] == [None, None, "end"]
+
+
+def test_stop_caps_and_marks_the_unterminated_tail(port):
+    with SerialUart("/dev/x") as u:
+        u.start()
+        u._buf = b"y" * 5000          # the idle reader never touches _buf on an empty read
+        got = u.stop()
+    assert [g.text for g in got] == ["y" * MAX_LINE_BYTES + CUT_MARKER,
+                                     CUT_PREFIX + "y" * (5000 - MAX_LINE_BYTES)]
 ```
 
 - [ ] **Step 2: Run the tests and confirm they fail**
 
 Run: `uv run pytest tests/test_uart.py -q`
-Expected: the module fails at collection with `ImportError: cannot import name 'CONTROL_END' from 'rig.uart'` (`CONTROL_START`, `UartLine` and `control_event` fail the same way).
+Expected: the module fails at collection with `ImportError: cannot import name 'CONTROL_END' from 'rig.uart'` (`CONTROL_START`, `CUT_MARKER`, `CUT_PREFIX`, `MAX_LINE_BYTES`, `UartLine` and `control_event` fail the same way).
 
 - [ ] **Step 3: Implement (replace `rig/uart.py` entirely)**
 
@@ -1096,6 +1179,11 @@ import serial
 DEFAULT_BAUD = 115200
 CONTROL_START = "!rig,start"
 CONTROL_END = "!rig,end"
+# A line longer than this many bytes (without newline) is cut: memory stays
+# bounded when a crashed DUT or a baud mismatch never sends '\n'.
+MAX_LINE_BYTES = 4096
+CUT_MARKER = " [cut]"        # ends every cut piece: never equal to a control word
+CUT_PREFIX = "[cut] "        # starts the continuation pieces of a cut line
 
 
 class SpecError(ValueError):
@@ -1210,6 +1298,7 @@ def parse_banner(lines: list[str]) -> FirmwareSpec:
 class UartLine:
     text: str
     t_mono: float        # time.monotonic() when the line's terminating newline was read
+                         # (cut piece: the read that pushed it over MAX_LINE_BYTES)
     t_wall: float        # time.time() at the same moment
 
 
@@ -1234,7 +1323,8 @@ class SerialUart:
         self.port, self.baud = port, baud
         self.ser: serial.Serial | None = None
         self._q: collections.deque[UartLine] = collections.deque()
-        self._buf = b""
+        self._buf = b""                    # never more than MAX_LINE_BYTES between reads
+        self._cont = False                 # the next piece continues a cut line
         self._t_last = (0.0, 0.0)          # stamps of the last read that delivered bytes
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -1263,6 +1353,7 @@ class SerialUart:
             raise RuntimeError("SerialUart.drain() called while the reader runs")
         drain(self.ser)
         self._buf = b""
+        self._cont = False
 
     def _read_once(self) -> None:
         # max(1, in_waiting): returns what is there at once, or blocks for at
@@ -1273,14 +1364,35 @@ class SerialUart:
         t_mono, t_wall = time.monotonic(), time.time()   # right after the read
         self._t_last = (t_mono, t_wall)
         self._buf += chunk
-        while b"\n" in self._buf:
-            raw, self._buf = self._buf.split(b"\n", 1)
-            self._push(raw, t_mono, t_wall)
+        self._split(t_mono, t_wall)
 
-    def _push(self, raw: bytes, t_mono: float, t_wall: float) -> None:
+    def _split(self, t_mono: float, t_wall: float) -> None:
+        """Push every complete line; cut the buffer into MAX_LINE_BYTES pieces
+        while no newline comes within MAX_LINE_BYTES. Leaves at most
+        MAX_LINE_BYTES bytes behind."""
+        buf, pos = self._buf, 0
+        while True:
+            i = buf.find(b"\n", pos, pos + MAX_LINE_BYTES + 1)
+            if i >= 0:
+                self._push(buf[pos:i], t_mono, t_wall)
+                pos = i + 1
+            elif len(buf) - pos > MAX_LINE_BYTES:
+                self._push(buf[pos:pos + MAX_LINE_BYTES], t_mono, t_wall, cut=True)
+                pos += MAX_LINE_BYTES
+            else:
+                break
+        self._buf = buf[pos:]
+
+    def _push(self, raw: bytes, t_mono: float, t_wall: float, cut: bool = False) -> None:
         text = raw.decode("utf-8", errors="replace").strip()
-        if clean(text):                    # the records' leading \r\n gives empty lines
-            self._q.append(UartLine(text, t_mono, t_wall))
+        cont, self._cont = self._cont, cut
+        if cut:
+            text += CUT_MARKER
+        elif not clean(text):              # the records' leading \r\n gives empty lines
+            return
+        if cont:                           # rest of a cut line: never a full line, never an event
+            text = CUT_PREFIX + text
+        self._q.append(UartLine(text, t_mono, t_wall))
 
     def start(self) -> None:
         if self._thread is not None:
@@ -1317,23 +1429,27 @@ class SerialUart:
 
     def stop(self) -> list[UartLine]:
         """Join the reader and return the lines poll() has not returned yet,
-        an unterminated last line included (stamped at its last read). Never
-        raises for a reader failure: poll() reports it, cleanup must not."""
+        an unterminated last line included (stamped at its last read, cut like
+        any other line). Never raises for a reader failure: poll() reports it,
+        cleanup must not."""
         if self._thread is None:
             return []
         self._stop.set()
         self._thread.join(timeout=2.0)
         self._thread = None
         if self._buf:
-            raw, self._buf = self._buf, b""
-            self._push(raw, *self._t_last)
+            self._split(*self._t_last)
+            if self._buf:
+                raw, self._buf = self._buf, b""
+                self._push(raw, *self._t_last)
+        self._cont = False
         return self._take()
 ```
 
 - [ ] **Step 4: Run the tests and confirm they pass**
 
 Run: `uv run pytest tests/test_uart.py -q`
-Expected: `55 passed` in under 1 s. `test_drain_drops_stale_bytes_and_the_partial_buffer` takes about 0.3 s of real time. Every other test runs on the fake clock. To check for flakiness, run the command 5 times. It must pass every time.
+Expected: `61 passed` in under 1 s. `test_drain_drops_stale_bytes_and_the_partial_buffer` takes about 0.3 s of real time; the 1 MB cap test takes about 0.05 s. Every other test runs on the fake clock. To check for flakiness, run the command 5 times. It must pass every time.
 
 - [ ] **Step 5: Run the full suite and confirm that only expected failures remain (do not fix them here)**
 
@@ -1361,17 +1477,20 @@ parse_banner() reads signals=<n|n|...|none>, refuses chan=/markers= specs
 (firmware built against an older rig_marker) and err records; the channel-name
 parser goes away. SerialUart reads max(1, in_waiting) with timeout=0.01 and
 stamps each line (monotonic + wall) when its newline was read; poll() raises
-once the reader died, stop() joins and returns the rest.
+once the reader died, stop() joins and returns the rest. Lines are capped at
+MAX_LINE_BYTES = 4096: longer input is emitted in pieces marked ' [cut]' /
+'[cut] ', which never match a control word; the buffer stays bounded.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
 
 **Notes for reviewer:**
 - **Step 5 is now cumulative and has no counts.** The earlier draft gave `46 failed, 381 passed`, and its note said 45. Both numbers came from a clean `HEAD`, not from `HEAD` plus Task 1, and the draft's own list adds up to 47. The counts were inconsistent and would mislead anyone executing the plan in order. Step 5 now checks that each failure is in the union of Task 1's expected list and this task's list. I could not read Task 1's section: the plan file in the tree holds only the header. The Task 1 failures I name (test_selftest 2, test_ctl selftest 4, test_capture 2, test_profiles 1) come from the plan review, so Task 1's own list governs. Whoever assembles the plan should check that Task 1 really publishes such a list.
-- **Validation:** I ran this code in a scratch copy of `HEAD`. `tests/test_uart.py` passed 55 of 55 in about 0.35 s, ten times in a row.
+- **Validation:** I ran this code in a scratch copy of `HEAD`. `tests/test_uart.py` passed 55 of 55 in about 0.35 s, ten times in a row. After the line-cap fix (P1F7), the revised `rig/uart.py` and `tests/test_uart.py` were run standalone (pyserial + pytest only): 61 of 61 in about 0.4 s, five times in a row.
 - **The suite stays red after this commit.** The failures in Step 5 remain until Tasks 6, 7, 9, 10 and 11 land. This cannot be avoided, because the contract replaces `FirmwareSpec.channels`. Executors must not patch `rig/run.py`, `rig/fake.py`, `rig/selftest.py`, `rig/ctl.py` or `rig/profiles/*` in this task.
 - **`stop()` does not raise; `poll()` does.** The reader error comes out only through `poll()`, so cleanup in Task 7 (`__exit__` → `stop()`) can never hide the job's real error. The catch is that Task 7's `pump()` must call `poll()` regularly. Otherwise a reader failure goes unnoticed. Lines read before the failure are not lost: `stop()` returns them.
-- **Unterminated tail:** `stop()` flushes an unterminated tail as a final line, stamped with its last read. The old reader dropped it.
+- **Unterminated tail:** `stop()` flushes an unterminated tail as a final line, stamped with its last read. The old reader dropped it. The tail goes through the same cap as every other line.
+- **Line cap (P1F7):** `MAX_LINE_BYTES = 4096` bounds the bytes before a `\n`; a trailing `\r` counts. Cut pieces end with `" [cut]"`, as the review fix requires. **My addition:** the continuation pieces of a cut line start with `"[cut] "`. Without it, input like `<4096 bytes>!rig,start\r\n`, which is one long line under the exact-match rule (spec §4.1), would yield a bare `!rig,start` piece and a false start event. `test_continuation_of_a_cut_line_is_never_an_event` pins this. A control word on the next real line is still detected (`test_control_word_after_a_cut_line_is_detected`). `_split()` walks the buffer with an offset and slices once, so a large chunk is processed in linear time. The old `split(b"\n", 1)` loop copied the buffer once per line. Cut pieces are stamped with the read that pushed the buffer over the cap. A cut piece made only of control bytes is still logged as `" [cut]"`, so the loss stays visible in uart.csv.
 - **One stamp per read:** lines completed by the same read share that read's stamp. That is the most precise time the host can know.
 - **`parse_banner` additions that are my interpretation:**
   - `err,...` in place of `spec` raises `SpecError("firmware reports an invalid config: ...")`.
@@ -1427,6 +1546,8 @@ def test_partial_last_line_returned_by_stop(fake_serial_factory):
 
 If the helper in this task has a different name or shape, adapt only the construction lines; the assertions are the requirement. Implementation: `stop()` flushes a non-empty remaining buffer as a final `UartLine`; decoding uses `errors="replace"`. Run `uv run pytest tests/test_uart.py -v` → PASS, commit with the task's commit.
 
+
+---
 
 ---
 
@@ -3073,7 +3194,7 @@ Spec: §8.1 (channels.csv schema 2), §8 (results), §11.2 (signal names). Read 
 
 **Files:**
 - Modify: `rig/signals.py`. Add `N_SIGNALS` and `signal_name`, remove `has_activity`, and make the module docstring and the `high_intervals` comment generic.
-- Modify: `rig/channels.py`. Replace the whole file with schema 2, `ANALYSIS_BLOCK` and the streaming `analyze_trace`. Remove `channel_rows`, `aggregate_rows`, `N_CHANNELS` and the `repeat`/`ch`/`name` columns.
+- Modify: `rig/channels.py`. Replace the whole file with schema 2, `ANALYSIS_BLOCK`, `MAX_EXACT_INTERVALS`, the energy histogram constants and the streaming `analyze_trace`. Remove `channel_rows`, `aggregate_rows`, `N_CHANNELS` and the `repeat`/`ch`/`name` columns.
 - Test: `tests/test_channels.py`. Replace the whole file. The six old `channel_rows`/`aggregate_rows` tests are deleted, not rewritten. The `high_intervals` linearity test is kept and only reworded.
 
 **Interfaces:**
@@ -3087,11 +3208,18 @@ Spec: §8.1 (channels.csv schema 2), §8 (results), §11.2 (signal names). Read 
   - `rig/channels.py`:
     - `SCHEMA = 2`
     - `ANALYSIS_BLOCK = 10_000_000`
-    - `COLUMNS = ["schema", "signal", "driven", "edges", "n_high", "t_high_us", "t_high_total_us", "e_high_uJ", "e_high_total_uJ", "i_high_uA", "duty_pct", "t_first_rise_us", "t_last_fall_us"]`
+    - `MAX_EXACT_INTERVALS = 10_000_000`. This is per signal. Up to this many complete intervals, a signal keeps its per-interval energies exactly as float32. Beyond it, the signal switches to a fixed log-spaced energy histogram.
+    - `E_HIST_MIN_UJ = 1e-6`, `E_HIST_MAX_UJ = 1e9`, `E_HIST_PER_DECADE = 64`. That gives 960 log bins plus one underflow bin and one overflow bin, 962 `int64` in total, about 7.7 kB per signal.
+    - `COLUMNS = ["schema", "signal", "driven", "edges", "n_high", "t_high_us", "t_high_total_us", "e_high_uJ", "e_high_total_uJ", "i_high_uA", "duty_pct", "t_first_rise_us", "t_last_fall_us", "e_high_median_approx"]`
+      - `e_high_median_approx` is the last column. It is `"no"` when `e_high_uJ` is the exact median and `"yes"` when it comes from the histogram.
+      - It is `""` when `n_high == 0` (no median) and in the `total` row.
     - `def analyze_trace(cur, bits, driven: frozenset[int], block: int = ANALYSIS_BLOCK) -> list[dict]`
     - `def write_channels_csv(path, rows)`
     - `def read_channels_csv(path) -> list[dict]`
   - **`ANALYSIS_BLOCK` lives in `rig/channels.py`.** Tasks 7 and 9 import it from there and must not define it again.
+  - **Contract update required.** The `COLUMNS` list in the plan header's "Shared interface contract" (`# rig/channels.py (Task 5)`) must end with `"e_high_median_approx"`, and `MAX_EXACT_INTERVALS = 10_000_000` must be added there next to `SCHEMA`.
+    - Spec §8.1 must also be updated: add the column to the list, and replace "medians are exact … 4 B per pulse" with the exact-up-to-the-limit-then-histogram rule.
+    - The header and spec are outside this section, so update them alongside it.
 
 **Breakage this task causes, on purpose.** These modules use the removed names and stay broken until later tasks replace them:
 - **`rig/run.py`.** Line 19 imports `aggregate_rows, channel_rows` and line 26 imports `has_activity`. This makes `rig-run` unimportable. Task 7 rewrites `run.py`.
@@ -3116,10 +3244,12 @@ from rig.signals import DT_S, channel, edges, energy_uJ, high_intervals
 
 US = DT_S * 1e6
 NAMES = [f"signal {n}" for n in range(8)]
+BIN_REL = 10 ** (1 / 64) - 1          # relative width of one energy histogram bin
 
 
 def _reference(cur, bits, driven):
-    """In-memory definition of channels.csv schema 2 on the whole trace."""
+    """In-memory definition of channels.csv schema 2 on the whole trace
+    (exact medians; valid while no signal exceeds MAX_EXACT_INTERVALS)."""
     cur = np.asarray(cur, dtype=np.float64)
     bits = np.asarray(bits)
     rows = []
@@ -3140,7 +3270,8 @@ def _reference(cur, bits, driven):
             e = [energy_uJ(cur[a:b]) for a, b in iv]
             r.update(t_high_us=float(np.median(w)) * US, t_high_total_us=float(sum(w)) * US,
                      e_high_uJ=float(np.median(e)), e_high_total_uJ=float(sum(e)),
-                     i_high_uA=float(np.concatenate([cur[a:b] for a, b in iv]).mean()))
+                     i_high_uA=float(np.concatenate([cur[a:b] for a, b in iv]).mean()),
+                     e_high_median_approx="no")
         rows.append(r)
     tot = {c: "" for c in C.COLUMNS}
     tot.update(schema=2, signal="total", e_high_total_uJ=energy_uJ(cur),
@@ -3149,11 +3280,13 @@ def _reference(cur, bits, driven):
     return rows
 
 
-def _assert_rows_equal(got, want):
+def _assert_rows_equal(got, want, skip=()):
     assert [r["signal"] for r in got] == [r["signal"] for r in want]
     for g, w in zip(got, want):
         assert list(g) == C.COLUMNS
         for k in C.COLUMNS:
+            if k in skip:
+                continue
             if isinstance(w[k], float):
                 assert g[k] == pytest.approx(w[k], rel=1e-6, abs=1e-9), (w["signal"], k)
             else:
@@ -3189,6 +3322,15 @@ def _trace():
     return cur, bits
 
 
+def _comb(n_pulses, width=2, period=4, start=1):
+    """Level array with n_pulses complete pulses of `width` samples."""
+    ch = np.zeros(start + n_pulses * period + 1, dtype=np.uint8)
+    for k in range(n_pulses):
+        a = start + k * period
+        ch[a:a + width] = 1
+    return ch
+
+
 def test_signal_helpers():
     assert S.N_SIGNALS == 8
     assert [S.signal_name(n) for n in range(8)] == NAMES
@@ -3203,9 +3345,13 @@ def test_rows_columns_and_names():
     cur, bits = _trace()
     rows = C.analyze_trace(cur, bits, frozenset({0, 3}))
     assert C.SCHEMA == 2 and C.ANALYSIS_BLOCK == 10_000_000
+    assert C.MAX_EXACT_INTERVALS == 10_000_000
+    assert C.COLUMNS[-1] == "e_high_median_approx" and len(C.COLUMNS) == 14
     assert [r["signal"] for r in rows] == NAMES + ["total"]
     assert all(list(r) == C.COLUMNS and r["schema"] == 2 for r in rows)
     assert [r["driven"] for r in rows] == ["yes", "no", "no", "yes", "no", "no", "no", "no", ""]
+    assert [r["e_high_median_approx"] for r in rows] == \
+        ["no", "", "", "", "", "no", "", "", ""]
     assert "repeat" not in C.COLUMNS
     assert not hasattr(C, "channel_rows") and not hasattr(C, "aggregate_rows")
 
@@ -3219,6 +3365,7 @@ def test_complete_intervals_energy_first_rise_last_fall():
     e1, e2 = energy_uJ(cur[100:300]), energy_uJ(cur[500:700])
     assert s0["e_high_uJ"] == pytest.approx((e1 + e2) / 2)
     assert s0["e_high_total_uJ"] == pytest.approx(e1 + e2)
+    assert s0["e_high_median_approx"] == "no"
     assert s0["i_high_uA"] == pytest.approx(2000.0)
     assert s0["duty_pct"] == pytest.approx(40.0)
     assert s0["t_first_rise_us"] == pytest.approx(100 * US)
@@ -3239,7 +3386,7 @@ def test_signal_never_high():
     assert s1["driven"] == "yes"
     assert s1["edges"] == 0 and s1["n_high"] == 0 and s1["duty_pct"] == 0.0
     for k in ("t_high_us", "t_high_total_us", "e_high_uJ", "e_high_total_uJ", "i_high_uA",
-              "t_first_rise_us", "t_last_fall_us"):
+              "t_first_rise_us", "t_last_fall_us", "e_high_median_approx"):
         assert s1[k] == "", k
 
 
@@ -3272,7 +3419,7 @@ def test_total_row():
     assert tot["t_high_total_us"] == pytest.approx(10_000.0)
     assert tot["i_high_uA"] == pytest.approx(1000.0)
     for k in ("driven", "edges", "n_high", "t_high_us", "e_high_uJ", "duty_pct",
-              "t_first_rise_us", "t_last_fall_us"):
+              "t_first_rise_us", "t_last_fall_us", "e_high_median_approx"):
         assert tot[k] == "", k
 
 
@@ -3318,6 +3465,70 @@ def test_pulse_spanning_many_blocks():
     assert s6["e_high_uJ"] == pytest.approx(energy_uJ(cur[5:9_990].astype(np.float64)), rel=1e-6)
 
 
+@pytest.mark.parametrize("block", [7, 10**6])
+def test_energy_median_exact_up_to_the_limit_then_approx(monkeypatch, block):
+    # signal 0: exactly MAX_EXACT_INTERVALS pulses -> exact; signal 1: one more -> histogram.
+    monkeypatch.setattr(C, "MAX_EXACT_INTERVALS", 100)
+    s0, s1 = _comb(100), _comb(101)
+    bits = np.zeros(len(s1), dtype=np.uint8)
+    bits[:len(s0)] |= s0
+    bits |= s1 << 1
+    cur = np.full(len(bits), 1000.0, dtype=np.float32)
+    rows = C.analyze_trace(cur, bits, frozenset({0, 1}), block=block)
+    assert rows[0]["n_high"] == 100 and rows[0]["e_high_median_approx"] == "no"
+    assert rows[1]["n_high"] == 101 and rows[1]["e_high_median_approx"] == "yes"
+    assert rows[0]["e_high_uJ"] == pytest.approx(energy_uJ(cur[1:3]))
+    assert rows[1]["e_high_uJ"] == pytest.approx(energy_uJ(cur[1:3]), rel=BIN_REL)
+    assert rows[1]["e_high_uJ"] != pytest.approx(energy_uJ(cur[1:3]), rel=1e-6)
+    assert rows[1]["t_high_us"] == 2 * US                       # widths stay exact
+    assert rows[-1]["e_high_median_approx"] == ""
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+@pytest.mark.parametrize("block", [64, 10**6])
+def test_histogram_median_within_one_bin_width_everything_else_exact(monkeypatch, seed, block):
+    cur, bits = _pulse_train(np.random.default_rng(seed), 20_000)   # ~490 intervals/signal
+    want = _reference(cur, bits, frozenset({3}))
+    monkeypatch.setattr(C, "MAX_EXACT_INTERVALS", 100)
+    got = C.analyze_trace(cur, bits, frozenset({3}), block=block)
+    _assert_rows_equal(got, want, skip=("e_high_uJ", "e_high_median_approx"))
+    for g, w in zip(got[:8], want[:8]):
+        assert w["n_high"] > 100
+        assert g["e_high_median_approx"] == "yes"
+        assert abs(g["e_high_uJ"] - w["e_high_uJ"]) <= w["e_high_uJ"] * BIN_REL, g["signal"]
+        assert g["t_high_us"] == w["t_high_us"]                 # exact, not approx
+    assert got[-1]["e_high_median_approx"] == ""
+
+
+@pytest.mark.parametrize("block", [7, 10**6])
+def test_switch_keeps_the_exact_energies_seen_so_far(monkeypatch, block):
+    # 150 pulses at 3 mA, then 100 at 1 mA: median is a 3 mA pulse. Dropping
+    # the exact values at the switch would leave 50 high vs 100 low -> 1 mA.
+    monkeypatch.setattr(C, "MAX_EXACT_INTERVALS", 100)
+    ch = _comb(250, width=4, period=8)
+    cur = np.full(len(ch), 1000.0, dtype=np.float32)
+    cur[:1 + 150 * 8] = 3000.0
+    s = C.analyze_trace(cur, ch, frozenset({0}), block=block)[0]
+    assert s["n_high"] == 250 and s["e_high_median_approx"] == "yes"
+    high = energy_uJ(np.full(4, 3000.0))
+    assert abs(s["e_high_uJ"] - high) <= high * BIN_REL
+    assert s["e_high_total_uJ"] == pytest.approx(150 * high + 100 * energy_uJ(np.full(4, 1000.0)))
+
+
+def test_histogram_memory_is_bounded_and_zero_energy_underflows(monkeypatch):
+    monkeypatch.setattr(C, "MAX_EXACT_INTERVALS", 100)
+    ch = _comb(1000).astype(np.int8)
+    acc = C._Signal()
+    zero = np.zeros(len(ch) + 1)                      # cumsum of zero current
+    for s in range(0, len(ch), 64):
+        acc.feed(ch[s:s + 64], zero[s:s + 65] - zero[s], s)
+    assert acc.n_high == 1000 and acc.energies == []
+    assert acc.e_hist.shape == (C._E_NBINS,) and int(acc.e_hist.sum()) == 1000
+    assert int(acc.e_hist[0]) == 1000                 # 0 µJ -> underflow bin
+    r = acc.row("signal 0", True, len(ch))
+    assert r["e_high_uJ"] == 0.0 and r["e_high_median_approx"] == "yes"
+
+
 def test_bad_input_is_rejected():
     with pytest.raises(ValueError, match="length"):
         C.analyze_trace(np.zeros(10, np.float32), np.zeros(9, np.uint8), frozenset())
@@ -3334,6 +3545,7 @@ def test_csv_roundtrip(tmp_path):
     assert p.read_text().splitlines()[0] == ",".join(C.COLUMNS)
     assert back[5]["signal"] == "signal 5" and back[5]["driven"] == "yes"
     assert back[5]["n_high"] == 1 and back[5]["schema"] == 2
+    assert back[5]["e_high_median_approx"] == "no"
     assert back[-1]["signal"] == "total" and back[-1]["edges"] == ""
 
 
@@ -3355,9 +3567,12 @@ def test_high_intervals_is_linear_and_matches_the_definition():
 
 Run: `uv run pytest tests/test_channels.py -q`
 
-Expected: `27 failed, 1 passed`.
+Expected: `36 failed, 1 passed`.
 - The module imports fine, because it only uses names that already exist.
-- Each failing test fails on its own with `AttributeError: module 'rig.signals' has no attribute 'N_SIGNALS'` or `AttributeError: module 'rig.channels' has no attribute 'analyze_trace'`.
+- Each failing test fails on its own with one of:
+  - `AttributeError: module 'rig.signals' has no attribute 'N_SIGNALS'`
+  - `AttributeError: module 'rig.channels' has no attribute 'analyze_trace'`
+  - for the 9 histogram tests, from `monkeypatch.setattr`: `AttributeError: <module 'rig.channels' …> has no attribute 'MAX_EXACT_INTERVALS'`
 - Only `test_high_intervals_is_linear_and_matches_the_definition` passes, because that helper is unchanged.
 
 - [ ] **Step 3: Replace `rig/signals.py` with:**
@@ -3418,8 +3633,12 @@ The analysis streams over the (memory-mapped) trace in blocks of `block`
 samples; per signal it carries the last level and the open high interval
 (start index + current sum so far) across block borders, so the result does
 not depend on the block size. Widths are integer sample counts kept as a
-histogram (exact median, memory ∝ distinct widths); per-interval energies are
-kept as float32, 4 B per pulse."""
+histogram (exact median, memory ∝ distinct widths). Per-interval energies are
+kept exactly as float32 (4 B per pulse) up to MAX_EXACT_INTERVALS per signal;
+beyond that the signal switches to a fixed log-spaced energy histogram
+(E_HIST_PER_DECADE bins per decade, E_HIST_MIN_UJ..E_HIST_MAX_UJ), its
+e_high_uJ median is then accurate to one bin width and the row says
+e_high_median_approx = yes. Totals and widths stay exact in both cases."""
 from __future__ import annotations
 
 import csv
@@ -3431,11 +3650,18 @@ from .signals import DT_S, N_SIGNALS, VDD_V, signal_name
 
 SCHEMA = 2
 ANALYSIS_BLOCK = 10_000_000
+MAX_EXACT_INTERVALS = 10_000_000  # per signal; 40 MB of float32 energies at the limit
+E_HIST_MIN_UJ = 1e-6
+E_HIST_MAX_UJ = 1e9
+E_HIST_PER_DECADE = 64            # one bin = 10**(1/64) - 1 ≈ 3.7 % relative width
 COLUMNS = ["schema", "signal", "driven", "edges", "n_high", "t_high_us", "t_high_total_us",
            "e_high_uJ", "e_high_total_uJ", "i_high_uA", "duty_pct", "t_first_rise_us",
-           "t_last_fall_us"]
+           "t_last_fall_us", "e_high_median_approx"]
 _US = DT_S * 1e6                  # one sample in µs
 _UJ = VDD_V * DT_S                # µA · samples -> µJ
+# Bin 0: underflow (< E_HIST_MIN_UJ, incl. 0 and negative); 1.._E_NBINS-2: log
+# bins; _E_NBINS-1: overflow (>= E_HIST_MAX_UJ). 962 int64 = 7.7 kB per signal.
+_E_NBINS = round(np.log10(E_HIST_MAX_UJ / E_HIST_MIN_UJ)) * E_HIST_PER_DECADE + 2
 
 
 def _row(signal: str, **vals) -> dict:
@@ -3453,6 +3679,32 @@ def _median_of_histogram(hist: dict[int, int], k: int) -> float:
     return (int(lo) + int(hi)) / 2
 
 
+def _energy_bins(e: np.ndarray) -> np.ndarray:
+    """Histogram bin index of each energy in µJ (see _E_NBINS)."""
+    e = np.asarray(e, dtype=np.float64)
+    idx = np.zeros(len(e), dtype=np.int64)
+    pos = e >= E_HIST_MIN_UJ
+    k = np.floor(np.log10(e[pos] / E_HIST_MIN_UJ) * E_HIST_PER_DECADE).astype(np.int64) + 1
+    idx[pos] = np.minimum(k, _E_NBINS - 1)
+    return idx
+
+
+def _energy_bin_value(i: int) -> float:
+    """Representative energy of bin i: the geometric bin centre."""
+    if i == 0:
+        return 0.0
+    if i == _E_NBINS - 1:
+        return E_HIST_MAX_UJ
+    return E_HIST_MIN_UJ * 10 ** ((i - 0.5) / E_HIST_PER_DECADE)
+
+
+def _median_of_energy_bins(counts: np.ndarray, k: int) -> float:
+    cum = np.cumsum(counts)
+    lo = int(np.searchsorted(cum, (k - 1) // 2, side="right"))
+    hi = int(np.searchsorted(cum, k // 2, side="right"))
+    return (_energy_bin_value(lo) + _energy_bin_value(hi)) / 2
+
+
 class _Signal:
     """Running statistics of one signal across blocks."""
 
@@ -3466,7 +3718,8 @@ class _Signal:
         self.last_fall: int | None = None
         self.n_high = 0
         self.widths: dict[int, int] = {}       # width in samples -> count
-        self.energies: list[np.ndarray] = []   # float32 µJ per complete interval
+        self.energies: list[np.ndarray] = []   # float32 µJ per complete interval, while exact
+        self.e_hist: np.ndarray | None = None  # energy bin counts once n_high > MAX_EXACT_INTERVALS
         self.width_total = 0
         self.sum_total = 0.0                   # µA · samples, float64, not from the float32 list
 
@@ -3510,10 +3763,19 @@ class _Signal:
     def _add(self, widths: np.ndarray, sums: np.ndarray) -> None:
         for w, c in zip(*(a.tolist() for a in np.unique(widths, return_counts=True))):
             self.widths[w] = self.widths.get(w, 0) + c
-        self.energies.append((sums * _UJ).astype(np.float32))
+        e = (sums * _UJ).astype(np.float32)
         self.n_high += len(widths)
         self.width_total += int(widths.sum())
         self.sum_total += float(sums.sum())
+        if self.e_hist is not None:
+            self.e_hist += np.bincount(_energy_bins(e), minlength=_E_NBINS)
+            return
+        self.energies.append(e)
+        if self.n_high > MAX_EXACT_INTERVALS:  # switch: move every exact value into the histogram
+            self.e_hist = np.zeros(_E_NBINS, dtype=np.int64)
+            for chunk in self.energies:
+                self.e_hist += np.bincount(_energy_bins(chunk), minlength=_E_NBINS)
+            self.energies = []
 
     def row(self, name: str, driven: bool, n_samples: int) -> dict:
         vals: dict = {"driven": "yes" if driven else "no", "edges": self.edges,
@@ -3524,13 +3786,18 @@ class _Signal:
         if self.last_fall is not None:
             vals["t_last_fall_us"] = self.last_fall * _US
         if self.n_high:
-            # Fresh copy from concatenate, so the in-place partition is safe.
-            e = np.concatenate(self.energies)
+            if self.e_hist is None:
+                # Fresh copy from concatenate, so the in-place partition is safe.
+                e = np.concatenate(self.energies)
+                e_med, approx = float(np.median(e, overwrite_input=True)), "no"
+            else:
+                e_med, approx = _median_of_energy_bins(self.e_hist, self.n_high), "yes"
             vals.update(t_high_us=_median_of_histogram(self.widths, self.n_high) * _US,
                         t_high_total_us=self.width_total * _US,
-                        e_high_uJ=float(np.median(e, overwrite_input=True)),
+                        e_high_uJ=e_med,
                         e_high_total_uJ=self.sum_total * _UJ,
-                        i_high_uA=self.sum_total / self.width_total)
+                        i_high_uA=self.sum_total / self.width_total,
+                        e_high_median_approx=approx)
         return _row(name, **vals)
 
 
@@ -3591,7 +3858,7 @@ def read_channels_csv(path: pathlib.Path) -> list[dict]:
 
 Run: `uv run pytest tests/test_channels.py -q`
 
-Expected: `28 passed` in under 2 s.
+Expected: `37 passed` in under 2 s.
 
 - [ ] **Step 6: Confirm the breakage is only the expected one.**
 
@@ -3630,7 +3897,9 @@ channels: schema 2 streaming analysis per signal 0..7 plus total
 
 analyze_trace streams over (memmapped) traces in blocks with carry-over of
 the last level and the open interval; exact integer-width medians, float32
-per-interval energies, t_last_fall_us, driven column. Drops channel_rows,
+per-interval energies up to MAX_EXACT_INTERVALS per signal, then a fixed
+log energy histogram (64 bins/decade, flagged by the new last column
+e_high_median_approx); t_last_fall_us, driven column. Drops channel_rows,
 aggregate_rows, the repeat column and signals.has_activity; adds N_SIGNALS
 and signal_name. run.py, rig.profiles and selftest stay broken until Tasks 7/9.
 
@@ -3644,23 +3913,46 @@ EOF
   - Selftest also breaks at runtime on schema 2 rows (`r["repeat"]`, `r["ch"]` at lines 76, 81). That is now listed under Breakage, with Task 9 as the fix.
   - While checking, I found the grep also hits the new `tests/test_channels.py` itself, through the negative `hasattr` strings. It is in the list as intended.
   - The grep now uses `-l` with an exact file list, so an unexpected hit is easy to spot.
-- **Tested before writing.** I applied the code above to a scratch copy of the base commit, outside the repo. `tests/test_channels.py` gave 27 failed and 1 passed before the change, and 28 passed in about 0.9 s after it.
-  - Two mutations were caught: dropping the open-interval carry, and dropping the previous-level `prepend` at block borders.
-  - 2·10⁷ samples took about 0.3 s, so 4 h of trace (1.44·10⁹ samples) should take about 20–30 s.
-- **Widths are kept as a `{width: count}` histogram.** The median is still exact, and memory grows only with the number of distinct widths, so the spec's "4 B per pulse" holds (energies only).
-  - Energies are stored per interval as float32 µJ. Their median matches the float64 reference to about 1e-7 relative, and the tests use `rel=1e-6`.
-  - Totals are summed in float64, separately from the float32 list.
+- **Tested before writing (P1F2 revision).** I applied the code above to a scratch export of `HEAD`, outside the repo.
+  - `tests/test_channels.py` gave 36 failed and 1 passed before the change, and 37 passed in about 1.0 s after it.
+  - Mutations caught by the new tests:
+    - Dropping the exact values at the switch (not binning them): 8 tests fail.
+    - Switching at `>=` instead of `>`, so exactly `MAX_EXACT_INTERVALS` intervals is no longer exact: 2 tests fail.
+  - The earlier mutations are still covered: dropping the open-interval carry, and dropping the previous-level `prepend`.
+  - Performance on 2·10⁷ samples with all eight signals pulsing (5·10⁶ pulses per signal): about 2.1 s on the exact path and 1.9 s on the histogram path.
+    - The histogram median differed from the exact one by 1.1 %, inside one bin (3.7 %).
+    - In this worst case, 4 h (1.44·10⁹ samples) is about 150 s. Sparse signals are much faster: the earlier figure was 0.3 s per 2·10⁷ samples.
+- **Exact up to a limit, then histogram (user decision, P1F2).**
+  - **How it switches.** Each signal keeps float32 energies exactly while `n_high <= MAX_EXACT_INTERVALS` (10⁷). On the `_add` that crosses the limit, every stored value is binned into a fixed log histogram, and the list is freed. From then on, each new interval is binned directly.
+  - **Memory.**
+    - Exact path: at most about 40 MB of float32 per signal, plus one copy while taking the median.
+    - In the worst case, all 8 signals sit just under the limit: about 320 MB plus 40 MB for that copy.
+    - After the switch: 962 `int64` (7.7 kB) per signal.
+  - **Bins.** 1e-6 µJ to 1e9 µJ, 64 per decade (fixed, because min/max cannot be known in a stream).
+    - The underflow bin covers < 1e-6 µJ, which includes 0 and negative sums from PPK2 offset noise. It is reported as `0.0`.
+    - The overflow bin covers ≥ 1e9 µJ, which is physically unreachable within 4 h. It is reported as `1e9`.
+    - Log bins report their geometric centre. For an even count, the two middle ranks' bin values are averaged, the same rule as the width median.
+  - **What stays exact.** `t_high_us` stays exact in both regimes (integer `{width: count}` dict). `n_high`, `t_high_total_us`, `e_high_total_uJ` and `i_high_uA` also stay exact, because they come from float64 running sums, not from the energy store.
+  - **Flag.** `e_high_median_approx` is the new last column: `"yes"`/`"no"` per signal with `n_high > 0`, and `""` otherwise and in `total`. `read_channels_csv` returns it as a str.
+  - **Tests patch the limit.** They use `monkeypatch.setattr(C, "MAX_EXACT_INTERVALS", 100)`. `_Signal._add` reads the module global at call time, so the patch takes effect.
+- **Downstream impact of the new column (outside this section).**
+  - The plan header contract `COLUMNS` must end with `"e_high_median_approx"`. Add `MAX_EXACT_INTERVALS` there too.
+  - Spec §8.1: update the column list and the "medians are exact; 4 B per pulse" bullet.
+  - Task 9's selftest fixture builds rows from `COLUMNS`, so it is unaffected. Optionally, the selftest could require `"no"`, since 20 frames never reach the limit.
+  - Task 13's documentation of the channels.csv columns (German docs) must list the new column.
 - **Edge semantics are unchanged from schema 1.**
   - An edge at sample 0 cannot be seen.
   - A fall that ends an interval clipped at the span start counts in `edges` and sets `t_last_fall_us`, but is not in `n_high`.
   - `duty_pct` includes clipped high samples.
   - The in-memory reference uses the same definitions.
-- **Total row and empty trace.** The total row leaves `driven`, `edges`, `n_high`, `duty_pct` and the timestamps empty. For an empty trace, `e_high_total_uJ` and `t_high_total_us` are `0.0`, and `i_high_uA` and every signal's `duty_pct` are `""`.
+- **Total row and empty trace.**
+  - The total row leaves `driven`, `edges`, `n_high`, `duty_pct`, the timestamps and `e_high_median_approx` empty.
+  - For an empty trace, `e_high_total_uJ` and `t_high_total_us` are `0.0`, and `i_high_uA` and every signal's `duty_pct` are `""`.
 - **`signal_name` raises `ValueError` outside 0..7.** The contract does not require this, but it does not conflict with it.
-- **The full suite is red between this task and Tasks 7/9, by design.** On the base commit, a full `uv run pytest` takes about 2.5 min, mostly `test_rig_remote` and `test_e2e_fake`.
-  - In my scratch run, something in that suite (most likely `test_rig_remote`'s copying) overwrote the edited files in the scratch copy with the real repo versions. The real repo stayed clean (`git status` unchanged). I did not investigate further.
-  - Executors should gate this task on `tests/test_channels.py` only.
+- **The full suite is red between this task and Tasks 7/9, by design.** On the base commit, a full `uv run pytest` takes about 2.5 min, mostly `test_rig_remote` and `test_e2e_fake`. Executors should gate this task on `tests/test_channels.py` only.
 - **`ANALYSIS_BLOCK` is defined in `rig/channels.py`.** Task 7 (run.py, meta `energy_uJ`/`i_mean_uA` from the `total` row) and Task 9 (`rig-analyze`, `rigctl check`, selftest) must import it and `analyze_trace` from there.
+
+---
 
 ---
 
@@ -5060,10 +5352,10 @@ Spec: §4.3 (the whole table), §5–§5.3, §6, §8, §8.1 and §8.2. Read them
 
 **Files:**
 - Modify: `rig/results.py`. Rewrite it: add `UartCsv`, `iso_ms` and an atomic `write_meta`. Remove `write_trace` and `write_uart_csv`.
-- Modify: `rig/flash.py`. Rewrite it so openocd runs through `Popen` under a time budget with a pump callback. Add `FlashTimeout`. The positional signatures that the root `flash.py` hand tool uses keep working.
+- Modify: `rig/flash.py`. Rewrite it so openocd runs through `Popen` under a time budget with a pump callback. Add `FlashTimeout`. Detection runs `init; reset halt; shutdown`, so the old image stays halted until `program` (spec §4.3). The positional signatures that the root `flash.py` hand tool uses keep working.
 - Modify: `rig/backends.py`. Change only the `Flasher` Protocol and add one import.
 - Modify: `rig/fake.py` (from Task 6). `FakeFlasher._busy` raises `rig.flash.FlashTimeout(step, 1, 1, budget_s)` with step `"detect"` or `"flash"`. Before this it raised a plain `FlashError`. `FlashTimeout` does not exist while Task 6 runs, so this change belongs here.
-- Create: `rig/session.py`. The §4.3/§6 state machine: `Session`, `RunError`, `Canceled`, `check_spec`, `MAX_EVENTS_IN_META`.
+- Create: `rig/session.py`. The §4.3/§6 state machine: `Session`, `RunError`, `Canceled`, `check_spec`, `no_start_message`, `MAX_EVENTS_IN_META`, `MAX_WARNINGS_IN_META`.
 - Modify: `rig/run.py`. Rewrite it: `Job`, `run_job`, `main`, signal handling, cleanup and analysis.
 - Test: `tests/test_results.py` (rewrite), `tests/test_flash.py` (rewrite), `tests/test_fake.py` (one test changes), `tests/test_session.py` (new), `tests/test_run.py` (rewrite).
 - Delete: `tests/test_capture.py`. It imports `R.write_trace` and `R.write_uart_csv`, which this task removes. It tests the repeat model, and Task 9 removes `rig/capture.py`.
@@ -5097,12 +5389,13 @@ Spec: §4.3 (the whole table), §5–§5.3, §6, §8, §8.1 and §8.2. Read them
   - `rig/flash.py`:
     - Constants `OPENOCD_MAX_S = 60`, `POLL_S` and `RETRY_PAUSE_S`.
     - `FlashTimeout(FlashError)` with `.step`, `.attempt`, `.attempts` and `.budget_s`.
-    - `detect_chip(probe_serial, khz=…, log=None, budget_s=OPENOCD_MAX_S, pump=None)`.
+    - `detect_chip(probe_serial, khz=…, log=None, budget_s=OPENOCD_MAX_S, pump=None)`. Each target is probed with `init; reset halt; shutdown`.
     - `program(elf, probe_serial, target, khz=…, retries=2, log=None, verify=True, reset=True, budget_s=OPENOCD_MAX_S, pump=None)`.
     - `OpenocdFlasher.detect(budget_s, pump) -> str` and `OpenocdFlasher.program(elf, budget_s, pump) -> None`.
   - `rig/session.py`:
-    - `RunError`, `Canceled`, `check_spec`, `MAX_EVENTS_IN_META = 100`, and the states `WAIT`, `MEASURING`, `DRAIN` and `DONE`.
-    - `Session(manifest, entry, uart_csv, log, new_writer, *, pre_start_s, sync_window_s, wall_minus_mono=None)` with `.handle_line`, `.add_blocks`, `.resolve(now, cut_wait_s)`, `.begin_at(t_on)`, `.end_by_wall_clock()` and `.meta()`.
+    - `RunError`, `Canceled`, `check_spec`, `no_start_message(manifest) -> str`, `MAX_EVENTS_IN_META = 100`, `MAX_WARNINGS_IN_META = 20`, `WARN_LOG_FIRST = 10`, `WARN_LOG_EVERY = 1000`, and the states `WAIT`, `MEASURING`, `DRAIN` and `DONE`.
+    - `Session(manifest, entry, uart_csv, log, new_writer, *, pre_start_s, sync_window_s, deadline=math.inf, wall_minus_mono=None)` with `.handle_line`, `.add_blocks`, `.resolve(now, cut_wait_s)`, `.begin_at(t_on)`, `.end_by_wall_clock()` and `.meta()`. `deadline` is the monotonic `t0 + timeout_s`: a `start` stamped after it, or a `t_on` after it, is not accepted.
+    - Warnings are aggregated: `.warning_counts` (a `Counter` per kind), `.warnings` (the first `MAX_WARNINGS_IN_META` distinct messages), `.warnings_total`. Each kind is logged the first `WARN_LOG_FIRST` times, then every `WARN_LOG_EVERY`th time with its count.
   - `rig/run.py`:
     - `run_job(entry, job_dir, backend, log, cancel: threading.Event | None = None) -> None`.
     - Re-exports `RunError`, `Canceled` and `check_spec`, so `rig.run.RunError` is still the public name.
@@ -5399,6 +5692,15 @@ def test_detect_chip_second_target(popen):
     assert "target/rp2350.cfg" in popen.procs[0].cmd and "target/rp2040.cfg" in popen.procs[1].cmd
 
 
+def test_detect_halts_the_old_image(popen):
+    """Spec §4.3: detection leaves the old image halted until program, so it
+    cannot print a fresh-looking banner after t_flash."""
+    popen.script = [(0, "Info : [rp2350.cm0] processor detected", 0)]
+    assert F.detect_chip("E664") == "rp2350"
+    assert "reset halt" in popen.procs[0].cmd[-1]
+    assert popen.procs[0].cmd[-1] == "init; reset halt; shutdown"
+
+
 def test_detect_chip_none(popen):
     popen.script = [(1, "no device found", 0), (1, "unable to open CMSIS-DAP device E664", 0)]
     with pytest.raises(FlashError, match="powered") as exc:
@@ -5618,12 +5920,19 @@ def detect_chip(probe_serial: str, khz: int = DEFAULT_ADAPTER_KHZ, log=None,
 
     RP2350 answers SWD DPv3, RP2040 DPv2 multidrop; the wrong script fails with
     'Failed to connect multidrop', which does not look like 'wrong chip'.
-    All targets share one budget."""
+    All targets share one budget.
+
+    `reset halt` (spec §4.3): the old image stays halted from detection until
+    program, so it cannot print a fresh-looking banner after t_flash. Residual
+    risk: whether the halt persists after openocd's shutdown is a hardware
+    check (spec §12). If it does not, an old image that reboots by itself
+    between t_flash and program's own halt could still emit a banner that
+    looks fresh."""
     log = log or _log
     deadline = time.monotonic() + budget_s
     out = ""
     for i, tgt in enumerate(TARGETS, 1):
-        rc, out = _run(openocd_cmd(probe_serial, tgt, khz, ["init; shutdown"]),
+        rc, out = _run(openocd_cmd(probe_serial, tgt, khz, ["init; reset halt; shutdown"]),
                        deadline - time.monotonic(), pump, "detect", i, len(TARGETS))
         if rc == 0:
             core = next((l.split("]", 1)[-1].strip() for l in out.splitlines()
@@ -5697,7 +6006,7 @@ class Flasher(Protocol):
 - [ ] **Step 8: Run the tests and confirm they pass**
 
 Run: `uv run pytest tests/test_flash.py -q`
-Expected: PASS (14 passed).
+Expected: PASS (15 passed).
 
 - [ ] **Step 9: Write the failing fake-flasher budget test**
 
@@ -5794,6 +6103,7 @@ import csv
 import dataclasses
 import datetime as dt
 import logging
+import math
 
 import numpy as np
 import pytest
@@ -5802,8 +6112,8 @@ from rig.backends import Block
 from rig.manifest import Manifest
 from rig.registry import RigEntry
 from rig.results import UartCsv, iso_ms
-from rig.session import (DONE, DRAIN, MAX_EVENTS_IN_META, MEASURING, WAIT, RunError,
-                         Session, check_spec)
+from rig.session import (DONE, DRAIN, MAX_EVENTS_IN_META, MAX_WARNINGS_IN_META, MEASURING,
+                         WAIT, WARN_LOG_EVERY, WARN_LOG_FIRST, RunError, Session, check_spec)
 from rig.signals import DT_S
 from rig.sync import tx_time_s
 from rig.trace import TraceWriter, open_trace
@@ -5819,6 +6129,7 @@ O = 100.0                    # monotonic time of PPK2 sample 0
 WALL = 1_791_000_000.0       # wall clock minus monotonic clock
 BLOCK = 1000                 # samples per meter read (10 ms)
 CUT_WAIT = 1.0
+DEADLINE = O + 5.0           # t0 + timeout_s on the monotonic clock
 TX_START, TX_END = tx_time_s(CONTROL_START), tx_time_s(CONTROL_END)
 LOOKALIKES = ["x!rig,start", "!rig,start,1", "!rig,started", "!RIG,START",
               "log: !rig,end", "!rig, end"]
@@ -5854,11 +6165,11 @@ class Stream:
             self.k += 1
 
 
-def make(tmp_path, pre_start_s=2.0, **manifest):
+def make(tmp_path, pre_start_s=2.0, deadline=math.inf, **manifest):
     s = Session(dataclasses.replace(MANIFEST, **manifest), ENTRY,
                 UartCsv(tmp_path / "uart.csv"), logging.getLogger("test-session"),
                 lambda: TraceWriter(tmp_path), pre_start_s=pre_start_s,
-                sync_window_s=2.0, wall_minus_mono=WALL)
+                sync_window_s=2.0, deadline=deadline, wall_minus_mono=WALL)
     s.t_flash = O + 0.05
     return s
 
@@ -5992,6 +6303,44 @@ def test_boot_mode_cut_lands_on_t_on(tmp_path):
     assert s.state == DONE and s.start_sample == 40_000 and s.writer.n == 20_000
 
 
+@pytest.mark.parametrize("spec,ok", [(SPEC, True), ("spec,config=other,signals=0", False)])
+def test_boot_mode_banner_after_the_span_is_still_validated(tmp_path, spec, ok):
+    """§5.2: the span may end before the measured banner arrives; rig-run keeps
+    reading UART until t_on + BOOT_BANNER_S, so the session must still parse
+    a fresh banner in DRAIN/DONE (rows stay 'post')."""
+    s = make(tmp_path, start="boot", max_duration_s=0.2)
+    stream = Stream()
+    drive(s, stream, banner(O + 0.1), O + 0.3)
+    s.begin_at(at(40_000))
+    drive(s, stream, [], O + 1.0, now=O + 0.3)
+    assert s.state == DONE and s.end_reason == "max_duration" and not s.measured_banner_ok
+    s.handle_line(L("tail of the cut run", at(40_000) - 0.01))    # before t_on: never parsed
+    s.handle_line(L(BOOT, O + 1.01))
+    if ok:
+        s.handle_line(L(spec, O + 1.02))
+        assert s.measured_banner_ok and s.reboots == 0 and s.warnings == []
+    else:
+        with pytest.raises(RunError, match="invalid banner"):
+            s.handle_line(L(spec, O + 1.02))
+        assert not s.measured_banner_ok
+    assert s.state == DONE
+    assert [r["phase"] for r in rows(s, tmp_path)][-3:] == ["post", "post", "post"]
+
+
+def test_boot_mode_early_end_without_banner_leaves_it_pending(tmp_path):
+    """`end` counts from t_on on with or without a measured banner; the
+    banner is then still outstanding (rig-run's tail decides)."""
+    s = make(tmp_path, start="boot")
+    stream = Stream()
+    drive(s, stream, banner(O + 0.1), O + 0.3)
+    s.begin_at(at(40_000))
+    drive(s, stream, [L(CONTROL_END, at(60_000) + TX_END)], O + 1.0, now=O + 0.3)
+    assert s.state == DONE and s.end_reason == "end" and not s.measured_banner_ok
+    for i, text in enumerate([BOOT, SPEC]):
+        s.handle_line(L(text, O + 1.01 + i * 0.01))
+    assert s.measured_banner_ok
+
+
 # -- §4.3 table -----------------------------------------------------------
 
 def test_lines_before_t_flash_are_never_parsed(tmp_path):
@@ -6010,6 +6359,39 @@ def test_spec_and_start_in_one_read_start_the_measurement(tmp_path):
     for line in (L(BOOT, O + 0.2), L(SPEC, O + 0.2), L(CONTROL_START, O + 0.2)):
         s.handle_line(line)
     assert s.state == MEASURING and s.spec.signals == frozenset({0, 1})
+
+
+@pytest.mark.parametrize("delta,accepted", [(-0.001, True), (0.0, True), (0.001, False)])
+def test_start_is_accepted_only_up_to_the_deadline(tmp_path, delta, accepted):
+    """§4.3: the start's own stamp decides, not when the line was read."""
+    s = make(tmp_path, deadline=DEADLINE)
+    for line in banner(DEADLINE - 0.5):
+        s.handle_line(line)
+    start = L(CONTROL_START, DEADLINE + delta)
+    if accepted:
+        s.handle_line(start)
+        assert s.state == MEASURING
+        assert rows(s, tmp_path)[-1]["event"] == "start"
+    else:
+        with pytest.raises(RunError, match="no measurement start within timeout_s=60"):
+            s.handle_line(start)
+        assert s.state == WAIT and s.writer is None
+        assert rows(s, tmp_path)[-1]["event"] == "ignored:after timeout"
+
+
+@pytest.mark.parametrize("delta,accepted", [(-0.001, True), (0.0, True), (0.001, False)])
+def test_boot_mode_t_on_is_accepted_only_up_to_the_deadline(tmp_path, delta, accepted):
+    """§5.2: timeout_s covers everything up to t_on."""
+    s = make(tmp_path, start="boot", deadline=DEADLINE)
+    for line in banner(O + 0.1):
+        s.handle_line(line)
+    if accepted:
+        s.begin_at(DEADLINE + delta)
+        assert s.state == MEASURING and s.t_on == DEADLINE + delta
+    else:
+        with pytest.raises(RunError, match="timeout_s=60 exhausted during boot power cycle"):
+            s.begin_at(DEADLINE + delta)
+        assert s.state == WAIT and s.t_on is None and s.writer is None
 
 
 @pytest.mark.parametrize("lines,msg,event", [
@@ -6116,6 +6498,39 @@ def test_meta_caps_events(tmp_path):
                               "line": CONTROL_START, "action": "ignored:before flash"}
 
 
+def test_warning_flood_stays_bounded(tmp_path, caplog):
+    """A firmware that prints !rig,start in a loop: meta, memory and run.log
+    stay bounded, the counter stays exact."""
+    s = make(tmp_path)
+    for i, text in enumerate([BOOT, SPEC, CONTROL_START]):
+        s.handle_line(L(text, O + 0.1 + i * 0.01))
+    n = 100_000
+    with caplog.at_level(logging.WARNING, logger="test-session"):
+        for _ in range(n):
+            s.handle_line(L(CONTROL_START, O + 0.2))
+    s.uart_csv.close()
+    m = s.meta()
+    assert s.warning_counts["duplicate start"] == n and s.warnings_total == n
+    assert m["warnings_total"] == n
+    assert m["warnings"] == ["duplicate start ignored (measurement already running)"]
+    assert m["events_total"] == n + 1 and len(m["events"]) == MAX_EVENTS_IN_META
+    logged = [r.getMessage() for r in caplog.records if "duplicate start" in r.getMessage()]
+    assert len(logged) == WARN_LOG_FIRST + n // WARN_LOG_EVERY          # 10 + 100
+    assert f"{n} times" in logged[-1]
+
+
+def test_warnings_in_meta_are_distinct_and_capped(tmp_path):
+    s = make(tmp_path)
+    extra = 10
+    for i in range(MAX_WARNINGS_IN_META + extra):
+        for _ in range(2):                                   # each message twice
+            s._warn("end cut clamped", f"end cut clamped by {i}.0 ms")
+    m = s.meta()
+    assert m["warnings"] == [f"end cut clamped by {i}.0 ms" for i in range(MAX_WARNINGS_IN_META)]
+    assert m["warnings_total"] == 2 * (MAX_WARNINGS_IN_META + extra)
+    assert s.warning_counts == {"end cut clamped": 2 * (MAX_WARNINGS_IN_META + extra)}
+
+
 # -- check_spec -----------------------------------------------------------
 
 def _spec(**kw):
@@ -6166,11 +6581,17 @@ meter delivered a read stamped after the event; it is normally ahead of the
 samples received when the line arrives. The start cut takes its samples from
 the pre-start ring or discards incoming ones up to its index; the end cut
 keeps appending up to its index and then truncates.
+
+Warnings are aggregated (§5.3): counted per kind, the first
+MAX_WARNINGS_IN_META distinct messages kept for meta, logging rate-limited --
+a firmware that floods a warning condition cannot grow meta, memory or
+run.log without bound.
 """
 from __future__ import annotations
 
 import collections
 import logging
+import math
 import time
 from collections.abc import Callable, Iterable
 
@@ -6188,6 +6609,9 @@ from .uart import (CONTROL_END, CONTROL_START, FirmwareSpec, SpecError, UartLine
 
 EXPECTED_SYS_CLK_KHZ = {"rp2350": 150000, "rp2040": 125000}
 MAX_EVENTS_IN_META = 100        # [[events]] in meta.toml; uart.csv keeps all of them
+MAX_WARNINGS_IN_META = 20       # distinct warning messages in meta.toml (+ warnings_total)
+WARN_LOG_FIRST = 10             # each warning kind: log the first N occurrences,
+WARN_LOG_EVERY = 1000           # then every Nth with its count
 
 # WAIT: before the measurement; MEASURING: span running; DRAIN: end decided,
 # waiting for the end sample; DONE: trace cut, later lines are 'post'.
@@ -6218,13 +6642,21 @@ def check_spec(spec: FirmwareSpec, manifest: Manifest, entry: RigEntry) -> None:
                            f"D{n} wired (logic_map)")
 
 
+def no_start_message(manifest: Manifest) -> str:
+    """One message for both ways WAIT_START fails: the deadline passed, or a
+    start stamped after it arrived (§4.3)."""
+    return (f"no measurement start within timeout_s={manifest.timeout_s} "
+            f"(no valid {CONTROL_START} from the firmware; see uart.csv)")
+
+
 class Session:
     def __init__(self, manifest: Manifest, entry: RigEntry, uart_csv: UartCsv,
                  log: logging.Logger, new_writer: Callable[[], TraceWriter], *,
-                 pre_start_s: float, sync_window_s: float,
+                 pre_start_s: float, sync_window_s: float, deadline: float = math.inf,
                  wall_minus_mono: float | None = None):
         self.manifest, self.entry, self.uart_csv, self.log = manifest, entry, uart_csv, log
         self._new_writer = new_writer
+        self.deadline = deadline        # monotonic t0 + timeout_s: last stamp a start / t_on may carry
         self.mode = manifest.start
         self.n_max = round(manifest.max_duration_s * SAMPLE_RATE_HZ)
         self.est = OffsetEstimator(DT_S, sync_window_s)
@@ -6243,7 +6675,9 @@ class Session:
         self.events: list[dict] = []
         self.events_total = 0
         self.reboots = 0
-        self.warnings: list[str] = []
+        self.warning_counts: collections.Counter[str] = collections.Counter()   # per kind
+        self.warnings: list[str] = []   # first MAX_WARNINGS_IN_META distinct messages
+        self.warnings_total = 0
         # stream
         self.n_seen = 0
         self._ring: collections.deque[tuple[int, np.ndarray, np.ndarray]] = collections.deque()
@@ -6278,7 +6712,17 @@ class Session:
             # old image or stale CDC bytes: logged only, never parsed
             return self._row(line, "preflash", "ignored:before flash" if ev else "")
         if self.closed or self.state in (DRAIN, DONE):
-            return self._row(line, "post")
+            self._row(line, "post")
+            if (not self.closed and self.mode == "boot" and not self.measured_banner_ok
+                    and self.t_on is not None and t >= self.t_on and ev is None):
+                # §5.2: the span ended before the measured banner validated;
+                # rig-run keeps reading until t_on + BOOT_BANNER_S for it
+                key = text.partition(",")[0]
+                if key == "boot":
+                    self._on_boot(text, reboot=False)
+                elif key in ("spec", "err"):
+                    self._on_spec(text, key)
+            return
         if self.t_on is not None and t < self.t_on:
             # the unmeasured post-flash run, read after the power cycle
             return self._row(line, "pre", "ignored:before measurement" if ev else "")
@@ -6292,7 +6736,7 @@ class Session:
             self._on_boot(text, reboot)
         elif key in ("spec", "err"):
             self._row(line, phase)
-            self._on_spec(text, key, phase)
+            self._on_spec(text, key)
         else:
             self._row(line, phase)
 
@@ -6308,13 +6752,17 @@ class Session:
             return self._row(line, phase, "ignored:no fresh boot")
         if self.state == MEASURING:
             if ev == "start":
-                self._warn("duplicate start ignored (measurement already running)")
+                self._warn("duplicate start", "duplicate start ignored (measurement already running)")
                 return self._row(line, phase, "ignored:duplicate start")
             self._row(line, phase, "end")
             return self._request_end(line)
         if ev == "end":
             self._row(line, phase, "error:end before start")
             raise RunError("firmware sent end before start")
+        if line.t_mono > self.deadline:
+            # the stamp decides, not when the line was read (§4.3)
+            self._row(line, phase, "ignored:after timeout")
+            raise RunError(no_start_message(self.manifest))
         if not self.banner_ok:
             self._row(line, phase, "error:start before spec")
             raise RunError("start before a valid spec line")
@@ -6324,10 +6772,10 @@ class Session:
     def _on_boot(self, text: str, reboot: bool) -> None:
         if reboot:
             self.reboots += 1
-            self._warn("DUT reset during the measurement (boot line); measurement continues")
+            self._warn("reboot", "DUT reset during the measurement (boot line); measurement continues")
         self._boot, self._reboot, self.banner_ok = text, reboot, False
 
-    def _on_spec(self, text: str, key: str, phase: str) -> None:
+    def _on_spec(self, text: str, key: str) -> None:
         if self._boot is None:
             return                      # no fresh boot: e.g. the tail of a cut line
         try:
@@ -6337,17 +6785,18 @@ class Session:
             check_spec(spec, self.manifest, self.entry)
         except (SpecError, RunError) as e:
             if self._reboot:
-                self._warn(f"banner after the reset is invalid: {e}")
+                self._warn("reboot banner", f"banner after the reset is invalid: {e}")
                 return
             raise RunError(f"invalid banner: {e}") from e
         if self._reboot:
             if self.spec is not None and spec != self.spec:
-                self._warn(f"banner after the reset differs: {spec.name} config={spec.config} "
+                self._warn("reboot banner",
+                           f"banner after the reset differs: {spec.name} config={spec.config} "
                            f"signals={sorted(spec.signals)}")
             return
         self.banner_ok = True
         self.spec = spec
-        if phase == "measure":
+        if self.t_on is not None:       # boot mode: only lines stamped >= t_on get here
             self.measured_banner_ok = True
 
     def _row(self, line: UartLine, phase: str, event: str = "") -> None:
@@ -6358,9 +6807,19 @@ class Session:
                 self.events.append({"t": iso_ms(line.t_wall), "phase": phase,
                                     "line": clean(line.text), "action": event})
 
-    def _warn(self, msg: str) -> None:
-        self.log.warning("%s", msg)
-        self.warnings.append(msg)
+    def _warn(self, kind: str, msg: str) -> None:
+        """Counted per kind; the first MAX_WARNINGS_IN_META distinct messages
+        go to meta; each kind is logged WARN_LOG_FIRST times, then every
+        WARN_LOG_EVERY-th time with its count (§5.3: bounded under a flood)."""
+        self.warning_counts[kind] += 1
+        self.warnings_total += 1
+        c = self.warning_counts[kind]
+        if c <= WARN_LOG_FIRST:
+            self.log.warning("%s", msg)
+        elif c % WARN_LOG_EVERY == 0:
+            self.log.warning("%s (%d times so far)", msg, c)
+        if len(self.warnings) < MAX_WARNINGS_IN_META and msg not in self.warnings:
+            self.warnings.append(msg)
 
     # -- measurement boundaries -------------------------------------------
 
@@ -6372,7 +6831,11 @@ class Session:
 
     def begin_at(self, t_on: float) -> None:
         """Boot mode: the measurement starts at the sample mapped from t_on,
-        taken right before the measured power_on() (§5.2)."""
+        taken right before the measured power_on() (§5.2). timeout_s covers
+        everything up to t_on, so a t_on after the deadline is refused."""
+        if t_on > self.deadline:
+            raise RunError(f"timeout_s={self.manifest.timeout_s} exhausted during boot power "
+                           f"cycle (t_on {(t_on - self.deadline) * 1e3:.0f} ms after the deadline)")
         self.t_on = t_on
         self._boot, self._reboot, self.banner_ok = None, False, False
         self._begin(t_on, 0.0)
@@ -6436,7 +6899,8 @@ class Session:
                 self._finish(self._end_target)
                 return
             self.end_cut_clamped_ms = (self._end_target - n) * DT_S * 1e3
-            self._warn(f"end cut clamped by {self.end_cut_clamped_ms:.1f} ms: the meter did "
+            self._warn("end cut clamped",
+                       f"end cut clamped by {self.end_cut_clamped_ms:.1f} ms: the meter did "
                        f"not deliver the end sample within {cut_wait_s:g} s")
             self._finish(n)
 
@@ -6452,7 +6916,8 @@ class Session:
         floor = self._ring[0][0] if self._ring else self.n_seen
         if s < floor:
             self.start_cut_clamped_ms = (floor - s) * DT_S * 1e3
-            self._warn(f"start cut clamped by {self.start_cut_clamped_ms:.1f} ms "
+            self._warn("start cut clamped",
+                       f"start cut clamped by {self.start_cut_clamped_ms:.1f} ms "
                        "(older than the pre-start ring)")
             s = floor
         self._start_ev = None
@@ -6488,7 +6953,8 @@ class Session:
         self.ended_by_wall_clock = True
         self.end_reason = "max_duration"
         n = min(self.writer.n, self.n_max)
-        self._warn(f"max_duration_s ended by the wall clock with {n} of {self.n_max} samples")
+        self._warn("wall clock end",
+                   f"max_duration_s ended by the wall clock with {n} of {self.n_max} samples")
         self._finish(n)
 
     # -- results ----------------------------------------------------------
@@ -6512,15 +6978,16 @@ class Session:
             m["ended_by_wall_clock"] = True
         if self.reboots:
             m["reboots"] = self.reboots
-        if self.warnings:
-            m["warnings"] = list(self.warnings)
+        if self.warnings_total:
+            m["warnings"] = list(self.warnings)             # capped, distinct
+            m["warnings_total"] = self.warnings_total
         return m
 ```
 
 - [ ] **Step 16: Run the tests and confirm they pass**
 
 Run: `uv run pytest tests/test_session.py -q`
-Expected: PASS (28 passed).
+Expected: PASS (39 passed).
 
 - [ ] **Step 17: Write the failing rig-run tests (FakeBackend, every mode)**
 
@@ -6533,6 +7000,7 @@ checked against the selftest span the fake plays between its start and end
 lines. RIG_RUN_FAST shortens the fake's detect/flash to 50 ms each;
 RIG_FAKE_FRAMES=20 keeps the span equal to synth.build_selftest_span()."""
 import csv
+import dataclasses
 import errno
 import logging
 import os
@@ -6555,6 +7023,7 @@ from rig.results import UartCsv
 from rig.signals import N_SIGNALS, SAMPLE_RATE_HZ, signal_name
 from rig.synth import FRAMES, build_selftest_span
 from rig.trace import TraceWriter, open_trace
+from rig.uart import CONTROL_START, clean
 
 ENTRY = RigEntry("rig-f", "rp2350", "P", "K", 1,
                  {f"d{n}": f"GP{n + 2}" for n in range(8)}, backend="fake")
@@ -6642,12 +7111,12 @@ def when_measuring(job, action, timeout=10.0):
 
 
 class Wrap:
-    """FakeBackend with the meter or the flasher wrapped by a test double."""
+    """FakeBackend with the meter, the flasher or the UART wrapped by a test double."""
     name = "fake"
 
-    def __init__(self, meter=None, flasher=None):
+    def __init__(self, meter=None, flasher=None, uart=None):
         self.inner = FakeBackend()
-        self._meter, self._flasher = meter, flasher
+        self._meter, self._flasher, self._uart = meter, flasher, uart
 
     def health(self, entry):
         return self.inner.health(entry)
@@ -6664,7 +7133,8 @@ class Wrap:
         return self._flasher(f) if self._flasher else f
 
     def uart(self, entry):
-        return self.inner.uart(entry)
+        u = self.inner.uart(entry)
+        return self._uart(u) if self._uart else u
 
 
 class MeterProxy:
@@ -6680,6 +7150,52 @@ class MeterProxy:
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
+
+
+class UartProxy(MeterProxy):
+    """The same delegation for the UART; subclasses override poll()."""
+
+
+class LateStart(UartProxy):
+    """Restamps the firmware's start line 10 s later: after t0 + timeout_s."""
+
+    def poll(self):
+        return [dataclasses.replace(l, t_mono=l.t_mono + 10.0)
+                if clean(l.text) == CONTROL_START else l for l in self._inner.poll()]
+
+
+class DropMeasuredSpec(UartProxy):
+    """Boot mode: drops the spec line of the measured (second) boot, so the
+    span ends by `end` before a measured banner validated."""
+    boots = 0
+
+    def poll(self):
+        out = []
+        for l in self._inner.poll():
+            text = clean(l.text)
+            if text.startswith("boot,"):
+                self.boots += 1
+            if not (self.boots >= 2 and text.startswith("spec,")):
+                out.append(l)
+        return out
+
+
+class StopBeforeEnd(MeterProxy):
+    """No meter data from MARGIN samples before the firmware's end record on
+    (the fake's ground truth): the end cut can never be mapped by a read."""
+    MARGIN = 30_000                  # 0.3 s: < STALL_S while MEASURING
+    stopped = False
+
+    def poll(self):
+        if self.stopped:
+            return []
+        blocks = self._inner.poll()
+        end = self._inner.st.truth["end_sample"]
+        if end is None:
+            return blocks
+        keep = [b for b in blocks if b.n_total <= end - self.MARGIN]
+        self.stopped = len(keep) < len(blocks)
+        return keep
 
 
 class BudgetFlasher:
@@ -6809,6 +7325,33 @@ def test_missing_start_fails_within_timeout(job, tmp_path, monkeypatch):
     assert not (job / "results" / ".measuring").exists() and powered_off(tmp_path)
 
 
+def test_start_stamped_after_timeout_s_is_not_accepted(job, tmp_path):
+    """§4.3: the start's stamp decides. Stamped after t0 + timeout_s, it fails
+    the job at once with the no-start message."""
+    write_manifest(job, timeout_s=1)
+    t = time.monotonic()
+    with pytest.raises(RUN.RunError, match=r"no measurement start within timeout_s=1"):
+        run(job, Wrap(uart=LateStart))
+    assert time.monotonic() - t < 1.0                   # at the line, not at the deadline
+    assert [r["event"] for r in uart_rows(job)
+            if r["line"] == CONTROL_START] == ["ignored:after timeout"]
+    m = meta(job)
+    assert (m["end_reason"], m["job_status"]) == ("error", "error")
+    assert not (job / "results" / ".measuring").exists() and powered_off(tmp_path)
+
+
+def test_meter_silent_in_drain_clamps_instead_of_stalling(job, tmp_path):
+    """No samples from 0.3 s before the end line on. STALL_S would run out
+    ~0.8 s after the end line, before CUT_WAIT_S; in DRAIN only CUT_WAIT_S
+    bounds the pending end cut -> clamp, job ok (§5.1 step 6)."""
+    run(job, Wrap(meter=StopBeforeEnd))
+    m = meta(job)
+    assert (m["end_reason"], m["job_status"]) == ("end", "ok")
+    assert 250 < m["end_cut_clamped_ms"] < 450          # 0.3-0.4 s: block granularity 0.1 s
+    assert any("end cut clamped" in w for w in m["warnings"])
+    assert "error" not in m and powered_off(tmp_path)
+
+
 # -- protocol noise -----------------------------------------------------------
 
 @pytest.mark.parametrize("mode", ["stale-image", "partial-line"])
@@ -6931,6 +7474,41 @@ def test_boot_mode_banner_bound_after_power_on(job, tmp_path, monkeypatch):
     assert (m["end_reason"], m["job_status"]) == ("error", "error")
     cur, _, notes = open_trace(job / "results")
     assert len(cur) > 0 and notes == [] and powered_off(tmp_path)
+
+
+def test_boot_mode_banner_bound_holds_after_a_short_span(job, tmp_path, monkeypatch):
+    """§5.2: the span (5 000 samples) ends long before BOOT_BANNER_S; rig-run
+    keeps reading UART until t_on + BOOT_BANNER_S, then fails the job. The
+    span's end_reason stays, job_status is error."""
+    monkeypatch.setenv("RIG_FAKE_MODE", "boot-silent-after-cycle")
+    monkeypatch.setattr(RUN, "BOOT_BANNER_S", 0.5)
+    write_manifest(job, max_duration_s=0.05, start="boot")
+    t = time.monotonic()
+    with pytest.raises(RUN.RunError, match=r"boot mode: no valid banner within "
+                                           r"BOOT_BANNER_S=0.5 s after power-on"):
+        run(job)
+    assert time.monotonic() - t > 0.5                   # waited past the span for the banner
+    m = meta(job)
+    assert (m["end_reason"], m["job_status"]) == ("max_duration", "error")
+    assert "BOOT_BANNER_S" in m["error"]
+    cur, _, notes = open_trace(job / "results")
+    assert len(cur) == 5_000 and notes == [] and powered_off(tmp_path)
+
+
+def test_boot_mode_early_end_without_banner_fails(job, tmp_path, monkeypatch):
+    """`end` ends the span (~0.3 s, 3 frames) before any measured banner;
+    the tail waits until t_on + BOOT_BANNER_S for it, then fails."""
+    monkeypatch.setenv("RIG_FAKE_FRAMES", "3")
+    monkeypatch.setattr(RUN, "BOOT_BANNER_S", 1.5)
+    write_manifest(job, start="boot")
+    with pytest.raises(RUN.RunError, match=r"BOOT_BANNER_S=1.5 s after power-on"):
+        run(job, Wrap(uart=DropMeasuredSpec))
+    m = meta(job)
+    assert (m["end_reason"], m["job_status"]) == ("end", "error")
+    rows = uart_rows(job)
+    assert [r["event"] for r in rows if r["event"] == "end"] == ["end"]
+    assert any(r["phase"] == "post" for r in rows)
+    assert powered_off(tmp_path)
 
 
 # -- cancel and signals -------------------------------------------------------
@@ -7276,8 +7854,8 @@ from .registry import RigEntry, load_registry
 from .results import UartCsv, iso_ms
 # RunError, Canceled and check_spec live in session.py (the state machine
 # raises them) and are re-exported here: rig.run.RunError is the public name.
-from .session import (DONE, MAX_EVENTS_IN_META, MEASURING, WAIT, Canceled,  # noqa: F401
-                      RunError, Session, check_spec)
+from .session import (DONE, DRAIN, MAX_EVENTS_IN_META, MEASURING, WAIT,  # noqa: F401
+                      Canceled, RunError, Session, check_spec, no_start_message)
 from .signals import N_SIGNALS, SAMPLE_RATE_HZ, VDD_V, signal_name
 from .spool import read_job
 from .trace import TraceWriter, open_trace
@@ -7410,7 +7988,8 @@ class Job:
                            f"{m.max_duration_s:g}: {free / 1e6:.0f} MB free, "
                            f"{need / 1e6:.0f} MB needed on {self.res}")
         self.session = Session(m, self.entry, self.csv, self.log, lambda: TraceWriter(self.res),
-                               pre_start_s=PRE_START_S, sync_window_s=SYNC_WINDOW_S)
+                               pre_start_s=PRE_START_S, sync_window_s=SYNC_WINDOW_S,
+                               deadline=self.deadline)
         if self.cancel.is_set():
             raise Canceled("canceled before the rig was powered")
 
@@ -7443,7 +8022,7 @@ class Job:
         self.log.info("flashed %s", self.elf.name)
         self._timed("wait_start", self._boot_start if m.start == "boot" else self._wait_start)
         self._measuring()
-        self._wait(time.monotonic() + TAIL_S)   # UART after the end cut: phase 'post'
+        self._tail()
         self.meter_started = False
         self.meter.stop()                       # discards undelivered data: only now
 
@@ -7509,7 +8088,10 @@ class Job:
             self._mark_measuring()
         if self.cancel.is_set():
             raise Canceled("canceled by SIGTERM/SIGINT or cancel request")
-        if self.meter_started and s.state != DONE and now - self._last_data > STALL_S:
+        # Not in DRAIN: the pending end cut is bounded by CUT_WAIT_S (clamp and
+        # record end_cut_clamped_ms, §5.1 step 6), not by the stall check.
+        if (self.meter_started and s.state not in (DRAIN, DONE)
+                and now - self._last_data > STALL_S):
             raise RunError(f"meter stalled: no new samples for {now - self._last_data:.1f} s "
                            f"(STALL_S={STALL_S:g})")
 
@@ -7526,9 +8108,15 @@ class Job:
 
     def _wait_start(self) -> None:
         self.log.info("waiting for %s (timeout_s=%d)", CONTROL_START, self.manifest.timeout_s)
-        if not self._wait(self.deadline, lambda: self.session.state != WAIT):
-            raise RunError(f"no measurement start within timeout_s={self.manifest.timeout_s} "
-                           f"(no valid {CONTROL_START} from the firmware; see uart.csv)")
+        s = self.session
+        if self._wait(self.deadline, lambda: s.state != WAIT):
+            return
+        # The start's stamp decides (§4.3): one last poll for a start stamped
+        # <= deadline that still sat in the reader's queue. A later stamp
+        # raises the same message inside the session ('ignored:after timeout').
+        self._pump()
+        if s.state == WAIT:
+            raise RunError(no_start_message(self.manifest))
 
     def _boot_start(self) -> None:
         """Pre-check the unmeasured post-flash run, then power-cycle: the
@@ -7540,9 +8128,25 @@ class Job:
         self._wait(time.monotonic() + BOOT_OFF_S)
         self._check_deadline("boot power cycle")
         t_on = time.monotonic()
-        self.session.begin_at(t_on)
+        self.session.begin_at(t_on)             # refuses a t_on after the deadline
         self.meter.power_on()
         self.log.info("power cycled: measurement starts at power-on")
+
+    def _boot_banner_error(self, detail: str = "") -> RunError:
+        return RunError(f"boot mode: no valid banner within BOOT_BANNER_S={BOOT_BANNER_S:g} s "
+                        f"after power-on{detail}")
+
+    def _tail(self) -> None:
+        """UART after the end cut (phase 'post') for TAIL_S. Boot mode: if the
+        span ended before the measured banner validated, keep reading until
+        t_on + BOOT_BANNER_S at most; still no valid banner -> the job fails,
+        end_reason stays the span's (§5.2)."""
+        s = self.session
+        until = time.monotonic() + TAIL_S
+        if self.manifest.start == "boot" and not s.measured_banner_ok:
+            if not self._wait(s.t_on + BOOT_BANNER_S, lambda: s.measured_banner_ok):
+                raise self._boot_banner_error(f" (the span ended by {s.end_reason} first)")
+        self._wait(until)
 
     def _measuring(self) -> None:
         s, m = self.session, self.manifest
@@ -7556,8 +8160,7 @@ class Job:
                 s.end_by_wall_clock()
             elif (m.start == "boot" and s.state != DONE and not s.measured_banner_ok
                   and now >= s.t_on + BOOT_BANNER_S):
-                raise RunError(f"boot mode: no valid banner within BOOT_BANNER_S="
-                               f"{BOOT_BANNER_S:g} s after power-on")
+                raise self._boot_banner_error()
             if s.state != DONE:
                 time.sleep(POLL_S)
 
@@ -7723,7 +8326,7 @@ if __name__ == "__main__":
 - [ ] **Step 20: Run this task's tests and confirm they pass**
 
 Run: `uv run pytest tests/test_results.py tests/test_flash.py tests/test_fake.py tests/test_session.py tests/test_run.py -q`
-Expected: PASS. The fake is real-time, but `RIG_RUN_FAST` cuts detect and flash to 50 ms. About nine tests play the full ~2.3 s selftest span; the rest end after `max_duration_s` of 0.3–0.5 s, a cancel or `timeout_s=1`. `tests/test_run.py` takes about 30–50 s.
+Expected: PASS. The fake is real-time, but `RIG_RUN_FAST` cuts detect and flash to 50 ms. About ten tests play the full ~2.3 s selftest span (the meter-silent-in-DRAIN test adds the 1 s `CUT_WAIT_S`); the boot-mode tail tests wait up to `BOOT_BANNER_S` (patched to 0.5 s and 1.5 s); the rest end after `max_duration_s` of 0.3–0.5 s, a cancel or `timeout_s=1`. `tests/test_run.py` takes about 30–50 s.
 
 Then run the full suite: `uv run pytest -q`
 Expected: the five files above are green. Other failures are allowed only in these places:
@@ -7746,8 +8349,12 @@ git rm --cached --ignore-unmatch tests/test_capture.py
 git commit -m "rig-run: UART-controlled state machine, openocd budgets, streamed results
 
 Single-threaded Session (spec 4.3/6) with pending start/end cuts via the
-offset estimator, max_duration sample-exact, wall-clock backstop, stall,
-boot mode pre-check/power-cycle/banner bound; pump() polls meter and UART
+offset estimator, max_duration sample-exact, wall-clock backstop, stall
+(not in DRAIN: CUT_WAIT_S clamps there), start and t_on accepted only up to
+t0 + timeout_s by their stamps, boot mode pre-check/power-cycle/banner bound
+(the tail waits until t_on + BOOT_BANNER_S when the span ended first),
+warnings counted per kind, capped in meta and rate-limited in the log;
+detect halts the old image (reset halt); pump() polls meter and UART
 during every wait incl. openocd (Popen, killed on budget); SIGTERM/SIGINT
 set a cancel event, SIG_IGN during cleanup; cleanup order with first-error-
 wins and cleanup_errors; atomic meta.toml, provisional meta + .measuring,
@@ -7784,15 +8391,20 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
   - 130 covers SIGTERM, SIGINT and an in-process cancel, as `KeyboardInterrupt` already did. rigd (Task 8) keeps its own stored reason, so I see no need for a separate 143.
   - `OSError` was added to the clause for exit code 1. Before this, ENOSPC escaped as a traceback.
 - **`.measuring`.** It is TOML with `t_mono` (a system-wide `CLOCK_MONOTONIC` value), `t_wall` and `max_duration_s`. It is written after the provisional meta and is deliberately never deleted. Task 8 must read this format.
-- **Stall check scope.** The stall check runs from `meter.start()` until DONE, not only while MEASURING. The spec lists it under MEASURING, but a meter that dies during WAIT would otherwise surface later only as a confusing cut error.
+- **Stall check scope.**
+  - The stall check runs from `meter.start()` through WAIT and MEASURING, not only while MEASURING. The spec lists it under MEASURING, but a meter that dies during WAIT would otherwise surface later only as a confusing cut error.
+  - It does not run in DRAIN. There the pending end cut is bounded by `CUT_WAIT_S` alone and clamps (`end_cut_clamped_ms`, §5.1 step 6). Otherwise a meter that stops shortly before the end line would hit `STALL_S` before `CUT_WAIT_S` expires and fail a span whose end is known. `test_run.test_meter_silent_in_drain_clamps_instead_of_stalling` covers this through `Job._pump`/`_measuring`; with the old condition (`state != DONE`) it fails with "meter stalled".
 - **Boot-mode control words.**
   - Before `t_on`, every control word gets `ignored:before measurement`, even without a fresh boot. The boot-mode row of the §4.3 table takes precedence over `ignored:no fresh boot`.
   - From `t_on` on, `end` counts with or without a measured banner ("end counts from t_on on").
+  - A span that ends (by `end` or `max_duration`) before the measured banner validated does not make the job successful (§5.2). `Job._tail` keeps pumping until `t_on + BOOT_BANNER_S` at most. Still no valid banner: `RunError("boot mode: no valid banner within BOOT_BANNER_S=… s after power-on (the span ended by … first)")`; `end_reason` stays the span's reason and `job_status` becomes `error`.
+  - For this the session still parses fresh `boot`/`spec`/`err` lines stamped ≥ `t_on` in DRAIN/DONE while `measured_banner_ok` is false (boot mode only; the rows stay phase `post`, an invalid banner fails at once). This deviates on purpose from the §4.3 row "anything after the end cut: uart.csv only". `measured_banner_ok` is now set for any valid banner stamped ≥ `t_on`, not only in phase `measure`.
 - **Meta on failure.**
   - `meta.toml` is written on every exit once `results/` exists, including preflight failures (health, disk, wrong pin). Today's code writes no meta on failure.
   - If only a cleanup step fails after a completed span, `end_reason` stays `end`/`max_duration` and `job_status` becomes `error`.
 - **Meta keys beyond §8.2.**
-  - Added keys: `offset_spread_ms` (the §6 "envelope spread"), `warnings`, `reboots`, `trace_notes`, `error`, `cleanup_errors` and `finished`.
+  - Added keys: `offset_spread_ms` (the §6 "envelope spread"), `warnings`, `warnings_total`, `reboots`, `trace_notes`, `error`, `cleanup_errors` and `finished`.
+  - `warnings` holds at most `MAX_WARNINGS_IN_META = 20` distinct messages; `warnings_total` counts all of them. Both appear only when a warning occurred.
   - `end_cut_clamped_ms` and `ended_by_wall_clock` appear only when set.
   - Task 9's `rigctl check` may rely on these names.
 - **`tests/test_capture.py`.**
@@ -7803,7 +8415,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
   - `POLL_S` exists in both `rig/flash.py` and `rig/run.py`, because `flash` cannot import `run` without a cycle.
   - `OPENOCD_MAX_S` is defined in `flash.py` and re-bound in `run.py`, so `monkeypatch RUN.OPENOCD_MAX_S` works.
 - **Signal handlers.** They are installed and restored only in the main thread, so `run_job` called from a test thread runs without them. `main()` restores the original handlers on return, and the SIGTERM/SIGINT tests check this so the pytest process stays intact.
-- **Corrected test counts.** results 9, flash 14, session 28.
+- **Warnings under a flood (§5.3).** `Session._warn(kind, msg)` counts per kind (`warning_counts`), keeps the first 20 distinct messages and logs each kind the first `WARN_LOG_FIRST = 10` times, then every `WARN_LOG_EVERY = 1000`th time with its count. `test_session.test_warning_flood_stays_bounded` sends 100 000 duplicate starts: one message in meta, `warnings_total` exact, 110 log records. Kinds: `duplicate start`, `reboot`, `reboot banner`, `start cut clamped`, `end cut clamped`, `wall clock end`.
+- **Deadline by stamp (§4.3).**
+  - `Session(…, deadline=…)` gets `Job.deadline` (`t0 + timeout_s`, monotonic). A `start` stamped after it is logged `ignored:after timeout` and fails the job at once with `no_start_message(manifest)`, the same text `_wait_start` raises at the deadline. Stamped exactly at the deadline is accepted (`<=`).
+  - `_wait_start` pumps once more after the deadline, so a start stamped ≤ deadline that still sat in the reader's queue is not lost.
+  - Boot mode: `Session.begin_at(t_on)` refuses `t_on > deadline` ("timeout_s=… exhausted during boot power cycle"). `Job._check_deadline("boot power cycle")` before the power cycle stays.
+- **Detect halts the old image (user decision).** `detect_chip` runs `init; reset halt; shutdown` for each target, so the old image is halted from detection until `program`. Residual risk, documented in the docstring: whether the halt persists after openocd exits is a hardware check (spec §12). The fake does not model this halt; its stale-image mode emits its records 1 ms after power-on, before detect.
+- **Corrected test counts.** results 9, flash 15, session 39.
 
 - [ ] **Review-Focus step (Review Focus 4–5): very short span, wall-clock jump**
 
@@ -7831,7 +8449,6 @@ def test_wall_clock_jump_does_not_move_limits(job_factory, run_fake, monkeypatch
 ```
 
 If the fixtures of this task are named differently, adapt only the setup lines. Grep `rig/run.py` (and `rig/session.py` if split) for `time.time(`: allowed only for wall-clock display fields. Run `uv run pytest tests/test_run.py -v` → PASS, commit with the task's commit.
-
 
 ---
 
@@ -7866,6 +8483,10 @@ Read spec §5.3 (the "rigd stopping a job" bullet), §5.4 and §8 (retention) be
     - `Running(job_id, rig_id, proc, job_dir, spawned_at, timeout_s, max_duration_s, measuring_since=None, term_sent_at=None, stop_reason=None, kill_sent_at=None, kill_logged=False)`, with the method `Running.deadline() -> float`
     - `measuring_start(now: float, spawned_at: float, age_s: float) -> float`
     - `Daemon._spawn(rig_id, job_id, m: Manifest, now) -> bool`
+    - `Daemon._outcome(r, rc) -> tuple[bool, str | None]`. This is the job's result from its return code and stored stop reason, shared by `_reap` and `shutdown`.
+    - `Daemon._file(r, ok, error) -> str | None`. It does `spool.finish`, frees the rig and does the streak bookkeeping. It does no power-off and sends no notification. It returns the text of a due `failures` notification.
+    - `Daemon._notify_streak(rig_id, text: str | None) -> None`
+    - `Daemon._record_failure` now returns the due notification text (`str | None`) instead of firing it itself.
   - Removed: `Daemon._kill`, `spool.TRACE_GLOB`, and `Running.deadline` as a field.
 
 **Marker format (as Task 7 writes it; rigd reads only the mtime):**
@@ -7873,6 +8494,19 @@ Read spec §5.3 (the "rigd stopping a job" bullet), §5.4 and §8 (retention) be
 - **rigd never parses the content.** rig-run's `t_mono` is another process's monotonic clock and means nothing to rigd. rigd reads only the file's `st_mtime` (wall clock), through `Spool.measuring_age()`.
 - When rigd first sees the marker, `measuring_start()` converts the age to rigd's own monotonic clock. The age is clamped to `[0, now − spawned_at]`, so a wall-clock step can move the start neither into the future nor before the spawn.
 - Task 7 ran first, so it hardcoded the path. Step 7 makes `rig/run.py` import `MEASURING_MARKER` from `rig.spool`; `run.py` already imports `read_job` from there. `test_rig_run_uses_the_shared_marker_path` keeps the two in step.
+
+**End-of-job order (normal tick and shutdown):**
+- **Order.** Every job end follows the same order: `force_off` first, then `spool.finish`, then the failure-streak notification.
+- **Normal tick.** The old `_finish` already had this order: `_off`, then `spool.finish`, then `_record_failure` → `notifier.fire`. It is now explicit: `_finish` = `_off` + `_file` + `_notify_streak`. `test_tick_powers_off_and_files_before_the_streak_notification` pins it. Notifications on a normal tick stay synchronous.
+- **`shutdown()`** goes in four steps:
+  1. Every child is reaped or given up on: one shared grace, SIGKILL to the survivors, one shared kill wait.
+  2. `force_off` runs for **every** rig that had a job, each in its own `try` (`_off`).
+  3. `spool.finish` runs for each **reaped** job.
+  4. Only then are the streak notifications fired.
+- `TimeoutStopSec` covers steps 1–3 only. A slow notify hook (the real `Notifier` allows it 60 s) can delay only the message, never a power-off or a spool move.
+- **A child that survives SIGKILL.** Its wait times out.
+  - On shutdown, rigd still attempts `force_off` for its rig. It does **not** call `spool.finish`: the job stays in `running/` with an error log, and `recover()` fails it at the next start.
+  - In ticks, the job stays in `running/` and in `self.running`, and rigd sends SIGKILL again on every tick until the child is reaped.
 
 ---
 
@@ -7999,6 +8633,7 @@ import os
 import pathlib
 import re
 import signal
+import subprocess
 import sys
 import time
 import tomllib
@@ -8066,6 +8701,19 @@ class Hook:
         return True
 
 
+class Unkillable:
+    """A child in uninterruptible sleep (hung USB device): poll() never sees it exit
+    and wait() always times out, SIGKILL or not. No real process behind it."""
+    pid = 999_999
+    returncode = None
+
+    def poll(self):
+        return None
+
+    def wait(self, timeout=None):
+        raise subprocess.TimeoutExpired("rig-run", timeout)
+
+
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     monkeypatch.setenv("RIG_FAKE_MODE", "ok")
@@ -8099,6 +8747,36 @@ def submit(spool, name="b", timeout=60, max_duration=10, dut="rp2350", now=None)
 def use_child(d, monkeypatch, mode):
     monkeypatch.setenv("TEST_CHILD", mode)
     d.cfg = dataclasses.replace(d.cfg, rig_run=[sys.executable, "-c", CHILD])
+
+
+def adopt_unkillable(d, spool, now=1000.0):
+    """Claim a job on rig-f and track it as if rigd had spawned an Unkillable child."""
+    jid = submit(spool, "w")
+    job_dir = spool.claim(jid, "rig-f", wiring=4)
+    r = daemon.Running(jid, "rig-f", Unkillable(), job_dir, spawned_at=now,
+                       timeout_s=600, max_duration_s=10)
+    d.running["rig-f"] = r
+    return jid, r
+
+
+def record_killpg(monkeypatch):
+    """Signals rigd sends, instead of sending them (Unkillable has no real pid)."""
+    sent = []
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: sent.append((pid, sig)))
+    return sent
+
+
+def record_force_off(d, calls):
+    """Wrap backend_for so every force_off appends ("off", rig, t_mono) to calls."""
+    inner = d.backend_for
+
+    def recording(entry):
+        b = inner(entry)
+        off = b.force_off
+        b.force_off = lambda e: (calls.append(("off", e.rig_id, time.monotonic())), off(e))[1]
+        return b
+
+    d.backend_for = recording
 
 
 def wait_ready(job_dir, timeout=10.0):
@@ -8148,7 +8826,8 @@ def test_rigd_unit_stop_timeout_covers_shutdown():
     unit = (ROOT / "deploy" / "systemd" / "rigd.service").read_text()
     m = re.search(r"^TimeoutStopSec=(\d+)$", unit, re.M)
     assert m and int(m.group(1)) == 60
-    # one shared grace + kill wait + force_off (<= 10 s) for 4 rigs, serially
+    # one shared grace + kill wait + force_off (<= 10 s) for 4 rigs, serially; the
+    # streak notifications come after all of that and are deliberately not counted
     assert int(m.group(1)) >= 5 + daemon.KILL_WAIT_S + 4 * 10
 
 
@@ -8324,6 +9003,28 @@ def test_job_is_finished_only_after_the_child_was_reaped(world, monkeypatch):
     assert off_lines(tmp) == []
 
 
+def test_unreaped_child_stays_running_and_gets_sigkill_every_tick(world, monkeypatch, caplog):
+    """A child that survives SIGKILL (D state) is never filed while it lives: the job
+    stays in running/, the rig stays occupied, and every tick sends SIGKILL again."""
+    d, spool, hook, tmp = world
+    sent = record_killpg(monkeypatch)
+    t0 = 1000.0
+    jid, r = adopt_unkillable(d, spool, now=t0)
+    spool.request_cancel(jid, "leo asked")
+    d.tick(now=t0 + 1)                          # SIGTERM; fixture grace is 0.5 s
+    assert sent == [(Unkillable.pid, signal.SIGTERM)]
+    with caplog.at_level(logging.ERROR, logger="rigd-test"):
+        for t in (1.5, 2, 4, 7, 8):             # first SIGKILL at +1.5, then every tick
+            d.tick(now=t0 + t)
+    assert sent[1:] == [(Unkillable.pid, signal.SIGKILL)] * 5
+    assert r.kill_sent_at == t0 + 1.5
+    assert caplog.text.count("did not die after SIGKILL") == 1   # said once, at +7 (>= KILL_WAIT_S)
+    assert spool.find(jid).state == "running" and d.running["rig-f"] is r
+    assert off_lines(tmp) == []                 # no force_off while the child may hold the PPK2
+    assert not [e for e in hook.events if e[0] == "failures"]
+    d.running.clear()                           # no real process: nothing for teardown to stop
+
+
 def test_first_stop_reason_wins(world, monkeypatch):
     d, spool, hook, _ = world
     use_child(d, monkeypatch, "stuck")
@@ -8357,6 +9058,63 @@ def test_shutdown_shares_one_grace_across_stuck_children(world, monkeypatch):
         assert "rigd stopped (test)" in (spool.failed / jid / "error.txt").read_text()
     assert sorted(off_lines(tmp)) == ["off rig-f", "off rig-g"]
     assert d.running == {}
+
+
+def test_shutdown_powers_off_every_rig_before_any_notification(world, monkeypatch):
+    """force_off for all rigs and the spool moves come first; a slow notify hook runs
+    only after them, so it is not part of what TimeoutStopSec has to cover."""
+    d, spool, hook, tmp = world
+    use_child(d, monkeypatch, "stuck")
+    monkeypatch.setattr(daemon, "TERM_GRACE_S", 0.5)
+    monkeypatch.setattr(daemon, "KILL_WAIT_S", 0.5)
+    a = submit(spool, "a", dut="rp2350")
+    b = submit(spool, "b", dut="rp2040")
+    d.tick()
+    wait_ready(spool.running / "rig-f" / a)
+    wait_ready(spool.running / "rig-g" / b)
+    calls = []
+    record_force_off(d, calls)
+
+    class SlowHook(Hook):
+        def fire(self, event, rig, text, key=None):
+            calls.append(("notify", rig, time.monotonic(),
+                          (spool.find(a).state, spool.find(b).state)))
+            time.sleep(0.3)                     # the real hook may take up to 60 s
+            return super().fire(event, rig, text, key)
+
+    d.notifier = SlowHook()
+    d.fail_streak = {"rig-f": 1, "rig-g": 1}    # this failure completes a streak on both rigs
+    t = time.monotonic()
+    d.shutdown("test")
+    assert [c[0] for c in calls] == ["off", "off", "notify", "notify"]
+    assert {c[1] for c in calls if c[0] == "off"} == {"rig-f", "rig-g"}
+    last_off = max(c[2] for c in calls if c[0] == "off")
+    assert last_off - t < daemon.TERM_GRACE_S + daemon.KILL_WAIT_S + 0.5
+    assert all(c[3] == ("failed", "failed") for c in calls if c[0] == "notify")
+    assert {e[1] for e in d.notifier.events if e[0] == "failures"} == {"rig-f", "rig-g"}
+    assert d.running == {}
+
+
+def test_shutdown_leaves_a_child_that_survives_sigkill_in_running(world, monkeypatch, caplog):
+    """No spool.finish for a job whose child is still alive: recover() at the next
+    start fails it. force_off is still attempted, the DUT must not stay powered."""
+    d, spool, hook, tmp = world
+    sent = record_killpg(monkeypatch)
+    monkeypatch.setattr(daemon, "TERM_GRACE_S", 0.2)
+    monkeypatch.setattr(daemon, "KILL_WAIT_S", 0.2)
+    jid, r = adopt_unkillable(d, spool, now=time.monotonic())
+    d.fail_streak = {"rig-f": 5}                 # a filed failure would notify at once
+    with caplog.at_level(logging.ERROR, logger="rigd-test"):
+        d.shutdown("test")
+    assert [s for _, s in sent] == [signal.SIGTERM, signal.SIGKILL]
+    assert off_lines(tmp) == ["off rig-f"]
+    assert spool.find(jid).state == "running"
+    assert "did not die after SIGKILL" in caplog.text and jid in caplog.text
+    assert not [e for e in hook.events if e[0] == "failures"]
+    assert d.running == {}                      # rigd exits; nothing is tracked any more
+    d.recover()                                 # the next start
+    assert spool.find(jid).state == "failed"
+    assert "restart" in (spool.failed / jid / "error.txt").read_text()
 
 
 def test_shutdown_finishes_children_that_obey_sigterm_at_once(world, monkeypatch):
@@ -8441,6 +9199,24 @@ def test_failure_streak_notifies(world, monkeypatch):
     assert run_until(d, lambda: spool.find(a).state == "failed" and spool.find(b).state == "failed")
     assert "rig-run exit 3" in (spool.failed / a / "error.txt").read_text()
     assert any(e[0] == "failures" and e[1] == "rig-f" for e in hook.events)
+
+
+def test_tick_powers_off_and_files_before_the_streak_notification(world, monkeypatch):
+    """Normal ticks notify synchronously, but only after force_off and spool.finish."""
+    d, spool, hook, tmp = world
+    use_child(d, monkeypatch, "exit3")
+    seen = []
+
+    class CheckingHook(Hook):
+        def fire(self, event, rig, text, key=None):
+            seen.append((event, rig, off_lines(tmp), spool.find(jid).state))
+            return super().fire(event, rig, text, key)
+
+    d.notifier = CheckingHook()
+    d.fail_streak = {"rig-f": 1}                # this failure completes the streak
+    jid = submit(spool)
+    assert run_until(d, lambda: spool.find(jid).state == "failed")
+    assert seen == [("failures", "rig-f", ["off rig-f"], "failed")]
 
 
 def test_invalid_queued_manifest_is_failed_not_skipped(world):
@@ -8647,6 +9423,13 @@ Changes from the old file:
 - Every test that only needs a long-running child uses the `CHILD` stand-in instead of the fake's `hang` mode. What `hang` means after Task 6 is up to rig-run. `CHILD` never opens the meter, so those tests can assert `off_lines(tmp) == [...]` exactly.
 - `_old_trace` is now `_old_traces` and covers `.npy` and the legacy `.npz`.
 - New: `test_rig_run_uses_the_shared_marker_path`.
+- New, for the end-of-job order:
+  - `test_shutdown_powers_off_every_rig_before_any_notification`;
+  - `test_tick_powers_off_and_files_before_the_streak_notification`.
+- New, for children that survive SIGKILL. Both use the `Unkillable` Popen stub, whose `poll()` never returns a code and whose `wait()` raises `TimeoutExpired`, with `os.killpg` recorded instead of called:
+  - `test_unreaped_child_stays_running_and_gets_sigkill_every_tick`;
+  - `test_shutdown_leaves_a_child_that_survives_sigkill_in_running`.
+- New helpers: `Unkillable`, `adopt_unkillable`, `record_killpg` and `record_force_off`. `subprocess` is imported for `TimeoutExpired`.
 
 - [ ] **Step 3: Run the tests and see them fail**
 
@@ -8729,7 +9512,9 @@ Expected: all pass (29 tests, if Task 1 added none to this file).
 
 Stopping a job (cancel, watchdog, shutdown) is two-phase and never blocks a tick
 (spec 2026-10-09 §5.3): SIGTERM to the process group now, SIGKILL on a later tick
-once TERM_GRACE_S passed, and _finish only after the child has been reaped.
+once TERM_GRACE_S passed (and again on every tick until the child is gone), and
+_finish only after the child has been reaped. Every job end runs in one order:
+force_off, then spool.finish, then the failure-streak notification.
 """
 from __future__ import annotations
 
@@ -8756,7 +9541,7 @@ from .spool import Spool, SpoolError
 
 STDOUT_LOG = "rigd-stdout.log"
 TERM_GRACE_S = 5          # SIGTERM -> SIGKILL; rig-run's cleanup (power off, meta) fits easily
-KILL_WAIT_S = 5           # shutdown only: SIGKILL -> reaped
+KILL_WAIT_S = 5           # SIGKILL -> reaped: shutdown waits this long, ticks log after it
 # Watchdog (spec §5.4), the last resort: rig-run enforces timeout_s and max_duration_s
 # itself, where the data is saved. Stage 1 until results/.measuring exists:
 #   spawn + timeout_s + START_GRACE_S
@@ -8765,9 +9550,13 @@ KILL_WAIT_S = 5           # shutdown only: SIGKILL -> reaped
 START_GRACE_S = 60
 POST_BASE_S = 120
 POST_FACTOR = 0.25
-# deploy/systemd/rigd.service TimeoutStopSec=60 has to cover shutdown(): one shared
-# TERM_GRACE_S (5) + KILL_WAIT_S (5) + force_off per rig, serially (PPK2 open + output
-# off, <= 10 s each, 4 rigs: 40) = 50 s, plus 10 s margin. Change both together.
+# deploy/systemd/rigd.service TimeoutStopSec=60 has to cover shutdown() up to the point
+# where every rig is off and every reaped job is filed: one shared TERM_GRACE_S (5) +
+# KILL_WAIT_S (5) + force_off per rig, serially (PPK2 open + output off, <= 10 s each,
+# 4 rigs: 40) = 50 s, plus 10 s margin (the spool moves are renames). Change both
+# together. The failure-streak notifications come after all of that and are NOT in the
+# formula: if a slow hook (Notifier allows 60 s) runs into systemd's SIGKILL, only the
+# message is lost, never a power-off.
 
 
 @dataclasses.dataclass
@@ -8782,7 +9571,7 @@ class Running:
     measuring_since: float | None = None    # from results/.measuring, see measuring_start()
     term_sent_at: float | None = None
     stop_reason: str | None = None          # stored with the SIGTERM, reported by _finish
-    kill_sent_at: float | None = None
+    kill_sent_at: float | None = None       # the first SIGKILL; later ones are not recorded
     kill_logged: bool = False
 
     def deadline(self) -> float:
@@ -8818,6 +9607,8 @@ class Daemon:
     # -- helpers -----------------------------------------------------------
 
     def _off(self, rig_id: str) -> None:
+        # Its own try per rig: one PPK2 that fails to open must not keep the others on.
+        # Bounded by the backend (PPK2 open + output off, <= 10 s, see TimeoutStopSec).
         entry = self.registry.get(rig_id)
         try:
             self.backend_for(entry).force_off(entry)
@@ -8847,30 +9638,48 @@ class Daemon:
         self._signal(r, signal.SIGTERM)
 
     def _escalate(self, r: Running, now: float) -> None:
-        """Phase 2, on a later tick: SIGKILL once the grace is over. Never waits."""
+        """Phase 2, on later ticks: SIGKILL once the grace is over, then again on every
+        tick until the child is reaped (_reap files the job then). Never waits."""
         if r.kill_sent_at is None:
-            if now - r.term_sent_at >= TERM_GRACE_S:
-                self.log.warning("%s: %s ignored SIGTERM for %.1f s; SIGKILL",
-                                 r.rig_id, r.job_id, now - r.term_sent_at)
-                self._signal(r, signal.SIGKILL)
-                r.kill_sent_at = now
+            if now - r.term_sent_at < TERM_GRACE_S:
+                return
+            self.log.warning("%s: %s ignored SIGTERM for %.1f s; SIGKILL",
+                             r.rig_id, r.job_id, now - r.term_sent_at)
+            r.kill_sent_at = now
         elif not r.kill_logged and now - r.kill_sent_at >= KILL_WAIT_S:
-            # Uninterruptible sleep on a hung USB device: the rig stays occupied
-            # until the child is gone; that needs a human, so say it once, loudly.
-            self.log.error("%s: child %d did not die after SIGKILL", r.rig_id, r.proc.pid)
+            # Uninterruptible sleep on a hung USB device: the job stays in running/ and
+            # the rig occupied until the child is gone; that needs a human, so say it
+            # once, loudly. SIGKILL is pending already, resending it is harmless.
+            self.log.error("%s: child %d of %s did not die after SIGKILL; retrying every"
+                           " tick, the rig stays occupied", r.rig_id, r.proc.pid, r.job_id)
             r.kill_logged = True
+        self._signal(r, signal.SIGKILL)
 
-    def _record_failure(self, rig_id: str, job_id: str, error: str | None) -> None:
-        """Streak bookkeeping for every way a job can fail, spawn included."""
+    @staticmethod
+    def _outcome(r: Running, rc: int) -> tuple[bool, str | None]:
+        """(ok, error) of a reaped job: stopped by us means failed, whatever rc says."""
+        if r.stop_reason is not None:
+            return False, r.stop_reason
+        return rc == 0, None if rc == 0 else f"rig-run exit {rc}"
+
+    def _record_failure(self, rig_id: str, job_id: str, error: str | None) -> str | None:
+        """Streak bookkeeping for every way a job can fail, spawn included. Returns the
+        text of a due 'failures' notification; the caller fires it via _notify_streak
+        once the rig is off and the job is filed, never before."""
         self.log.warning("%s: %s failed: %s", rig_id, job_id, error)
         n = self.fail_streak[rig_id] = self.fail_streak.get(rig_id, 0) + 1
         if n >= self.cfg.fail_streak:
-            # default key: an hourly debounce is what we want for a standing streak.
-            self.notifier.fire("failures", rig_id,
-                               f"{n} consecutive failed jobs, last: {job_id}: {error}")
+            return f"{n} consecutive failed jobs, last: {job_id}: {error}"
+        return None
 
-    def _finish(self, r: Running, ok: bool, error: str | None) -> None:
-        self._off(r.rig_id)                       # DUT unpowered between jobs, always
+    def _notify_streak(self, rig_id: str, text: str | None) -> None:
+        if text is not None:
+            # default key: an hourly debounce is what we want for a standing streak.
+            self.notifier.fire("failures", rig_id, text)
+
+    def _file(self, r: Running, ok: bool, error: str | None) -> str | None:
+        """Move the job out of running/, free the rig, keep the streak. No power-off,
+        no notification: the callers order those (see _finish and shutdown)."""
         try:
             self.spool.finish(r.rig_id, r.job_id, ok, error)
         except (SpoolError, OSError, ValueError) as e:
@@ -8882,8 +9691,14 @@ class Daemon:
         if ok:
             self.fail_streak[r.rig_id] = 0
             self.log.info("%s: %s done", r.rig_id, r.job_id)
-            return
-        self._record_failure(r.rig_id, r.job_id, error)
+            return None
+        return self._record_failure(r.rig_id, r.job_id, error)
+
+    def _finish(self, r: Running, ok: bool, error: str | None) -> None:
+        """One reaped job on a normal tick: power off, file it, then notify -- a slow
+        notify hook may hold up this tick, but never the power-off or the spool move."""
+        self._off(r.rig_id)                       # DUT unpowered between jobs, always
+        self._notify_streak(r.rig_id, self._file(r, ok, error))
 
     # -- startup -----------------------------------------------------------
 
@@ -8932,11 +9747,8 @@ class Daemon:
         for r in list(self.running.values()):
             rc = r.proc.poll()
             if rc is None:
-                continue
-            if r.stop_reason is not None:         # stopped by us: failed, whatever rc says
-                self._finish(r, False, r.stop_reason)
-            else:
-                self._finish(r, rc == 0, None if rc == 0 else f"rig-run exit {rc}")
+                continue                          # alive (or wedged): stays in running/
+            self._finish(r, *self._outcome(r, rc))
 
     def _watchdog_reason(self, r: Running) -> str:
         if r.measuring_since is None:
@@ -9016,7 +9828,8 @@ class Daemon:
                 self.spool.finish(rig_id, job_id, ok=False, error=error)
             except SpoolError as se:
                 self.log.error("finish %s: %s", job_id, se)
-            self._record_failure(rig_id, job_id, error)   # a broken rig_run must get noticed
+            # a broken rig_run must get noticed; filed first, then the notification
+            self._notify_streak(rig_id, self._record_failure(rig_id, job_id, error))
             return True
         self.running[rig_id] = Running(job_id, rig_id, proc, job_dir, spawned_at=now,
                                        timeout_s=m.timeout_s, max_duration_s=m.max_duration_s)
@@ -9062,29 +9875,45 @@ class Daemon:
     # -- lifecycle ---------------------------------------------------------
 
     def shutdown(self, reason: str) -> None:
-        """SIGTERM to every job, ONE shared TERM_GRACE_S, SIGKILL to the survivors,
-        then finish each: bounded by grace + KILL_WAIT_S + n * force_off, not by
-        n * grace (TimeoutStopSec, see the constants)."""
-        self._reap()                               # already exited: finish with their rc
+        """Bounded part first, best-effort part last (TimeoutStopSec, see the constants):
+        1. SIGTERM to every job still alive, ONE shared TERM_GRACE_S, SIGKILL to the
+           survivors, ONE shared KILL_WAIT_S for reaping them;
+        2. force_off every rig that had a job, each in its own try (_off), also for a
+           child that survived SIGKILL: the DUT must not stay powered;
+        3. file each reaped job (failed, with its stored reason; a job that had exited
+           before by itself keeps its rc). A child that survived SIGKILL is NOT filed:
+           its job stays in running/ and recover() fails it at the next start;
+        4. only then the failure-streak notifications."""
         now = time.monotonic()
-        for r in list(self.running.values()):
-            self._stop_job(r, f"rigd stopped ({reason}); resubmit", now)
+        jobs = list(self.running.values())
+        for r in jobs:
+            if r.proc.poll() is None:              # one that exited already keeps its rc
+                self._stop_job(r, f"rigd stopped ({reason}); resubmit", now)
         t_end = now + TERM_GRACE_S
-        while (any(r.proc.poll() is None for r in self.running.values())
-               and time.monotonic() < t_end):
+        while any(r.proc.poll() is None for r in jobs) and time.monotonic() < t_end:
             time.sleep(0.05)
-        for r in list(self.running.values()):
+        for r in jobs:
             if r.proc.poll() is None:
                 self.log.warning("%s: %s ignored SIGTERM; SIGKILL", r.rig_id, r.job_id)
                 self._signal(r, signal.SIGKILL)
         t_end = time.monotonic() + KILL_WAIT_S
-        for r in list(self.running.values()):
+        reaped = []
+        for r in jobs:
             try:
-                r.proc.wait(timeout=max(0.0, t_end - time.monotonic()))
+                rc = r.proc.wait(timeout=max(0.0, t_end - time.monotonic()))
             except subprocess.TimeoutExpired:
                 # rigd exits anyway; systemd's final SIGKILL (KillMode=mixed) is next.
-                self.log.error("%s: child %d did not die", r.rig_id, r.proc.pid)
-            self._finish(r, False, r.stop_reason)
+                self.log.error("%s: child %d of %s did not die after SIGKILL; %s stays in"
+                               " running/, recover() fails it at the next start",
+                               r.rig_id, r.proc.pid, r.job_id, r.job_id)
+                continue
+            reaped.append((r, rc))
+        for r in jobs:
+            self._off(r.rig_id)
+        due = [(r.rig_id, self._file(r, *self._outcome(r, rc))) for r, rc in reaped]
+        self.running.clear()                       # wedged ones too: rigd is going away
+        for rig_id, text in due:
+            self._notify_streak(rig_id, text)
 
     def run(self) -> None:
         def stop(signum, frame):
@@ -9158,9 +9987,11 @@ Expected: no output. The test checks for the bare string `.measuring` in `run.py
 Replace the line `TimeoutStopSec=30`, which comes directly after `KillMode=mixed`, with:
 
 ```ini
-# Covers rigd's shutdown(): SIGTERM to every rig-run, one shared TERM_GRACE_S (5 s),
-# SIGKILL, KILL_WAIT_S (5 s), then force_off per rig, serially (PPK2 open + output off,
-# <= 10 s each, 4 rigs: 40 s) = 50 s, plus 10 s margin. Keep in step with rig/daemon.py.
+# Covers rigd's shutdown() until every rig is off and every reaped job filed: SIGTERM
+# to every rig-run, one shared TERM_GRACE_S (5 s), SIGKILL, KILL_WAIT_S (5 s), then
+# force_off per rig, serially (PPK2 open + output off, <= 10 s each, 4 rigs: 40 s)
+# = 50 s, plus 10 s margin. Failure notifications come last and are not counted: if
+# this timeout cuts them short, only the message is lost. Keep in step with rig/daemon.py.
 TimeoutStopSec=60
 ```
 
@@ -9171,8 +10002,9 @@ Leave every other line of the unit unchanged. Task 12 owns the paths and the Des
 Run: `uv run pytest tests/test_spool.py tests/test_daemon.py tests/test_run.py -q`
 
 Expected: all three files pass, in about 5–10 s for spool and daemon.
-- The slowest daemon tests are these three:
+- The slowest daemon tests are these four:
   - `test_shutdown_shares_one_grace_across_stuck_children` (about 1.1 s);
+  - `test_shutdown_powers_off_every_rig_before_any_notification` (about 1.2 s: 0.5 s grace plus two 0.3 s hook sleeps);
   - `test_claim_run_done` and `test_cancel_reaches_rig_run_which_exits_within_grace`, which both run the real rig-run on the fake.
 - `tests/test_run.py`, Task 7's file, must stay green after the Step 7 path change. In particular `test_cancel_while_measuring` must still find the marker with its keys.
 
@@ -9198,11 +10030,14 @@ mtime of results/.measuring (converted to rigd's monotonic clock, clamped
 to [spawn, now]) and allows max_duration_s + POST_BASE_S + POST_FACTOR *
 max_duration_s. The marker path is spool.MEASURING_MARKER, shared with
 rig-run. Cancel, watchdog and shutdown send SIGTERM to the process group
-and return; a later tick sends SIGKILL after TERM_GRACE_S, and the job is
-finished (force_off first) only after the child was reaped, with the
-stored reason. shutdown() shares one grace across all children.
-Retention prunes trace_*.npy and legacy trace_*.npz. rigd.service
-TimeoutStopSec=60 with the formula.
+and return; a later tick sends SIGKILL after TERM_GRACE_S and again on
+every tick until the child is reaped, and the job is finished (force_off
+first) only after the child was reaped, with the stored reason.
+shutdown() shares one grace and one kill wait across all children, then
+powers off every rig, then files the reaped jobs, and only then fires
+failure-streak notifications; a child that survives SIGKILL leaves its
+job in running/ for recover(). Retention prunes trace_*.npy and legacy
+trace_*.npz. rigd.service TimeoutStopSec=60 with the formula.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
@@ -9213,6 +10048,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
   - All 29 spool tests passed.
   - Not run: `test_claim_run_done` and `test_cancel_reaches_rig_run_which_exits_within_grace`, which need Task 6/7's rig-run and fake.
   - Not run either, since Task 7's code is not in the tree yet: `test_rig_run_uses_the_shared_marker_path` and Step 7.
+  - Not part of that dry run: the end-of-job-order revision (`_outcome`/`_file`/`_notify_streak`, the new `shutdown()`, SIGKILL on every tick) and its four new tests. They were written against the code above but not executed.
 - **Off-log in the real rig-run tests.** In `test_claim_run_done` and `test_cancel_reaches_rig_run_which_exits_within_grace`, both the real rig-run's `FakeMeter.__exit__` and rigd's `force_off` write `off rig-f`. Those two tests therefore assert `off_lines(tmp)[-1] == "off rig-f"`. The tests that use `CHILD` never open the meter, so their exact `==` is valid.
 - **macOS finding.** On macOS, `os.killpg` on a group whose leader is a zombie raises `PermissionError` (EPERM), not `ProcessLookupError`. The dry run hit this. `_signal` now calls `proc.poll()` before `killpg`, so the group is signalled only while its leader is unreaped, and it suppresses both errors.
 - **Marker coupling with Task 7.**
@@ -9226,12 +10062,27 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
     - `uart.csv` is streamed and contains the `spec,` line while in WAIT_START;
     - rig-run exits on SIGTERM within 5 s and writes `end_reason = "canceled"`;
     - `RIG_RUN_FAST` does not shrink `timeout_s=60` below the time this test needs.
+- **End-of-job order.**
+  - **Normal ticks** already ran `force_off` → `spool.finish` → notification inside the old `_finish`. The split into `_off` + `_file` + `_notify_streak` keeps that order explicitly and pins it with a test. Those notifications stay synchronous, so a slow hook can delay one tick, never a power-off.
+  - **`shutdown()`** used to call `_finish` per job, which put job k's notification (hook timeout 60 s) before job k+1's `force_off`. Now all `force_off` calls come first, then all spool moves, then the notifications.
+  - **Defer, not drop.** Streak notifications are deferred to the end of `shutdown()`, not dropped. A failure streak that completes during a shutdown still gets reported. If systemd's `TimeoutStopSec` kills rigd while a notification is running, only that message is lost.
+  - The alternative was to skip notifications during shutdown and only log them. It is simpler, but a streak that completes at shutdown would never be reported. Deferring keeps the message, and it is also the variant the order test describes.
 - **Behaviour changes:**
-  - **A wedged child keeps its rig occupied.** If a child survives SIGKILL (D state on a hung USB device), rigd logs it once and the rig stays occupied. Before, rigd finished the job after 5 s while the process was still alive. This follows the spec ("_finish only after reaped"), but such a rig now needs a human.
+  - **A wedged child keeps its rig occupied.** If a child survives SIGKILL (D state on a hung USB device):
+    - rigd keeps the job in `running/` and resends SIGKILL on every tick, logging once after `KILL_WAIT_S`. The rig stays occupied until the child is reaped; then `_reap` files the job as usual, `force_off` first.
+    - On shutdown, rigd attempts `force_off` for that rig but does not move the job, and `recover()` fails it at the next start.
+    - Before, rigd finished the job after 5 s while the process was still alive. This follows the spec ("_finish only after reaped"), but such a rig now needs a human.
+    - Caveat: if the wedged process outlives the rigd restart, `recover()` fails the job and frees the rig while the process may still hold the PPK2. The next claim's health check is the guard; a stuck PPK2 shows as unhealthy.
   - **First stop reason wins.** A canceled job that the watchdog or a shutdown catches later keeps "canceled: …".
-  - **No `killpg` after reaping.** Because of pid reuse, rigd never signals the group once the leader is reaped. If rig-run exits on SIGTERM but leaves an orphaned openocd in its group, rig-run's own cleanup has to kill it (Task 7, the spec §5.1 `Popen` + kill).
-- **Stop-timeout assumption.** The formula behind `TimeoutStopSec=60` assumes `force_off` takes at most 10 s per rig and that there are at most 4 rigs. `test_rigd_unit_stop_timeout_covers_shutdown` checks both the unit value and the inequality.
+  - **No `killpg` after reaping.** Because of pid reuse, rigd never signals the group once the leader is reaped. This includes the SIGKILL that is resent on every tick, which `_signal`'s `poll()` guard stops. If rig-run exits on SIGTERM but leaves an orphaned openocd in its group, rig-run's own cleanup has to kill it (Task 7, the spec §5.1 `Popen` + kill).
+  - **A job that exited by itself just before shutdown** keeps its own result: `done` on rc 0, else `rig-run exit <rc>`, through `_outcome`. That matches what the old `_reap()` call at the top of `shutdown()` did. That call is gone, because it notified before the other rigs were off.
+- **Stop-timeout assumption.**
+  - The formula behind `TimeoutStopSec=60` assumes `force_off` takes at most 10 s per rig and that there are at most 4 rigs. It covers shutdown steps 1–3 only; the notifications are deliberately outside it.
+  - `test_rigd_unit_stop_timeout_covers_shutdown` checks both the unit value and the inequality.
+  - `test_shutdown_powers_off_every_rig_before_any_notification` checks that the last `force_off` ends within grace + kill wait + 0.5 s even with a slow hook.
 - **Test manifests.** The MANIFEST constants in both test files are rewritten here for Task 1's schema. If Task 1 already changed them, the step still applies: make them equal to the text above.
+
+---
 
 ---
 
@@ -11235,7 +12086,9 @@ Spec: §4.1 (records, leading CRLF), §4.2 (firmware API), §6 (the timing the s
   void rig_measure_end(void);     /* "\r\n!rig,end\r\n", once, only after start */
   const char *rig_chip_name(void);
   ```
-  Records: `boot,…`, `spec,config=<id>,signals=<n>|…|none[,<extra>]`, `err,signals,<pin_d0|long>`, `!rig,start`, `!rig,end`. Each record goes out as `\r\n<record>\r\n` in one UART write, at most 255 bytes including both CRLFs.
+  Records: `boot,…`, `spec,config=<id>,signals=<n>|…|none[,<extra>]`, `err,signals,<pin_d0|long>`, `!rig,start`, `!rig,end`. Each record goes out as `\r\n<record>\r\n` in one UART write, at most 255 bytes including both CRLFs. Records that are too long are cut differently depending on their type:
+  - The spec line is never cut inside `config=…,signals=…`. `extra_spec` follows only as complete fields that fit after that part, or not at all.
+  - Every other record is cut back to its last `,`.
 - Produces (hardware seam `rig_hw.h`): `rig_hw_signal_init(uint8_t pin_d0, uint8_t mask)` and `rig_hw_signal_put(uint8_t mask, uint8_t value)` replace `rig_hw_chan_init` and `rig_hw_chan_put`. `rig_hw_now_us` and `rig_hw_cycles` are removed because nothing uses them any more.
 - Produces (host trace, env `RIG_HOST_TRACE`): `sig_init,<pin_d0 decimal>,<mask hex>` and `sig,<mask>,<value&mask>,<level>` (hex, each line ending `\r\n`).
 - Consumes (Task 2, `rig/uart.py`):
@@ -11431,6 +12284,40 @@ def test_overlong_extra_spec_is_cut_at_a_field_boundary(tmp_path):
     assert "p19" not in banner.fields
 
 
+@pytest.mark.parametrize("config_len,extra", [
+    (215, "k=1"),               # fixed part is the whole record: no room at all
+    (210, "long_field=1"),      # 5 bytes of room, but the first field needs 13
+])
+def test_extra_spec_that_does_not_fit_is_dropped_never_cuts_signals(tmp_path, config_len, extra):
+    """The generic cut-back-to-',' would land on the ',' before signals= and
+    send a spec line without its signal list. The fixed part is never cut;
+    an extra field that does not fit whole behind it is dropped."""
+    cid = "c" * config_len
+    out = build_and_run(tmp_path, f"nofit{config_len}", program(
+        setup=f'cfg.config_id = "{cid}"; cfg.extra_spec = "{extra}";',
+        body="rig_measure_start();"))
+    spec = f"\r\nspec,config={cid},signals={ALL}\r\n"
+    assert out == BOOT + spec + START
+    banner = parse_banner(out.splitlines())
+    assert banner.config == cid and banner.signals == frozenset(range(8))
+    assert extra.split("=")[0] not in banner.fields
+
+
+def test_extra_spec_keeps_the_complete_fields_that_fit_after_signals(tmp_path):
+    """200-byte config_id: 15 bytes of room behind signals=. ",a=1,bb=22"
+    (10) fits, ",ccc=333" would make it 18, so ccc is dropped whole."""
+    cid = "c" * 200
+    out = build_and_run(tmp_path, "partial", program(
+        setup=f'cfg.config_id = "{cid}"; cfg.extra_spec = "a=1,bb=22,ccc=333";',
+        body="rig_measure_start();"))
+    spec = f"\r\nspec,config={cid},signals={ALL},a=1,bb=22\r\n"
+    assert out == BOOT + spec + START and len(spec) == 250
+    banner = parse_banner(out.splitlines())
+    assert banner.signals == frozenset(range(8))
+    assert banner.fields["a"] == "1" and banner.fields["bb"] == "22"
+    assert "ccc" not in banner.fields
+
+
 # -- selftest firmware on a fake pico clock --------------------------------
 
 # Only what rig_selftest.c uses. Virtual time: sleeps jump, each load
@@ -11545,6 +12432,8 @@ Expected: FAIL. Every test errors in `build_and_run` or `run_selftest` with a `s
 - For the programs and for `rig_selftest.c`: `call to undeclared function 'rig_measure_start'` or `rig_signal_put`.
 - The current `rig_selftest.c` also fails on `rig_phase_t` and `rig_window_begin` against the fake `pico/stdlib.h`.
 
+The two `extra_spec` fit tests (`test_extra_spec_that_does_not_fit_is_dropped_never_cuts_signals`, `test_extra_spec_keeps_the_complete_fields_that_fit_after_signals`) also guard against a subtler failure. A library that sends the spec line through the generic `emit()` cut compiles, but it fails them: with a 215-byte `config_id` and `extra_spec = "k=1"` the cut falls back to the `,` before `signals=`, and the line goes out as `spec,config=ccc…` with no signal list.
+
 If Task 2 is not merged yet, collection fails earlier with `ImportError: cannot import name 'control_event' from 'rig.uart'`. Task 2 is a prerequisite of this test file (see the reviewer notes).
 
 - [ ] **Step 3: Replace `firmware/rig_marker/rig_marker.h` (full file)**
@@ -11658,6 +12547,7 @@ void     rig_hw_uart_write(const char *buf, size_t n);
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "rig_hw.h"
 
@@ -11667,35 +12557,71 @@ static int     g_started, g_ended; /* control words already sent */
 /* Every record goes out as "\r\n<body>\r\n" in ONE UART write; EMIT_MAX is
  * the longest record with both CRLFs. The spec line is the longest one:
  * config plus the signals= list (at most 15 bytes) plus the caller's
- * extra_spec.
- *
- * vsnprintf reports the length that WOULD have been needed; clamp before the
- * write or the UART streams memory garbage into the measurement log. A cut
- * record still gets its closing "\r\n": it must stay a SHORT line the host
- * parser rejects, never one that swallows the next record. The cut goes back
- * to the last ',' so the line ends after a COMPLETE field: "acc=61/64" cut to
- * "acc=6" would read as a number, not as damage. */
+ * extra_spec. */
 #define EMIT_MAX 255
 #define BODY_MAX (EMIT_MAX - 4)
 #define SPEC_FIXED "spec,config=%s,signals=%s"
 
+static char g_buf[EMIT_MAX + 1];   /* "\r\n" + body (+ NUL of the format) + "\r\n" */
+
+/* Frames the body at g_buf + 2 (len bytes, len <= BODY_MAX) with CRLF on
+ * both sides and sends it in one write. */
+static void send_record(size_t len) {
+    g_buf[0] = '\r'; g_buf[1] = '\n';
+    g_buf[2 + len] = '\r'; g_buf[3 + len] = '\n';
+    rig_hw_uart_write(g_buf, len + 4);
+}
+
+/* All records but spec. vsnprintf reports the length that WOULD have been
+ * needed; clamp before the write or the UART streams memory garbage into the
+ * measurement log. A cut record still gets its closing "\r\n": it must stay a
+ * SHORT line the host parser rejects, never one that swallows the next
+ * record. The cut goes back to the last ',' so the line ends after a COMPLETE
+ * field: "acc=61/64" cut to "acc=6" would read as a number, not as damage. */
 static void emit(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void emit(const char *fmt, ...) {
-    static char buf[EMIT_MAX + 1];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf + 2, BODY_MAX + 1, fmt, ap);
+    int n = vsnprintf(g_buf + 2, BODY_MAX + 1, fmt, ap);
     va_end(ap);
     if (n < 0) return;
     size_t len = (size_t)n;
     if (len > BODY_MAX) {
         len = BODY_MAX;
-        while (len > 0 && buf[2 + len - 1] != ',') len--;
+        while (len > 0 && g_buf[2 + len - 1] != ',') len--;
         if (len > 0) len--;                      /* drop the ',' too */
     }
-    buf[0] = '\r'; buf[1] = '\n';
-    buf[2 + len] = '\r'; buf[3 + len] = '\n';
-    rig_hw_uart_write(buf, len + 4);
+    send_record(len);
+}
+
+/* The spec line. The generic cut of emit() would fall back to the last ','
+ * inside the record buffer, and with a long config_id that ',' lies BEFORE
+ * signals= -- the host would then see a spec line without its signal list.
+ * So the fixed part (config + signals=, rig_init checked that it fits) is
+ * never cut; extra_spec follows only in COMPLETE fields that fit behind it,
+ * and is dropped entirely when not even its first field fits. */
+static void emit_spec(const char *config_id, const char *list, const char *extra) {
+    char *body = g_buf + 2;
+    int n = snprintf(body, BODY_MAX + 1, SPEC_FIXED, config_id, list);
+    if (n < 0 || n > BODY_MAX) return;          /* rig_init emitted err instead */
+    size_t len = (size_t)n;
+    if (extra && *extra) {
+        size_t room = BODY_MAX - len;           /* for ',' + whole fields of extra */
+        size_t keep = 0, i = 0;
+        for (;;) {
+            while (extra[i] && extra[i] != ',') i++;   /* i: end of this field */
+            if (1 + i > room) break;
+            keep = i;
+            if (!extra[i]) break;
+            i++;
+        }
+        if (keep) {
+            body[len++] = ',';
+            memcpy(body + len, extra, keep);
+            len += keep;
+        }
+    }
+    send_record(len);
 }
 
 const char *rig_chip_name(void) { return rig_hw_chip_name(); }
@@ -11719,9 +12645,9 @@ void rig_init(const rig_config_t *cfg) {
     /* GP0/GP1 are the UART; signal 7 must not lie past GP29. */
     if (cfg->pin_d0 < 2 || cfg->pin_d0 > 22)
         bad = "pin_d0";
-    /* The fixed part of the spec line must fit one record whole: a cut falls
-     * back to the last ',' and would drop signals= (a long config_id).
-     * extra_spec may be cut, it comes last. */
+    /* The fixed part of the spec line must fit one record whole: emit_spec
+     * never cuts it (a long config_id). extra_spec may be shortened or
+     * dropped, it comes last. */
     else if (snprintf(NULL, 0, SPEC_FIXED, cfg->config_id, list) > BODY_MAX)
         bad = "long";
     g_started = g_ended = 0;
@@ -11738,9 +12664,7 @@ void rig_init(const rig_config_t *cfg) {
         emit("err,signals,%s", bad);
         return;
     }
-    int has_spec = cfg->extra_spec && *cfg->extra_spec;
-    emit(SPEC_FIXED "%s%s", cfg->config_id, list,
-         has_spec ? "," : "", has_spec ? cfg->extra_spec : "");
+    emit_spec(cfg->config_id, list, cfg->extra_spec);
 }
 
 void rig_signal_put(uint8_t mask, uint8_t value) {
@@ -12056,7 +12980,7 @@ int main(void) {
 - [ ] **Step 10: Run the tests and confirm they pass, then run the name sweep and the optional cross-compile**
 
 Run: `uv run pytest tests/test_rig_marker_host.py -q`
-Expected: `14 passed`, in about 5 s. The selftest test builds once per `RIG_WORK_INT` variant, and each build runs only briefly in virtual time.
+Expected: `17 passed`, in about 5 s. The selftest test builds once per `RIG_WORK_INT` variant, and each build runs only briefly in virtual time.
 
 Run: `git grep -niE 'odt|ondevicetraining|INTERFACE-419|train_steps|rig_chan_|rig_window_|rig_phase_|err,chan' -- firmware tests/test_rig_marker_host.py`
 Expected: no output. Task 13's allowlist test greps every tracked file, so the firmware must already be clean.
@@ -12093,8 +13017,10 @@ rig_config_t gets pin_d0 + signals mask; rig_window_*/rig_phase_*/rig_chan_*
 and the win record are removed. Every record goes out as \\r\\n<record>\\r\\n
 in one write; start/end are idempotent in the library. The selftest firmware
 follows spec §9 on absolute times (100 ms, start, 50 ms, 20 x 100 ms frames,
-50 ms, end). Host tests check exact bytes, masking, err records, truncation
-and the selftest schedule on a fake pico clock.
+50 ms, end). The spec line is never cut into config/signals=: extra_spec
+follows only in complete fields that fit behind it. Host tests check exact
+bytes, masking, err records, truncation and the selftest schedule on a fake
+pico clock.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
@@ -12112,7 +13038,14 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 - **Ordering with Task 9.** The current `tests/test_rig_marker_host.py` imports `rig.profiles.train_steps`. If Task 9 runs before Task 10, this file breaks at collection, so Task 9 should not touch it.
 - **The host trace has a new `sig_init,<pin_d0>,<mask>` line.** The task text asked only for `sig,<mask>,<value>,<level>`. The extra line lets the tests check the §4.2 rule that only GPIOs in the mask are configured.
 - **`rig_measure_start()` still emits after an `err` config.** The host then fails at once ("start before a valid spec line") instead of waiting for `timeout_s`. A test pins this behaviour.
-- **One UART write per record, same truncation rules.** `emit()` puts the leading CRLF, the body and the trailing CRLF into one buffer. The truncation rules are unchanged: clamp the length, cut back to the last `,`, always close with CRLF. A test checks the exact cut point: fields p00..p18 survive.
+- **One UART write per record; the spec line has its own truncation.** `emit()` and `emit_spec()` both fill one shared buffer and send it through `send_record()`, which adds the leading and trailing CRLF and does one UART write.
+  - `emit()` (boot, err, control words) keeps the old rule: clamp the length, cut back to the last `,`, always close with CRLF.
+  - **Revision: `emit_spec()` never cuts into the fixed part.** The old rule applied to the spec line could land on the `,` before `signals=`. With a 215-byte `config_id` and `extra_spec = "k=1"`, the old library sent `spec,config=ccc…` with no signal list; this was reproduced in a scratch copy. `emit_spec()` writes `SPEC_FIXED` whole; `rig_init` has already checked that it fits, otherwise it emits `err,signals,long`. It then appends `,` plus the longest prefix of `extra_spec` that ends at a field boundary and fits in the remaining `BODY_MAX - L_fixed` bytes. If not even the first field fits, `extra_spec` is dropped entirely.
+  - Tests:
+    - p00..p18 survive the overlong case. The number is the same as under the old rule, because `config_id` is short there.
+    - 215 + `k=1` and 210 + `long_field=1` give the bare fixed line.
+    - 200 + `a=1,bb=22,ccc=333` keeps `a` and `bb`, drops `ccc`, and the record is 250 bytes.
+  - A trailing `,` in `extra_spec` is passed through when the whole string fits, as before.
 - **Selftest timing: cross-check it against Task 6 and Task 9.**
   - `t_start` is the `sleep_until` target directly before `rig_measure_start()`.
   - Each frame rises at `t_start + 50 ms + k·100 ms`. Signal n falls at rise + (n+1) ms, at most one load iteration late (about 2 µs on the M0+).
@@ -12126,7 +13059,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
   - All of its code was compiled and run in a scratch copy with Apple clang under `-Werror`, against a stand-in for the Task 2 parser: 14 passed.
   - `rig_marker.c`, `rig_hw_host.c` and `rig_selftest.c` also compiled with `arm-none-eabi-gcc -mcpu=cortex-m0plus -Werror`.
   - `rig_hw_pico.c` was not compiled, because there is no pico SDK here.
-  - The only change in this revision is the `pytest.raises` line. It was checked by reading against the critic's quote of Task 2's message, because Task 2's section is not yet in the plan file.
+  - The `pytest.raises` line was checked by reading against the critic's quote of Task 2's message, because Task 2's section is not yet in the plan file.
+  - The `emit_spec()` revision was checked in a scratch copy with Apple clang under `-Werror`. The scratch copy contained all files exactly as written in this section: the test file and Steps 3–6 and 9. They ran against a stand-in for the Task 2 parser, with this result: `17 passed`.
+  - The old `rig_marker.c` was run against the same checks and failed the 215 + `k=1` case: no `signals=`.
+  - After this revision the arm-none-eabi-gcc build was not re-run.
 
 ---
 
@@ -12557,6 +13493,7 @@ Spec: §2 (Name, Paths), §9 (registry: `selftest_e_step_uJ` rejected), §11.2, 
 - Rename: `udev/70-odt-rig.rules` → `udev/70-hil-energy-rig.rules` (`git mv`, comments without the old name)
 - Modify: `deploy/install.sh` (full new content), `deploy/rig-telegram`, `deploy/rig-version-check`, `deploy/rigd.toml.example` (full new content), `deploy/systemd/rigd.service` (exact line replacements only), `deploy/systemd/rig-notify@.service`, `deploy/systemd/rig-version-check.service`, `deploy/systemd/rig-version-check.timer`
 - Modify: `client/rig-remote` (exact replacements), `client/rig.env.example` (full new content)
+- Create: `deploy/migrate_registry.py` (registry migration, stdlib only, run by `install.sh` stage 2 with the new venv's interpreter)
 - Create test: `tests/test_install.py`
 - Modify tests: `tests/test_rig_remote.py`, `tests/test_config.py`, `tests/test_version.py`
 - Checked, no change needed: `deploy/add-rig-user.sh` and `deploy/rig-mail` (neither names an old path). `deploy/rigs.toml.example` belongs to Task 9 (bands removed there).
@@ -12566,12 +13503,13 @@ Spec: §2 (Name, Paths), §9 (registry: `selftest_e_step_uJ` rejected), §11.2, 
 - Produces:
   - `rig.config.DEFAULT_CONFIG = "/etc/hil-energy-rig/rigd.toml"`
   - `deploy/install.sh`, which can be sourced when `RIG_INSTALL_LIB=1`. Sourcing it defines:
-    - `DEST`, `CONF`, `REGISTRY`, `REPO`, `OLD_DEST`, `OLD_CONF`, `OLD_FILES`
+    - `DEST`, `CONF`, `REGISTRY`, `REPO`, `OLD_DEST`, `OLD_CONF`, `OLD_FILES`, `HERE` (the resolved directory of the script)
     - `install_stage STAGE SCRIPT DEST`, which prints `1` or `2`
     - `migrate_old_install ROOT`
-    - `migrate_registry ROOT`
+    - `migrate_registry ROOT PYTHON`, which runs `PYTHON -I "$HERE/migrate_registry.py" "$ROOT$REGISTRY"` when that file exists and returns the script's exit status
 
-    ROOT is a path prefix: `""` in production, a tmp dir in tests.
+    ROOT is a path prefix: `""` in production, a tmp dir in tests. PYTHON is `"$DEST/.venv/bin/python"` in production, the test venv's `sys.executable` in tests.
+  - `deploy/migrate_registry.py RIGS_TOML` (stdlib only, runs under `python -I`): exit 0 when it commented out every `selftest_e_step_uJ` statement or found none (silent then), exit 1 with the reason on stderr and the file untouched, exit 2 on a usage error. Module-level `KEY`, `PREFIX = "# removed in v0.5.0, recalibrate: "`, `comment_out(text) -> (text, n)`, `migrate(path, today) -> (backup | None, n)`.
   - `client/rig-remote` top-level variables `DEFAULT_RIGCTL`, `OLD_CONF_DIR`, `OLD_DEST`. The tests read the old names from the script, so the old names appear only in migration code (spec §11.4).
 
 ---
@@ -12708,12 +13646,14 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 
 import pytest
 
 ROOT = pathlib.Path(__file__).parents[1]
 INSTALL = ROOT / "deploy" / "install.sh"
+MIGRATE = ROOT / "deploy" / "migrate_registry.py"
 # /bin/bash on macOS is bash 3.2; the functions stay in that subset.
 BASH = os.environ.get("RIG_TEST_BASH") or ("/bin/bash" if os.path.exists("/bin/bash") else "bash")
 
@@ -12806,9 +13746,9 @@ def test_script_order_gate_migrations_config_check_restart():
     order = [text.index(s) for s in (
         'install_stage "${RIG_INSTALL_STAGE:-}"',
         'migrate_old_install ""',
-        'migrate_registry ""',
         'step "config (existing',
         '"$UV" sync --no-dev',
+        'migrate_registry "" "$DEST/.venv/bin/python" || {',   # needs the new venv; stops on failure
         'load_registry(load_config().registry)',      # the config check with the new venv
         'step "systemd',                               # units swapped only after it passed
         "systemctl restart rigd",
@@ -12922,6 +13862,8 @@ def test_migration_on_a_fresh_host_is_quiet(tmp_path):
 
 # --- registry migration (selftest_e_step_uJ is rejected from v0.5.0 on) -----------
 
+PREFIX = "# removed in v0.5.0, recalibrate: "
+
 OLD_REGISTRY = """\
 # selftest_e_step_uJ stammt aus den ersten rigctl-selftest-Laeufen je Rig
 [rig-a]
@@ -12957,9 +13899,24 @@ def registry(tmp_path):
 
 
 def migrate_reg(root: pathlib.Path) -> subprocess.CompletedProcess:
-    r = lib('migrate_registry "$1"', str(root))
+    # install.sh passes "$DEST/.venv/bin/python"; the test venv's interpreter stands in for it.
+    r = lib('migrate_registry "$1" "$2"', str(root), sys.executable)
     assert r.returncode == 0, r.stderr
     return r
+
+
+def migrate_file(path: pathlib.Path) -> subprocess.CompletedProcess:
+    """deploy/migrate_registry.py on one file, the way migrate_registry runs it."""
+    return subprocess.run([sys.executable, "-I", str(MIGRATE), str(path)],
+                          capture_output=True, text=True, timeout=30)
+
+
+def commented(old: str, new: str) -> list[int]:
+    """0-based numbers of the lines that got the prefix; every other line must be unchanged."""
+    a, b = old.split("\n"), new.split("\n")
+    assert len(a) == len(b)
+    assert all(y in (x, PREFIX + x) for x, y in zip(a, b))
+    return [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
 
 
 def test_registry_bands_are_commented_out(tmp_path, registry):
@@ -12969,29 +13926,28 @@ def test_registry_bands_are_commented_out(tmp_path, registry):
     assert "selftest_e_step_uJ" not in data["rig-a"] and "selftest_e_step_uJ" not in data["rig-b"]
     assert data["rig-a"]["selftest_spread_pct"] == 0.5 and data["rig-b"]["selftest_spread_pct"] == 0.2
     assert data["rig-a"]["logic_map"] == {"d0": "GP2", "d7": "GP9"}
-    assert "# removed in v0.5.0, recalibrate: selftest_e_step_uJ = [404.0, 422.0]" in text
+    assert PREFIX + "selftest_e_step_uJ = [404.0, 422.0]\n" in text
     for line in ("  selftest_e_step_uJ=[", "    293.0,", "    303.0,", "  ]"):
-        assert f"# removed in v0.5.0, recalibrate: {line}\n" in text   # old numbers stay readable
+        assert f"{PREFIX}{line}\n" in text                # old numbers stay readable
     assert registry.stat().st_mode & 0o777 == 0o644
     assert not list(registry.parent.glob("*.tmp"))
-    assert "commented out 2 selftest_e_step_uJ band(s)" in r.stdout
+    (backup,) = registry.parent.glob("rigs.toml.bak-*")
+    assert backup.read_text() == OLD_REGISTRY
+    assert "commented out 2 selftest_e_step_uJ band(s)" in r.stdout and backup.name in r.stdout
     assert "rigctl selftest" in r.stdout and "selftest_e_frame_uJ" in r.stdout
 
 
 def test_registry_migration_keeps_every_other_line(tmp_path, registry):
     migrate_reg(tmp_path)
-    old, new = OLD_REGISTRY.splitlines(), registry.read_text().splitlines()
-    assert len(new) == len(old)
-    changed = [(a, b) for a, b in zip(old, new) if a != b]
-    assert len(changed) == 5
-    assert all(b == "# removed in v0.5.0, recalibrate: " + a for a, b in changed)
+    assert commented(OLD_REGISTRY, registry.read_text()) == [8, 16, 17, 18, 19]
 
 
 def test_registry_migration_is_idempotent(tmp_path, registry):
     migrate_reg(tmp_path)
     once = registry.read_text()
     r = migrate_reg(tmp_path)
-    assert registry.read_text() == once and r.stdout == ""
+    assert registry.read_text() == once and r.stdout == "" and r.stderr == ""
+    assert len(list(registry.parent.glob("rigs.toml.bak-*"))) == 1     # no second backup
 
 
 def test_registry_without_bands_or_missing_is_left_alone(tmp_path):
@@ -13002,6 +13958,7 @@ def test_registry_without_bands_or_missing_is_left_alone(tmp_path):
     p.write_text(clean)
     assert migrate_reg(tmp_path).stdout == ""
     assert p.read_text() == clean
+    assert [q.name for q in p.parent.iterdir()] == ["rigs.toml"]
 
 
 def test_migrated_registry_loads_with_the_new_code(tmp_path, registry):
@@ -13015,6 +13972,85 @@ def test_migrated_registry_loads_with_the_new_code(tmp_path, registry):
     assert sorted(reg.rigs) == ["rig-a", "rig-b"]
 
 
+def test_single_line_array_with_brackets_in_its_comment(tmp_path):
+    p = tmp_path / "rigs.toml"
+    old = ('[rig-a]\ndut = "rp2040"\n'
+           'selftest_e_step_uJ = [404.0, 422.0]   # warm median 414, band [404, 422]\n'
+           'selftest_spread_pct = 0.5\n')
+    p.write_text(old)
+    r = migrate_file(p)
+    assert r.returncode == 0, r.stderr
+    assert commented(old, p.read_text()) == [2]
+    assert tomllib.loads(p.read_text()) == {"rig-a": {"dut": "rp2040", "selftest_spread_pct": 0.5}}
+
+
+def test_multi_line_array_with_brackets_in_comments(tmp_path):
+    # A line-based "ends at the first ]" rule stops in the first comment and
+    # leaves `404.0,` behind as broken TOML.
+    p = tmp_path / "rigs.toml"
+    old = ("[rig-a]\n"
+           "selftest_e_step_uJ = [   # was [400.0, 420.0] before 2026-09-15\n"
+           "    404.0,   # cold ]\n"
+           "    # [x, y] = [cold, warm]\n"
+           "    422.0,\n"
+           "]  # end [\n"
+           "selftest_spread_pct = 0.5\n")
+    p.write_text(old)
+    r = migrate_file(p)
+    assert r.returncode == 0, r.stderr
+    assert commented(old, p.read_text()) == [1, 2, 3, 4, 5]
+    assert tomllib.loads(p.read_text()) == {"rig-a": {"selftest_spread_pct": 0.5}}
+
+
+def test_brackets_in_strings_and_a_look_alike_inside_a_string(tmp_path):
+    p = tmp_path / "rigs.toml"
+    old = ('[rig-a]\n'
+           'notes = "band ] closed [ here"\n'
+           'selftest_e_step_uJ = [\n'
+           "    'x]',\n"
+           '    "y]\\"[",\n'
+           '    404.0,\n'
+           ']\n'
+           'info = """\n'
+           'selftest_e_step_uJ = [1.0, 2.0]\n'
+           ']"""\n'
+           "selftest_spread_pct = 0.5\n")
+    p.write_text(old)
+    r = migrate_file(p)
+    assert r.returncode == 0, r.stderr
+    assert commented(old, p.read_text()) == [2, 3, 4, 5, 6]     # the string body stays as it is
+    rig = tomllib.loads(p.read_text())["rig-a"]
+    assert rig == {"notes": "band ] closed [ here",
+                   "info": "selftest_e_step_uJ = [1.0, 2.0]\n]", "selftest_spread_pct": 0.5}
+
+
+def test_crlf_line_endings_survive(tmp_path):
+    p = tmp_path / "rigs.toml"
+    old = '[rig-a]\r\nselftest_e_step_uJ = [\r\n  1.0,\r\n  2.0,\r\n]\r\nwiring = 1\r\n'
+    p.write_bytes(old.encode())
+    assert migrate_file(p).returncode == 0
+    assert commented(old, p.read_bytes().decode()) == [1, 2, 3, 4]    # read_text() would drop the \r
+
+
+@pytest.mark.parametrize("text, reason", [
+    # inline table and dotted key: not a plain assignment line, so the admin edits it
+    ('[rigs]\nrig-a = { dut = "rp2040", selftest_e_step_uJ = [1.0, 2.0] }\n', "by hand"),
+    ('[rig-a]\nlimits.selftest_e_step_uJ = [1.0, 2.0]\n', "by hand"),
+    ('[rig-a]\nselftest_e_step_uJ = [1.0,\n', "not valid TOML"),
+])
+def test_failure_leaves_the_file_untouched(tmp_path, text, reason):
+    p = tmp_path / var("REGISTRY").lstrip("/")
+    p.parent.mkdir(parents=True)
+    p.write_text(text)
+    p.chmod(0o640)
+    r = lib('migrate_registry "$1" "$2" || { echo "stopped with $?"; exit 1; }; echo "went on"',
+            str(tmp_path), sys.executable)
+    assert r.returncode == 1 and r.stdout == "stopped with 1\n"   # install.sh stops here
+    assert reason in r.stderr and f"{p} is unchanged" in r.stderr
+    assert p.read_text() == text and p.stat().st_mode & 0o777 == 0o640
+    assert [q.name for q in p.parent.iterdir()] == ["rigs.toml"]   # no backup, no temp file
+
+
 # --- the files the installer deploys ------------------------------------------------
 
 NEW_PATH_FILES = [
@@ -13022,6 +14058,7 @@ NEW_PATH_FILES = [
     "deploy/rigd.toml.example", "deploy/systemd/rigd.service", "deploy/systemd/rig-notify@.service",
     "deploy/systemd/rig-version-check.service", "deploy/systemd/rig-version-check.timer",
     "udev/70-hil-energy-rig.rules", "client/rig.env.example", "rig/config.py",
+    "deploy/migrate_registry.py",
 ]
 
 
@@ -13062,6 +14099,8 @@ def test_deployed_files_use_the_new_paths():
 
 `test_migrated_registry_loads_with_the_new_code` assumes Task 9's rejection message contains `selftest_e_frame_uJ`, as spec §9 says: "renamed selftest_e_frame_uJ; recalibrate". If Task 9 worded it differently, change the `match=` to that wording. Do not drop the `raises`.
 
+The registry tests run `deploy/migrate_registry.py` with the test venv's interpreter (`sys.executable`) and `-I`, exactly as `migrate_registry` runs it with `"$DEST/.venv/bin/python"` on the workstation. `test_multi_line_array_with_brackets_in_comments` is the case a line-based "the statement ends at the first `]`" rule gets wrong: it stops in the first comment and leaves `404.0,` behind as broken TOML.
+
 - [ ] **Step 6: Run them and confirm they fail**
 
 Run: `uv run pytest -q tests/test_install.py`
@@ -13069,6 +14108,7 @@ Run: `uv run pytest -q tests/test_install.py`
 Expected: on a non-root user, only `test_running_it_still_needs_root` and `test_bash_syntax` pass. `test_shellcheck_clean` is skipped when shellcheck is not installed. Everything else fails or errors:
 - The current installer has no `RIG_INSTALL_LIB` guard, so sourcing it runs straight into the root check. Every test that uses `var()`/`stage()`/`migrate()`/`migrate_reg()` fails with `AssertionError: run as root: …`. The `old_root` and `registry` fixtures error the same way.
 - `test_script_order_gate_migrations_config_check_restart` fails with `ValueError: substring not found`.
+- `test_single_line_array_with_brackets_in_its_comment`, `test_multi_line_array_with_brackets_in_comments`, `test_brackets_in_strings_and_a_look_alike_inside_a_string` and `test_crlf_line_endings_survive` fail because `deploy/migrate_registry.py` does not exist yet: python exits 2 with `can't open file`.
 - `test_renamed_files` fails because the old file names are still there.
 - `test_deployed_files_use_the_new_paths` fails with `FileNotFoundError` on `deploy/hil-energy-rig.sh`.
 
@@ -13234,7 +14274,7 @@ RIG_USER=
 # RIG_SPOOL=/srv/rig/spool
 ```
 
-- [ ] **Step 9: Rewrite `deploy/install.sh` with the bootstrap gate, the stage-2 migrations and the config check**
+- [ ] **Step 9: Rewrite `deploy/install.sh` with the bootstrap gate, the stage-2 migrations and the config check; add `deploy/migrate_registry.py`**
 
 `deploy/install.sh`, whole file. Keep mode 755; rewriting the file keeps the mode.
 
@@ -13262,6 +14302,10 @@ REPO=git@github.com:es-ude/odt-energy-rig.git
 OLD_DEST=/opt/odt-energy-rig
 OLD_CONF=/etc/odt-rig
 OLD_FILES="/etc/profile.d/odt-rig.sh /etc/udev/rules.d/70-odt-rig.rules /etc/udev/rules.d/60-odt-rig.rules"
+# Directory of this script, for the helpers next to it. Stage 2 always runs as
+# $DEST/deploy/install.sh (install_stage checks that, the exec below starts it
+# by that path), so in stage 2 they are the fetched ones.
+HERE=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 
 step() { printf '\n== %s\n' "$*"; }
 
@@ -13306,25 +14350,19 @@ migrate_old_install() {
     fi
 }
 
-# migrate_registry ROOT: v0.5.0 rejects selftest_e_step_uJ (the selftest
-# measures frames now, spec §9), and rigd does not start with it in the
-# registry. Comment those bands out, multi-line arrays included, and keep the
-# old numbers visible for the recalibration. Idempotent: a commented line no
-# longer matches. cat > keeps mode and owner. ROOT as in migrate_old_install.
+# migrate_registry ROOT PYTHON: v0.5.0 rejects selftest_e_step_uJ (the
+# selftest measures frames now, spec §9), and rigd does not start with it in
+# the registry. deploy/migrate_registry.py comments those statements out,
+# multi-line arrays included, keeps the old numbers readable for the
+# recalibration and the old file as rigs.toml.bak-<date>. It writes nothing
+# unless the result parses to the old registry minus that key, and it is
+# idempotent. PYTHON is the new venv's interpreter (stdlib is enough, -I keeps
+# the environment out). Returns the script's status: 1 = file unchanged.
+# ROOT as in migrate_old_install.
 migrate_registry() {
-    local root=$1 f n
-    f=$root$REGISTRY
+    local f=$1$REGISTRY
     [ -f "$f" ] || return 0
-    n=$(grep -c -E '^[[:space:]]*selftest_e_step_uJ[[:space:]]*=' "$f" || true)
-    [ "$n" -gt 0 ] || return 0
-    awk '
-        !open && /^[[:space:]]*selftest_e_step_uJ[[:space:]]*=/ { open = 1 }
-        open { print "# removed in v0.5.0, recalibrate: " $0; if (index($0, "]")) open = 0; next }
-        { print }' "$f" > "$f.tmp"
-    cat "$f.tmp" > "$f"
-    rm -f "$f.tmp"
-    echo "commented out $n selftest_e_step_uJ band(s) in $REGISTRY;" \
-        "recalibrate with rigctl selftest <rig>, then set selftest_e_frame_uJ"
+    "$2" -I "$HERE/migrate_registry.py" "$f"
 }
 
 # tests/test_install.py sources this file for the functions above.
@@ -13372,7 +14410,6 @@ SRC=$DEST                                      # every file below comes from the
 
 step "migration from the install before v0.5.0"
 migrate_old_install ""
-migrate_registry ""
 
 step "groups and users"
 groupadd -f rig
@@ -13412,6 +14449,15 @@ case "$(readlink -f "$DEST/.venv/bin/python" 2>/dev/null)" in
 esac
 (cd "$DEST" && "$UV" sync --no-dev)
 chmod -R a+rX "$DEST" "$UV_PYTHON_INSTALL_DIR"   # rigd runs the venv as user rigd
+
+step "registry migration (selftest_e_step_uJ)"
+# Needs the venv above, so it runs here and not with migrate_old_install. On
+# failure the registry is unchanged and the units are not swapped: the old
+# rigd (if any) keeps running.
+migrate_registry "" "$DEST/.venv/bin/python" || {
+    echo "fix $REGISTRY by hand (comment out selftest_e_step_uJ), then rerun: sudo rig-install $REF" >&2
+    exit 1
+}
 
 step "config check with the new code"
 # rigd exits on a bad rigd.toml or registry and systemd would restart it in a
@@ -13510,13 +14556,201 @@ else
 fi
 ```
 
+`deploy/migrate_registry.py`, whole file (mode 644; `install.sh` runs it through the interpreter). It never re-serialises the TOML, so the admin's comments and layout stay. A small scanner finds the end of each `selftest_e_step_uJ = …` statement while skipping brackets inside strings and comments, and the candidate is only written when `tomllib` parses it to exactly the old registry minus that key:
+
+```python
+"""Comment out selftest_e_step_uJ in the rig registry (v0.5.0, spec §9, §11.3).
+
+deploy/install.sh runs this in stage 2 with the new venv's interpreter
+(`python -I`, stdlib only), before rigd is restarted: v0.5.0 rejects the key
+and rigd would not start with it. The file is never re-serialised, so the
+admin's comments and layout stay; only the assignment lines get a comment
+prefix, and the old numbers stay readable for the recalibration.
+
+Exit 0: migrated, or nothing to do (silent). Exit 1: the file is untouched and
+the reason is on stderr; install.sh stops before rigd is restarted.
+"""
+import contextlib
+import datetime
+import os
+import re
+import shutil
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+KEY = "selftest_e_step_uJ"
+PREFIX = "# removed in v0.5.0, recalibrate: "
+_ASSIGN = re.compile(r"[ \t]*" + KEY + r"[ \t]*=")
+
+
+class MigrationError(Exception):
+    pass
+
+
+def holders(data, path: tuple[str, ...] = ()) -> list[str]:
+    """Dotted names of the tables holding KEY, inline tables and arrays of tables included."""
+    found = []
+    if isinstance(data, dict):
+        if KEY in data:
+            found.append(".".join(path) or "<top level>")
+        for k, v in data.items():
+            found += holders(v, path + (k,))
+    elif isinstance(data, list):
+        for i, v in enumerate(data):
+            found += holders(v, path + (str(i),))
+    return found
+
+
+def without_key(data):
+    """`data` with KEY dropped from every table: what the migrated file must parse to."""
+    if isinstance(data, dict):
+        return {k: without_key(v) for k, v in data.items() if k != KEY}
+    if isinstance(data, list):
+        return [without_key(v) for v in data]
+    return data
+
+
+def _scan(line: str, depth: int, ml: str | None) -> tuple[int, str | None]:
+    """Bracket depth and open multi-line string delimiter after `line`.
+
+    Brackets inside strings and comments do not count; a multi-line string
+    carries over to the next line through `ml`.
+    """
+    i, n = 0, len(line)
+    while i < n:
+        if ml:
+            if ml == '"""' and line[i] == "\\":
+                i += 2
+            elif line.startswith(ml, i):
+                while i < n and line[i] == ml[0]:   # 3..5 quotes close; up to two are content
+                    i += 1
+                ml = None
+            else:
+                i += 1
+            continue
+        c = line[i]
+        if c == "#":
+            break
+        if line.startswith('"""', i) or line.startswith("'''", i):
+            ml, i = line[i:i + 3], i + 3
+        elif c in "\"'":
+            i += 1
+            while i < n and line[i] != c:
+                i += 2 if c == '"' and line[i] == "\\" else 1
+            i += 1
+        else:
+            if c in "[{":
+                depth += 1
+            elif c in "]}":
+                depth -= 1
+            i += 1
+    return depth, ml
+
+
+def comment_out(text: str) -> tuple[str, int]:
+    """Prefix every line of each top-level `KEY = ...` statement; returns (text, statements)."""
+    out, n, depth, ml, inside = [], 0, 0, None, False
+    for line in text.split("\n"):           # not splitlines(): keeps \r\n and other bytes as they are
+        if depth == 0 and ml is None and _ASSIGN.match(line):
+            inside, n = True, n + 1
+        depth, ml = _scan(line, depth, ml)
+        out.append(PREFIX + line if inside else line)
+        if depth == 0 and ml is None:
+            inside = False
+    return "\n".join(out), n
+
+
+def _backup_path(path: Path, today: datetime.date) -> Path:
+    base = path.with_name(f"{path.name}.bak-{today:%Y-%m-%d}")
+    cand, i = base, 1
+    while cand.exists():
+        i += 1
+        cand = base.with_name(f"{base.name}.{i}")
+    return cand
+
+
+def _replace(path: Path, data: bytes) -> None:
+    """Atomic rewrite with the old file's mode and owner (root:root 0644 on the workstation)."""
+    st = path.stat()
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, st.st_mode & 0o7777)
+        t = os.stat(tmp)
+        if (t.st_uid, t.st_gid) != (st.st_uid, st.st_gid):
+            os.chown(tmp, st.st_uid, st.st_gid)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+
+
+def migrate(path: Path, today: datetime.date) -> tuple[Path | None, int]:
+    """(backup, statements commented out); (None, 0) when there is nothing to do.
+
+    Raises MigrationError before anything is written when the result would not
+    be exactly the old registry minus KEY.
+    """
+    raw = path.read_bytes()
+    try:
+        text = raw.decode("utf-8")
+        old = tomllib.loads(text)
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        raise MigrationError(f"{path} is not valid TOML: {e}") from None
+    if not holders(old):
+        return None, 0
+    new_text, n = comment_out(text)
+    try:
+        new = tomllib.loads(new_text)
+    except tomllib.TOMLDecodeError as e:
+        raise MigrationError(f"commenting out {KEY} would break {path}: {e}") from None
+    left = holders(new)
+    if left:
+        raise MigrationError(f"{KEY} in [{'], ['.join(left)}] is not a plain `{KEY} = ...` line; "
+                             f"comment it out by hand")
+    if new != without_key(old):
+        raise MigrationError(f"commenting out {KEY} would change other keys in {path}; edit it by hand")
+    backup = _backup_path(path, today)
+    shutil.copy2(path, backup)
+    _replace(path, new_text.encode("utf-8"))
+    return backup, n
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2:
+        print("usage: migrate_registry.py RIGS_TOML", file=sys.stderr)
+        return 2
+    path = Path(argv[1])
+    try:
+        backup, n = migrate(path, datetime.date.today())
+    except (MigrationError, OSError) as e:
+        print(f"registry migration: {e}; {path} is unchanged", file=sys.stderr)
+        return 1
+    if n:
+        print(f"commented out {n} {KEY} band(s) in {path} (old file: {backup});"
+              f" recalibrate with rigctl selftest <rig>, then set selftest_e_frame_uJ")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+```
+
 - [ ] **Step 10: Run the installer tests and confirm they pass**
 
 Run: `uv run pytest -q tests/test_install.py`
 
-Expected: 33 passed, 1 skipped. `test_shellcheck_clean` is skipped without shellcheck. When the suite runs as root, `test_running_it_still_needs_root` is skipped as well.
+Expected: 41 passed, 1 skipped. `test_shellcheck_clean` is skipped without shellcheck. When the suite runs as root, `test_running_it_still_needs_root` is skipped as well.
 
-This exact `install.sh` and the installer and migration tests in Step 5 (everything except the deployed-file section) were dry-run on macOS `/bin/bash` 3.2.57 with BSD awk/grep: 20 passed, 1 skipped. That run used the current pre-Task-9 `parse_registry`, so `test_migrated_registry_loads_with_the_new_code` was run without its `pytest.raises` block. After Task 9 that block is the real guard.
+Dry runs behind this step, on macOS `/bin/bash` 3.2.57 without shellcheck:
+- This exact `install.sh` and `migrate_registry.py`, with the Step 5 tests minus the deployed-file section and `test_migrated_registry_loads_with_the_new_code`: 26 passed, 1 skipped. The left-out test needs Task 9's `parse_registry`. After Task 9 it is the real guard.
+- On a copy of the current `deploy/rigs.toml.example`, the script commented out the 4 single-line bands and wrote `rigs.toml.bak-<date>`. A second run printed nothing and exited 0.
 
 Also run: `uv run pytest -q tests/test_config.py tests/test_version_check.py`. Expected: pass. `rig-version-check` still gets `RIG_VC_ENV` from its tests.
 
@@ -13722,7 +14956,7 @@ Nothing should show up in `tests/test_rig_remote.py`, `tests/test_install.py` or
 
 ```bash
 git add pyproject.toml uv.lock rig/__init__.py rig/config.py \
-    deploy/install.sh deploy/hil-energy-rig.sh udev/70-hil-energy-rig.rules \
+    deploy/install.sh deploy/migrate_registry.py deploy/hil-energy-rig.sh udev/70-hil-energy-rig.rules \
     deploy/rig-telegram deploy/rig-version-check deploy/rigd.toml.example \
     deploy/systemd/rigd.service deploy/systemd/rig-notify@.service \
     deploy/systemd/rig-version-check.service deploy/systemd/rig-version-check.timer \
@@ -13737,10 +14971,13 @@ Distribution hil-energy-rig 0.5.0 (uv.lock regenerated); /opt/hil-energy-rig,
 bootstrap gate (stage 2 only from $DEST/deploy, so a pre-0.5.0 rig-install
 hands over into stage 1) and an idempotent stage-2 migration of rigd.toml,
 telegram.token and the old profile.d/udev files. The registry migration
-comments out selftest_e_step_uJ (rejected since v0.5.0), and a config check
-with the new venv stops the install before the units are swapped, so rigd
-cannot end up in a restart loop. rig-remote stops on an old env file with a
-move hint; doctor fails on the old RIG_RIGCTL path.
+(deploy/migrate_registry.py, run with the new venv) comments out
+selftest_e_step_uJ (rejected since v0.5.0) without re-serialising the file,
+verifies the result with tomllib, keeps a backup and replaces the file
+atomically; on failure, and on a failed config check with the new venv, the
+install stops before the units are swapped, so rigd cannot end up in a
+restart loop. rig-remote stops on an old env file with a move hint;
+doctor fails on the old RIG_RIGCTL path.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -13750,15 +14987,15 @@ EOF
 **Notes for reviewer:**
 - **The critic's registry issue is valid and fixed.**
   - `rig/daemon.py:284` returns on `RegistryError`. The live `/srv/rig/registry/rigs.toml` is a copy of the old example, with 4× `selftest_e_step_uJ`. The old installer would therefore have restarted rigd into a loop.
-  - Fix, layer 1: `migrate_registry ""` runs in stage 2 and comments the bands out. It handles multi-line arrays and is idempotent, and the old numbers stay readable.
+  - Fix, layer 1: `migrate_registry "" "$DEST/.venv/bin/python"` runs in stage 2 right after `uv sync` (it needs the new venv's interpreter) and comments the bands out through `deploy/migrate_registry.py`. The file is never re-serialised, so the admin's comments stay. A scanner that skips brackets in strings and comments finds the end of multi-line arrays. The candidate is written only when `tomllib` parses it to exactly the old registry minus `selftest_e_step_uJ`. The write is atomic (temp file in the same directory, `os.replace`), with the old file kept as `rigs.toml.bak-<date>`. A second run is silent. If the script exits 1, the install stops with a message before the units are swapped and before `systemctl restart rigd`.
   - Fix, layer 2: a "config check with the new code" step loads `rigd.toml` and the registry with the new venv before the units are installed and before `systemctl restart rigd`. If the check fails, the installer stops with exit 1 and the old rigd keeps running. This also covers a `registry =` in rigd.toml that points somewhere other than `$REGISTRY`, which `migrate_registry` does not touch.
-- **`migrate_registry` matches only `selftest_e_step_uJ = …` at the start of a line.** A dotted key (`rig-a.selftest_e_step_uJ = …`) or an inline-table entry is not migrated. The config check then stops the install with Task 9's message. Neither form occurs in the live file.
+- **`migrate_registry.py` comments out only statements that start a line with `selftest_e_step_uJ =`.** It does not migrate a dotted key (`limits.selftest_e_step_uJ = …`), an inline-table entry or a quoted key. It still finds those through `tomllib`, sees that the candidate keeps them, exits 1 with "comment it out by hand", and leaves the file, mode and directory untouched. None of these forms occurs in the live file. The verification compares parsed values. A `nan` anywhere in the registry would therefore compare unequal and stop the install as well. That is safe, and the registry has no such value.
 - **This task depends on Task 9.**
   - `test_migrated_registry_loads_with_the_new_code` expects Task 9's rejection message to contain `selftest_e_frame_uJ` (spec §9). Adjust `match=` if Task 9's wording differs.
   - Task 13's INSTALL.md migration section should say that the bands come back as comments and that `rigctl selftest` is needed for recalibration.
 - **Stage 1 and the config-check step are never executed by a test.** Stage 1 would `rm -rf`/clone into the real `DEST`. The config check needs the real venv and root. Their position in the script is tested through `test_script_order_gate_migrations_config_check_restart`. The real handover from an old install stays a check on the workstation (spec §12 item 7).
 - **The gate resolves only directories** (`cd -P … && pwd -P` on both sides), so it needs no `readlink -f` and runs on bash 3.2/macOS. When `RIG_INSTALL_STAGE=2` is set by hand and the script runs through the `rig-install` symlink, it falls into stage 1. That is safe: stage 1 only re-fetches and re-execs.
-- **Owner is preserved only when the installer runs as root.** `cp -p` (and `cat >` in the registry and rigd.toml rewrites) keeps the owner then. The tests check content and mode only. `rigd.toml` is rewritten only in the run that copies it, so later admin edits are never touched. The old `/etc/odt-rig` and `/opt/odt-energy-rig` stay in place, and the installer prints a hint about them.
+- **Owner is preserved only when the installer runs as root.** `cp -p` (and `cat >` in the rigd.toml rewrite) keeps the owner then. `migrate_registry.py` gives its temp file the old file's mode and, if they differ, its owner before `os.replace`. The backup is a `shutil.copy2`, so it keeps the mode, and as root it is owned by root. The tests check content and mode only. `rigd.toml` is rewritten only in the run that copies it, so later admin edits are never touched. The old `/etc/odt-rig` and `/opt/odt-energy-rig` stay in place, and the installer prints a hint about them.
 - **The `RIG_INSTALL_LIB=1` source guard is a test hook** in a root installer, the same pattern as the `RIG_VC_*` hooks in `rig-version-check`. If the variable is set in a real run, the script exits 0 and does nothing.
 - **Downgrading with `rig-install v0.4.x` after the migration is not supported.** Two reasons: the old script would run stage 2 from `/opt/hil-energy-rig` with its own old `DEST`, and the registry bands are now comments. INSTALL.md should say so (Task 13).
 - **The tests do not contain the old names.** They read them from the `OLD_*` variables in `deploy/install.sh` and `client/rig-remote`. The registry fixture's German comment line names only `selftest_e_step_uJ`, not an old project name.

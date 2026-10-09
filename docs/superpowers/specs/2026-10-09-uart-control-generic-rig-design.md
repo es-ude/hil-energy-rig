@@ -145,7 +145,11 @@ Lines are processed strictly in arrival order (a `spec` and a `start` in the sam
 valid). Two boundaries are recorded on the monotonic clock the reader stamps with:
 
 - `t_flash` — immediately before `flasher.program()`. openocd's `program` halts the old core
-  first, and the new image only runs after its final `reset`.
+  first, and the new image only runs after its final `reset`. Additionally `detect()` runs
+  `init; reset halt; shutdown`, so the old image is halted from detection on; whether the halt
+  persists after openocd exits is a hardware check (§12). Residual risk, documented: an old
+  image that reboots by itself between `t_flash` and the halt could still emit a fresh-looking
+  banner.
 - `t_on` — boot mode only: immediately before the measured `power_on()`.
 
 A banner is **fresh** iff its `boot` line is stamped ≥ `t_flash` (boot mode: ≥ `t_on` for the
@@ -156,7 +160,8 @@ each fresh `boot` resets the banner state.
 |---|---|---|
 | any line stamped < `t_flash` (old image, stale CDC bytes) | logged only (phase `preflash`), never parsed | `ignored:before flash` for control words |
 | control word after `t_flash` but before a fresh `boot` | ignored | `ignored:no fresh boot` |
-| `start` (uart mode) after a fresh, valid banner, while waiting | measurement starts (§5.1) | `start` |
+| `start` (uart mode) after a fresh, valid banner, stamped ≤ `t0 + timeout_s` | measurement starts (§5.1) | `start` |
+| `start` stamped after `t0 + timeout_s` | not accepted; job fails with the no-start message | `ignored:after timeout` |
 | `start` (uart mode) after a fresh `boot` but before its valid `spec` | job fails "start before a valid spec line" | `error:start before spec` |
 | fresh `spec` invalid | job fails at once | — |
 | second `start` while measuring | ignored, warning | `ignored:duplicate start` |
@@ -214,8 +219,9 @@ of the unmeasured post-flash run — a wrong, silent or crashing image fails her
 spending `max_duration_s`. Then `power_off`, `BOOT_OFF_S = 0.2` via `pump`, `t_on`,
 `power_on` → MEASURING starts at the sample mapped from `t_on` (§6, pending like any cut).
 `timeout_s` covers everything up to `t_on`. The measured boot's banner must arrive and
-validate within `BOOT_BANNER_S = 5 s` after `t_on`, else the job fails (end_reason `error`,
-the trace so far kept). Events stamped < `t_on` are `ignored:before measurement`; `end` counts
+validate within `BOOT_BANNER_S = 5 s` after `t_on`, else the job fails (`job_status = error`,
+the trace kept). This also holds when the span ends earlier: rig-run keeps reading UART until
+`t_on + BOOT_BANNER_S` before declaring the job successful. Events stamped < `t_on` are `ignored:before measurement`; `end` counts
 from `t_on` on.
 
 ### 5.3 Errors, cancel, cleanup
@@ -247,6 +253,14 @@ from `t_on` on.
   groups, waits one shared `TERM_GRACE_S`, SIGKILLs survivors, then finishes each.
   `rigd.service` gets `TimeoutStopSec = 60` (≥ grace + kill wait + 4 rigs × force_off + margin,
   formula next to the constant).
+- Unbounded input stays bounded: a UART line longer than `MAX_LINE_BYTES = 4096` without
+  newline is emitted in pieces marked ` [cut]` (never a control word); warnings are counted per
+  kind, the first `MAX_WARNINGS_IN_META = 20` distinct messages go to meta with
+  `warnings_total`, logging is rate-limited; events are capped in meta (§8.2).
+- Order in `rigd.shutdown()` and `_finish`: `force_off` and spool finish first, notifications
+  last, so a slow notify hook never delays a power-off; the `TimeoutStopSec` budget contains no
+  notification time. A child that survives SIGKILL is not finished: its job stays in
+  `running/` (force_off is still attempted) and `recover()` handles it at the next start.
 - The UART reader is a daemon thread joined on `stop()`; `start()` while running raises; the
   port is opened `exclusive=True` (TIOCEXCL), so no second process can read concurrently.
 
@@ -364,7 +378,7 @@ span (≤ 7.2 GB at 4 h); deployment docs say so. Retention: `spool.TRACE_GLOBS 
 ### 8.1 channels.csv (schema 2)
 
 `schema, signal, driven, edges, n_high, t_high_us, t_high_total_us, e_high_uJ,
-e_high_total_uJ, i_high_uA, duty_pct, t_first_rise_us, t_last_fall_us`
+e_high_total_uJ, i_high_uA, duty_pct, t_first_rise_us, t_last_fall_us, e_high_median_approx`
 
 - `signal` = `signal 0` … `signal 7`, `total`. `driven` = yes/no from the spec line.
 - Times are relative to the measurement start. `t_high_us` / `e_high_uJ` are medians over the
@@ -374,8 +388,10 @@ e_high_total_uJ, i_high_uA, duty_pct, t_first_rise_us, t_last_fall_us`
   meta mirrors `energy_uJ` and `i_mean_uA`.
 - The analysis streams over the memory-mapped trace in blocks (`ANALYSIS_BLOCK = 10⁷`
   samples) with carry-over across block borders (open interval, last level). Interval widths
-  are integer sample counts; medians are exact. Per-interval energies are kept as float32
-  (memory ∝ pulse count: 4 B per pulse; documented).
+  are integer sample counts; width medians are exact. Per-interval energies are kept exactly
+  (float32) up to `MAX_EXACT_INTERVALS = 10⁷` per signal; beyond that the signal switches to a
+  fixed log-spaced histogram (64 bins per decade, 1e-6…1e9 µJ) and its energy median is
+  approximate, flagged in the last column `e_high_median_approx` (memory bounded per signal).
 - A driven signal without edges is a **note**, not an error.
 
 ### 8.2 meta.toml additions
@@ -496,6 +512,10 @@ and WIRING.md mapping table, registry `logic_map`, meta `signals.*.ppk2/gpio`).
   that hands over from `/opt/odt-energy-rig` therefore lands in the new script's stage 1, which
   clones into `/opt/hil-energy-rig`, checks out the same ref and re-execs from there. Tested.
   The 0.5.0 bump auto-tags (release.yml), so `sudo rig-install` is the upgrade trigger.
+- **Registry migration:** `selftest_e_step_uJ` lines in the live `rigs.toml` are commented out by a
+  TOML-aware Python step (brackets in comments/strings handled); the result must parse and
+  equal the old registry minus that key, else the install aborts before restarting rigd; the
+  file is replaced atomically with a dated backup.
 - **Stage-2 migration** (idempotent): copy `rigd.toml`, `telegram.token` (mode/owner kept) from
   the old config dir when the new file does not exist; rewrite the old install path inside the
   copied `rigd.toml`; write the new `install.env`; remove the old profile.d and udev files;
@@ -543,6 +563,13 @@ name references neutralised. `docs/DESIGN.md`, `README.md`, `INTERFACE.md`, `WIR
 7. Installer upgrade on the workstation (bootstrap gate, `/etc` migration, symlinks).
 
 ## 13. Review record (first draft → this version)
+
+Plan review (Codex `gpt-6.1-sol`, 2026-10-09), approved fixes: boot-banner check at short spans,
+bounded warnings, start-after-deadline rejected, stall vs. end-cut precedence, bounded UART
+lines, shutdown order (power before notifications), unreaped children stay in `running/`,
+firmware spec truncation never cuts `signals=`, TOML-aware registry migration, histogram
+fallback for energy medians, `reset halt` on detect.
+
 
 Confirmed by the adversarial spec review and integrated: stale-image output before flashing
 (§4.3 `t_flash`), pending cuts under block delivery (§6), meter starvation during openocd
