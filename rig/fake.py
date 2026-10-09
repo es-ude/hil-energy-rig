@@ -34,6 +34,7 @@ import tomllib
 import numpy as np
 
 from .backends import Block, FlashError, MeterError
+from .flash import FlashTimeout
 from .registry import RigEntry
 from .signals import DT_S, N_SIGNALS, SAMPLE_RATE_HZ
 from .synth import BOOT_DELAY_MS, FRAMES, IDLE_UA, build_selftest_span, frame_rises, span_samples
@@ -435,8 +436,10 @@ class FakeFlasher:
     def __init__(self, st: _State):
         self.st = st
 
-    def _busy(self, what: str, dur: float, budget_s: float, pump) -> None:
-        """openocd running: pump() every PUMP_S; killed when the budget is spent."""
+    def _busy(self, step: str, dur: float, budget_s: float, pump) -> None:
+        """openocd running: pump() every PUMP_S; killed when the budget is spent.
+        Raises rig.flash.FlashTimeout like the real flasher (one attempt), so
+        rig-run can tell 'timeout_s ran out during <step>' from a flash error."""
         clock = self.st.clock
         end = clock.now() + min(dur, budget_s)
         while True:
@@ -446,7 +449,7 @@ class FakeFlasher:
                 break
             clock.sleep(min(PUMP_S, left))
         if dur > budget_s:
-            raise FlashError(f"fake: openocd {what} killed after its budget of {budget_s:.2f} s")
+            raise FlashTimeout(step, 1, 1, budget_s)
 
     def detect(self, budget_s: float, pump) -> str:
         self._busy("detect", self.st.detect_s, budget_s, pump)
@@ -465,7 +468,7 @@ class FakeFlasher:
         if self.st.mode == "hang" and self.st.hang_at == "setup":
             self.st.hang()
         self.st.cut(self.st.grid(self.st.clock.now()))     # openocd halts the old core first
-        self._busy("program", self.st.flash_s, budget_s, pump)
+        self._busy("flash", self.st.flash_s, budget_s, pump)
         try:                                   # echo the submitter's config id like a
             m = tomllib.loads((elf.parent / "manifest.toml").read_text())   # real build
             cid = m["firmware"]["config_id"]

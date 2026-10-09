@@ -6,6 +6,7 @@ import pytest
 import rig.synth as S
 from rig import fake as F
 from rig.backends import FlashError, MeterError, get_backend
+from rig.flash import FlashTimeout
 from rig.registry import RigEntry
 from rig.signals import DT_S, energy_uJ
 from rig.sync import OffsetEstimator, tx_time_s
@@ -211,9 +212,15 @@ def test_flasher_pumps_and_honours_budget(elf):
     assert len(calls) >= F.FLASH_S / F.PUMP_S
     assert max(np.diff(calls)) <= F.PUMP_S + 1e-9                 # no gap in the pumping
     t0 = clock.now()
-    with pytest.raises(FlashError, match="budget"):
+    with pytest.raises(FlashTimeout, match="budget") as exc:
         be.flasher(ENTRY).program(elf, 0.1, lambda: None)
     assert clock.now() - t0 == pytest.approx(0.1)
+    assert isinstance(exc.value, FlashError)                      # callers catching FlashError still do
+    assert (exc.value.step, exc.value.attempt, exc.value.attempts) == ("flash", 1, 1)
+    assert exc.value.budget_s == 0.1
+    with pytest.raises(FlashTimeout) as exc:
+        be.flasher(ENTRY).detect(0.1, lambda: None)               # DETECT_S = 0.3 > 0.1
+    assert exc.value.step == "detect"
 
 
 def test_pump_exception_propagates(elf):

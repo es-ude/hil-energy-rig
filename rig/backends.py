@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import pathlib
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
@@ -43,8 +44,12 @@ class Meter(Protocol):
 
 
 class Flasher(Protocol):
-    def detect(self) -> str: ...
-    def program(self, elf: pathlib.Path) -> None: ...
+    # budget_s: wall time for the whole step incl. retries (rig-run passes
+    # min(OPENOCD_MAX_S, what timeout_s has left)); pump: called every POLL_S
+    # while openocd runs and may raise -- openocd is killed then.
+    def detect(self, budget_s: float, pump: Callable[[], None] | None) -> str: ...
+    def program(self, elf: pathlib.Path, budget_s: float,
+                pump: Callable[[], None] | None) -> None: ...
 
 
 class UartSource(Protocol):
