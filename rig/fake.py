@@ -137,6 +137,16 @@ class _Wire:
         return next((off for off, _, t in self.items if t == tag), None)
 
 
+def _env_num(name: str, kind, default):
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        return kind(raw)
+    except ValueError:
+        raise ValueError(f"fake: bad {name}={raw!r}: not a valid {kind.__name__}") from None
+
+
 class _State:
     """One fake rig: power, flash contents, firmware runs, stream origin."""
 
@@ -145,12 +155,14 @@ class _State:
         self.mode = _mode()
         self.clock = clock or _Clock()
         fast = bool(os.environ.get("RIG_RUN_FAST"))
-        self.lag = float(os.environ.get("RIG_FAKE_LAG_S", DEFAULT_LAG_S))
-        self.frames = int(os.environ.get("RIG_FAKE_FRAMES", FAST_FRAMES if fast else FRAMES))
+        self.lag = _env_num("RIG_FAKE_LAG_S", float, DEFAULT_LAG_S)
+        self.frames = _env_num("RIG_FAKE_FRAMES", int, FAST_FRAMES if fast else FRAMES)
         self.hang_at = os.environ.get("RIG_FAKE_HANG_AT", "measure")
-        if self.lag < 0 or self.frames < 1 or self.hang_at not in HANG_AT:
-            raise ValueError(f"fake: bad RIG_FAKE_LAG_S={self.lag}, RIG_FAKE_FRAMES="
-                             f"{self.frames} or RIG_FAKE_HANG_AT={self.hang_at!r}")
+        if not (math.isfinite(self.lag) and self.lag >= 0):
+            raise ValueError(f"fake: bad RIG_FAKE_LAG_S={self.lag}: need a finite number >= 0")
+        if self.frames < 1 or self.hang_at not in HANG_AT:
+            raise ValueError(f"fake: bad RIG_FAKE_FRAMES={self.frames} or "
+                             f"RIG_FAKE_HANG_AT={self.hang_at!r}")
         self.detect_s, self.flash_s = (FAST_DETECT_S, FAST_FLASH_S) if fast else (DETECT_S, FLASH_S)
         self.chip = entry.dut
         self.config = ""                       # program() echoes the manifest's config id
@@ -205,6 +217,8 @@ class _State:
     def cut(self, t: float) -> None:
         """Stop the running firmware at t (power off, SWD halt); drop scheduled runs."""
         self.runs = [r for r in self.runs if r.t_boot < t]
+        if self.trouble_at is not None and self.trouble_at - TROUBLE_AFTER_S > t:
+            self.trouble_at = None               # the run that armed it never reached its start
         for r in self.runs:
             r.t_end = min(r.t_end, t)
 
@@ -214,7 +228,7 @@ class _State:
         if run.image != "new" or run.anchor is None:
             return
         t_start = t + run.anchor * DT_S
-        if self.trouble_at is None:
+        if not reboot:                  # the watchdog reset keeps the first run's deadline
             self.trouble_at = t_start + TROUBLE_AFTER_S
         if self.mode == "reboot" and not reboot:     # watchdog reset 20 ms into frame 1
             t_reset = t_start + (int(frame_rises(self.frames)[min(1, self.frames - 1)]) + 20 * MS) * DT_S

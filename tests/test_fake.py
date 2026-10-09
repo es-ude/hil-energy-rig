@@ -620,3 +620,36 @@ def test_hang_at_setup_blocks_program(monkeypatch, elf):
     r.st.unhang.set()
     th.join(2.0)
     assert not th.is_alive() and len(errs) == 1
+
+
+def test_trouble_is_relative_to_the_measured_start_in_boot_mode(elf):
+    """Spec §5.2: program -> pre-check -> power_off -> 0.2 s -> power_on."""
+    r = Rig(elf).setup()
+    r.wait(0.15)
+    r.m.power_off()
+    r.wait(0.2)
+    r.m.power_on()
+    r.wait(0.8)
+    t_start = r.st.t_stream0 + r.st.truth["start_sample"] * DT_S
+    assert r.st.trouble_at - t_start == pytest.approx(F.TROUBLE_AFTER_S)
+
+
+def test_cut_before_start_leaves_no_stale_trouble(elf):
+    r = Rig(elf).setup()
+    assert r.st.trouble_at is not None           # armed by the post-flash run
+    r.m.power_off()                               # ... cut before that run reached its start
+    assert r.st.trouble_at is None
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "-1", "fast"])
+def test_bad_lag_rejected(monkeypatch, value):
+    monkeypatch.setenv("RIG_FAKE_LAG_S", value)
+    with pytest.raises(ValueError, match="RIG_FAKE_LAG_S"):
+        F.FakeBackend()._st(ENTRY)
+
+
+@pytest.mark.parametrize("value", ["abc", "1.5", "0"])
+def test_bad_frames_rejected(monkeypatch, value):
+    monkeypatch.setenv("RIG_FAKE_FRAMES", value)
+    with pytest.raises(ValueError, match="RIG_FAKE_FRAMES"):
+        F.FakeBackend()._st(ENTRY)
