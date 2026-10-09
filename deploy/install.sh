@@ -182,7 +182,7 @@ step "config check with the new code"
 # rigd exits on a bad rigd.toml or registry and systemd would restart it in a
 # loop. Stop here instead, before the units are swapped: the old rigd (if
 # any) keeps running.
-if ! RIG_CONFIG="$CONF/rigd.toml" "$DEST/.venv/bin/python" -c '
+if ! RIG_CONFIG="$CONF/rigd.toml" "$DEST/.venv/bin/python" -P -c '
 import sys
 from rig.config import load_config
 from rig.registry import load_registry

@@ -459,3 +459,37 @@ def test_deployed_files_use_the_new_paths():
     assert "Description=Daily check for a newer hil-energy-rig release" in read("deploy/systemd/rig-version-check.timer")
     assert "# RIG_RIGCTL=/opt/hil-energy-rig/.venv/bin/rigctl" in read("client/rig.env.example")
     assert "~/.config/hil-energy-rig/rig.env" in read("client/rig.env.example")
+
+
+# --- venv interpreter must not import the caller's checkout ---------------------------
+
+def test_venv_python_runs_without_the_cwd_on_sys_path():
+    # `python -c` puts the cwd on sys.path; from a checkout root that would shadow the
+    # installed rig package. -P drops it (-I implies it).
+    text = INSTALL.read_text()
+    config_check = re.search(r'^if ! .*"\$DEST/\.venv/bin/python" (\S+) -c \'', text, re.M)
+    assert config_check and config_check.group(1) == "-P"
+    assert re.search(r'^\s+"\$2" -I "\$HERE/migrate_registry\.py"', text, re.M)
+    for line in text.splitlines():
+        if re.search(r'\.venv/bin/python"? -[A-Za-z]*[cm]\b|\.venv/bin/python"? \S+\.py', line):
+            assert " -P " in line or " -I " in line, line
+
+
+def test_failed_replace_leaves_no_backup_or_temp_file(tmp_path, monkeypatch):
+    import importlib.util
+    import datetime
+    spec = importlib.util.spec_from_file_location("migrate_registry", MIGRATE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def boom(*a):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(mod.os, "replace", boom)
+    p = tmp_path / "rigs.toml"
+    p.write_text(OLD_REGISTRY)
+    p.chmod(0o640)
+    with pytest.raises(OSError):
+        mod.migrate(p, datetime.date(2026, 10, 9))
+    assert p.read_text() == OLD_REGISTRY and p.stat().st_mode & 0o777 == 0o640
+    assert [q.name for q in tmp_path.iterdir()] == ["rigs.toml"]

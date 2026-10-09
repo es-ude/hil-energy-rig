@@ -157,7 +157,12 @@ def migrate(path: Path, today: datetime.date) -> tuple[Path | None, int]:
         raise MigrationError(f"commenting out {KEY} would change other keys in {path}; edit it by hand")
     backup = _backup_path(path, today)
     shutil.copy2(path, backup)
-    _replace(path, new_text.encode("utf-8"))
+    try:
+        _replace(path, new_text.encode("utf-8"))
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            backup.unlink()     # the file is unchanged, so is the directory
+        raise
     return backup, n
 
 
