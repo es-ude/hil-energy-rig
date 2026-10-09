@@ -35,12 +35,12 @@ in a small env file that you never commit, and `rig-remote` never prints it (see
 2. **Create your env file:**
 
    ```sh
-   mkdir -p ~/.config/odt-rig
-   cp client/rig.env.example ~/.config/odt-rig/rig.env
+   mkdir -p ~/.config/hil-energy-rig
+   cp client/rig.env.example ~/.config/hil-energy-rig/rig.env
    ```
 
-   Open `~/.config/odt-rig/rig.env` in an editor and fill in the two required
-   values:
+   Open `~/.config/hil-energy-rig/rig.env` in an editor and fill in the two
+   required values:
 
    ```sh
    RIG_HOST=<address-of-the-workstation>
@@ -77,10 +77,49 @@ in a small env file that you never commit, and `rig-remote` never prints it (see
 ## Making a bundle
 
 A bundle is a directory with a `manifest.toml` and the firmware `.elf` it names.
-The format is specified in `INTERFACE-419.md`. For an example, see
-`scripts/build-har-bundles.sh` in OnDeviceTraining-base-project: it builds the
-HAR benchmark firmware and writes one ready-to-submit bundle per variant to
-`build/rig-bundles/<variant>/`.
+The format and the firmware side are specified in `INTERFACE.md`:
+
+```toml
+[firmware]
+elf       = "firmware.elf"
+git_sha   = "3f2c9e1"                # commit the elf was built from
+config_id = "my_benchmark"           # must equal config= in the firmware's spec line
+
+[rig]
+dut = "rp2350"                       # rp2040 or rp2350
+# rig_id = "rig-b"                   # optional: one specific board
+
+[measurement]
+max_duration_s = 120                 # mandatory: the span ends here at the latest (max 4 h)
+timeout_s      = 60                  # mandatory: power, flash, boot and waiting for the start (max 3600)
+# start        = "uart"              # default; "boot" measures from power-on instead
+```
+
+How a job runs, and what your firmware has to do:
+
+- **The firmware starts and ends the measurement.** Link `firmware/rig_marker/`,
+  call `rig_init()` at boot, `rig_measure_start()` right before the work you want
+  measured and `rig_measure_end()` right after it (`INTERFACE.md` §4). Without
+  `rig_measure_start()` the job fails after `timeout_s` with "no measurement start
+  within timeout_s"; without `rig_measure_end()` the span simply ends at
+  `max_duration_s`.
+- `timeout_s` counts from the start of the run on the rig: power-on, flashing
+  (a few seconds), booting, and whatever your firmware does before
+  `rig_measure_start()`. Leave margin.
+- `max_duration_s` counts from the measurement start. A firmware that ends
+  itself should still set it a bit above the expected duration.
+- With `start = "boot"` the span starts at power-on after flashing, so the boot
+  is measured too; `rig_measure_start()` is then ignored and `rig_measure_end()`
+  still ends the span.
+- Mark what you want to tell apart with the signals: `rig_signal_set(n, 1)` before
+  an activity, `rig_signal_set(n, 0)` after it. `channels.csv` in the results has
+  one row per `signal 0` … `signal 7` (pulse count, median duration and energy per
+  pulse, totals) and a `total` row for the whole span.
+- Do not print over UART during the span when its energy matters: the
+  transmission costs current.
+
+Old manifests (`repeats`, `seconds_per_repeat`, `profile`, `n_steps`) are refused
+by `submit` with the replacement named.
 
 ## Step by step instead of `run`
 
@@ -131,7 +170,7 @@ First match wins:
 1. `-e ENVFILE` on the command line
 2. `$RIG_ENV_FILE`
 3. `./rig.env` in the current directory
-4. `${XDG_CONFIG_HOME:-~/.config}/odt-rig/rig.env`
+4. `${XDG_CONFIG_HOME:-~/.config}/hil-energy-rig/rig.env`
 
 A file named with `-e` or `$RIG_ENV_FILE` must exist — it never silently falls
 back to the others. `RIG_*` variables in your shell do not override the file.
@@ -152,7 +191,7 @@ keys (typos) and duplicate keys are errors too.
 | `RIG_USER` | yes | — | your login there, passed to ssh as `-l` (overrides an alias's `User`); also your staging directory name |
 | `RIG_SSH_PORT` | no | ssh's / your alias's | SSH port |
 | `RIG_SSH_KEY` | no | ssh's default / agent | private key file |
-| `RIG_RIGCTL` | no | `/opt/odt-energy-rig/.venv/bin/rigctl` | rigctl on the workstation |
+| `RIG_RIGCTL` | no | `/opt/hil-energy-rig/.venv/bin/rigctl` | rigctl on the workstation |
 | `RIG_SPOOL` | no | `/srv/rig/spool` | spool root on the workstation |
 
 ## What is hidden and what is not
@@ -191,17 +230,28 @@ a rig admin to run `deploy/add-rig-user.sh <your-login>`.
 **`invalid submitter name`** / **`RIG_USER … is not a valid rig submitter name`**
 — logins must be lowercase, `[a-z_][a-z0-9_-]*`, at most 32 characters.
 
+**`found old env file at …; move it: …`** — your env file is still at the place
+used before v0.5.0 (`~/.config/odt-rig/rig.env`). Run the printed `mkdir … && mv …`
+command once.
+
 **`submit refused: …`** — rigctl rejected the bundle: the manifest does not match
-`INTERFACE-419.md` or names a DUT no rig has. The upload stays in your staging
-directory; it is harmless and reused by nothing.
+`INTERFACE.md` (for example an old key like `repeats`) or names a DUT no rig has.
+The upload stays in your staging directory; it is harmless and reused by nothing.
 
 **workstation unreachable right after `submit`** — if the connection drops after
 `rigctl submit` has already queued the bundle, `rig-remote` reports a failure even
 though the job may be queued. Check `rig-remote list` before submitting again, or
 you will get a duplicate job.
 
-**`check FAILED for <job>`** — the measurement ran but is implausible (marker
-counts, UART cross-check, energy balance, loss trend). `run` fetches the results
-anyway; start with `meta.toml` and `run.log` in the results directory. What each
-check means is described in the "Was `rigctl check` prüft" section of
-OnDeviceTraining-base-project's README.
+**job failed with `no measurement start within timeout_s=…`** — the firmware never sent
+`!rig,start`: it does not call `rig_measure_start()`, crashed before it, or needs
+longer than `timeout_s` to get there. `uart.csv` and `run.log` in the fetched
+results show what it printed.
+
+**`check FAILED for <job>`** — the measurement ran but is not trustworthy as a
+whole: it did not end by `!rig,end` or `max_duration_s` (`end_reason` in
+`meta.toml`), a start or end cut had to be clamped, or the PPK2 stream lost
+samples (`stream_gap_ms` too large, or the span was ended by the wall-clock
+backstop: `ended_by_wall_clock`). `run` fetches the results anyway; start with
+`meta.toml` and `run.log` in the results directory. Notes such as a driven signal
+without edges or an ignored control line do not fail the check.

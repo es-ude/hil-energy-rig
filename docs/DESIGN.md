@@ -1,10 +1,13 @@
-# odt-rig — Measurement Job Spooler Design
+# hil-energy-rig — Measurement Job Spooler Design
 
-Status: **approved** (design review Leo + Claude, 2026-09-02).
+Status: **approved** (design review Leo + Claude, 2026-09-02); §4–§6 and §8
+revised 2026-10-09 for UART-controlled measurement spans and the generic rig
+(spec `docs/superpowers/specs/2026-10-09-uart-control-generic-rig-design.md`).
 Scope: host-side orchestration for the HIL energy/latency rig(s) on the lab
-workstation. The benchmark firmware is es-ude/OnDeviceTraining#419 and out of
-scope here. Empirical contracts below are sourced from the 2026-09-02
-discovery report (see `logs/` in this repo).
+workstation. The firmware under test is built by the submitters and out of
+scope here; its contract with the rig is `INTERFACE.md`. Empirical contracts
+below are sourced from the 2026-09-02 discovery report (see `logs/` in this
+repo) and the 2026-10-09 spec.
 
 ## 1. Goals and constraints
 
@@ -20,14 +23,15 @@ discovery report (see `logs/` in this repo).
 
 ## 2. System overview
 
-Three entry points in this uv project (repo adopted from the 2026-09-01 rig
-bring-up; `measure.py` + `rig/` are refactored into the executor):
+Entry points in this uv project (repo adopted from the 2026-09-01 rig
+bring-up; `measure.py` + `rig/` were refactored into the executor):
 
 | Entry point | Role |
 |---|---|
 | `rigd` | daemon (systemd, dedicated user): consumes the queue, allocates rigs, watchdog, health, notifications |
-| `rigctl` | CLI on the workstation: `submit` / `list` / `status` / `cancel` / `selftest` |
+| `rigctl` | CLI on the workstation: `submit` / `list` / `status` / `cancel` / `check` / `selftest` / `version` |
 | `rig-run` | executor: (rig-id, job-dir) → measurement → results written into the job-dir |
+| `rig-analyze` | recomputes `channels.csv` of a finished job from its stored trace |
 
 Clients install nothing. Submit = `rsync` the bundle into per-user staging +
 `ssh <ws> rigctl submit <dir>`; fetch = `rsync` from `done/`.
@@ -49,7 +53,13 @@ ppk2_serial  = "D1B1D4A83E57"
 wiring       = 1                   # bumped on every rewiring; stamped into results
 logic_map    = { d0 = "GP2", d1 = "GP3", d2 = "GP4", d3 = "GP5", d4 = "GP6", d5 = "GP7", d6 = "GP8", d7 = "GP9" }
 notes        = "Pico (RP2040), 3V3 pin 36 -> PPK2 VOUT + logic VCC, connected 2026-09-15"
+# selftest_e_frame_uJ = [lo, hi]   # optional band for rigctl selftest, set once measured
+# selftest_spread_pct = 0.5        # optional, default 0.5
 ```
+
+`logic_map` keeps the physical keys `d0`…`d7` (PPK2 inputs); the host names
+the signal on `Dn` `signal n` everywhere a human reads it, and results record
+both (`meta.toml` `[signals."signal n"]` with `ppk2` and `gpio`).
 
 Since 2026-09-15 the workstation has four rigs, named in connection order:
 rig-a Pico (RP2040), rig-b Pico 2 (RP2350), rig-c Pico W (RP2040), rig-d
@@ -97,40 +107,46 @@ could diverge. `rigctl status`/`list` only read the filesystem. Lifecycle:
 `queue → running → done | failed`. `rigctl cancel`: queued job → `failed/`
 with a note (an atomic rename; if `rigd` claims the job first, `rigctl`
 reports that and the user cancels again); running job → `rigctl` drops a
-`cancel.request` file into the job dir, `rigd` sees it on its next tick,
-kills the process group, PPK2 output off, → `failed/`. Submitters never
-signal `rigd`'s processes directly.
+`cancel.request` file into the job dir, `rigd` sees it on its next tick and
+stops the job (§5), PPK2 output off, → `failed/`. Submitters never signal
+`rigd`'s processes directly.
 
 Job-ID: `YYYYMMDD-HHMMSS-<user>-<4hex>` — sortable, so FIFO comes for free.
 
 **Retention:** job directories in `done/` and `failed/` are kept; only the
-raw traces (`results/trace_<n>.npz`, the one thing that grows — some hundred
-MB per day at 100 kS/s) are deleted by `rigd`'s health sweep once older than
+raw traces (`results/trace_*.npy`, and `trace_*.npz` of jobs from before
+v0.5.0 — the one thing that grows: ~1.8 GB per hour of measurement span, up
+to 7.2 GB for a 4 h job) are deleted by `rigd`'s health sweep once older than
 `trace_retention_days` (rigd.toml, default 30, 0 = keep forever). Submitters
-who need the raw evidence rsync it out within that window. `energy.csv`,
+who need the raw evidence rsync it out within that window. `channels.csv`,
 `meta.toml`, `uart.csv` and `run.log` stay, so every job remains auditable.
 
 Two files with distinct authorship in every bundle:
 
 ```toml
-# manifest.toml — written by the SUBMITTER
+# manifest.toml — written by the SUBMITTER (INTERFACE.md §5)
 [firmware]
 elf       = "firmware.elf"
 git_sha   = "…"               # provenance, mandatory
-config_id = "har_float32"
+config_id = "my_benchmark"    # must equal the firmware's spec line
 
 [rig]
 dut = "rp2350"                # matching requirement
 # rig_id = "rig-b"            # optional: pin a specific rig (rig-b = Pico 2)
 
 [measurement]
-n_steps   = 100
-repeats   = 10
-timeout_s = 600               # hard watchdog for this job
-# seconds_per_repeat = 3.0    # optional, default 3.0: capture length per repeat
+max_duration_s = 120          # mandatory, (0, 14400]: upper bound counted from the measurement start
+timeout_s      = 60           # mandatory, int (0, 3600]: rig-run start -> measurement start
+# start        = "uart"       # optional: "uart" (default, firmware sends !rig,start) | "boot"
 # note: the PPK2 sample rate is fixed (100 kS/s) and therefore not a job
 # parameter; the effective rate is recorded in results/meta.toml
 ```
+
+One job is one measurement span. Keys of earlier versions are rejected with
+the replacement named: `repeats` / `seconds_per_repeat` ("one span per job;
+set max_duration_s"), `profile` / `n_steps` ("analysis profiles were removed;
+the rig is generic"); any other unknown key in `[measurement]` is rejected too,
+so a typo never silently becomes a default.
 
 ```toml
 # job.toml — written by the SYSTEM (rigctl/rigd)
@@ -139,33 +155,40 @@ submitter = "leo"
 submitted = "…"   started = "…"   finished = "…"
 rig_id = "rig-b"
 wiring = 1                    # stamped from the registry
-rigd_version = "0.1.0"
+rigd_version = "0.5.0"
 ```
 
-`rigctl submit` validates (mandatory manifest fields, `.elf` present and a
-plain filename, `dut` known in the registry, a pinned `rig_id` present in
-the registry with that same `dut`, no symlinks, none of the system-written
-names `results/ job.toml error.txt cancel.request` present, sane upper
-bounds on `repeats`/`timeout_s`), changes the bundle's group to the queue's
-group and enforces `g+rwX` on it (files made under the user's `0700`
-staging dir carry the user's primary group, which `rigd` is not in),
-assigns the job-id, and **renames atomically** from staging into `queue/` —
-a half-uploaded bundle can never be claimed because `rigd` never looks at
-`staging/`; `submit` is the user's explicit "upload complete".
+`rigctl submit` validates (mandatory manifest fields and the bounds above,
+`.elf` present and a plain filename, `dut` known in the registry, a pinned
+`rig_id` present in the registry with that same `dut`, no symlinks, none of
+the system-written names `results/ job.toml error.txt cancel.request`
+present), changes the bundle's group to the queue's group and enforces
+`g+rwX` on it (files made under the user's `0700` staging dir carry the
+user's primary group, which `rigd` is not in), assigns the job-id, and
+**renames atomically** from staging into `queue/` — a half-uploaded bundle
+can never be claimed because `rigd` never looks at `staging/`; `submit` is the
+user's explicit "upload complete".
 
 Results, written by `rig-run` into the job dir:
 
 ```
 results/
-  channels.csv     # core, always: per repeat × channel D0..D7 + total; schema=1 (v0.3.0)
-  energy.csv       # profile train_steps: per repeat × phase + aggregate; schema=2 (+cyc, 2026-09-06)
-  uart.csv         # raw UART lines
-  trace_<n>.npz    # per repeat: current samples + digital bits (raw evidence;
-                   # deleted by rigd after trace_retention_days, default 30)
-  meta.toml        # detected chip, serials used, sys_clk, ppk2-api version,
-                   # wiring, timestamps
+  trace_current_uA.npy  # the span: float32 uA, streamed to disk; header rewritten
+  trace_bits.npy        # with the final length at cleanup; uint8, bit n = signal n
+                        # (deleted by rigd after trace_retention_days, default 30)
+  channels.csv          # schema 2: one row per signal 0 .. signal 7 plus total
+  uart.csv              # phase,t,line,event; streamed (flushed per poll)
+  meta.toml             # provenance (chip, serials, sys_clk, ppk2-api version,
+                        # wiring, timestamps) + start_mode, end_reason, job_status,
+                        # measurement_start/_end, duration_s, energy_uJ, stream_gap_ms,
+                        # setup_s, events; provisional at measurement start, final at cleanup
   run.log
 ```
+
+Readers (`open_trace()`, used by the analysis, `rig-analyze` and `rigctl
+check`) take the trace length from the file size, so a job killed hard still
+leaves a readable trace and a provisional `meta.toml` with `end_reason =
+"incomplete"`.
 
 ## 5. rigd
 
@@ -181,15 +204,27 @@ restart trivially correct.
   reason instead of being skipped forever; a claim whose spawn fails goes to
   `failed/` too — nothing may sit in `running/` untracked.
   No inotify — with job runtimes in minutes, polling is simply more robust.
-- **Watchdog:** manifest `timeout_s` is hard: kill the process group → PPK2
-  output off → `failed/` + `error.txt`. The PPK2-off step runs as a `finally`
-  after *every* job end, however it ended — the DUT is guaranteed unpowered
-  between jobs.
+- **Limits live in rig-run** (`timeout_s`, `max_duration_s`), where the data
+  can still be saved. The rigd **watchdog** is the last resort, in two stages:
+  before the measurement starts (no `results/.measuring` yet) it kills at
+  `spawn + timeout_s + START_GRACE_S (60 s)`; while measuring at
+  `t_measuring + max_duration_s + POST_BASE_S (120 s) + POST_FACTOR (0.25) ·
+  max_duration_s` (the analysis time grows with the span).
+- **Stopping a job** (cancel, watchdog, shutdown) is two-phase and never
+  blocks the loop: `killpg(SIGTERM)`, remember when and why, return. rig-run
+  handles SIGTERM at a safe point and runs its cleanup (§6). A later tick sends
+  SIGKILL once `TERM_GRACE_S = 5 s` passed; the job is finished — PPK2 output
+  off via `force_off`, → `failed/` + `error.txt` with the stored reason — only
+  after the child has been reaped. `shutdown()` sends SIGTERM to all groups,
+  waits one shared grace period, SIGKILLs survivors, then finishes each;
+  `rigd.service` has `TimeoutStopSec = 60` to cover that. The PPK2-off step
+  runs after *every* job end, however it ended — the DUT is guaranteed
+  unpowered between jobs.
 - **Crash recovery at startup:** anything still in `running/` is by
   definition dead → PPK2 outputs of the affected rigs off, job → `failed/`
-  ("rigd restart during run"). Measurement runs are not resumable by design —
-  partial repeats would be scientifically worthless; resubmitting costs one
-  command.
+  ("rigd restart during run"). Measurements are not resumable by design: the
+  partial trace stays readable as evidence, but the job is failed;
+  resubmitting costs one command.
 - **Notifications:** a configurable **notify hook** in `rigd.toml` — a shell
   command receiving event type + rig + short text, so the channel lives in
   config, not code. Shipped hooks: `rig-telegram` (default; a bot token and a
@@ -202,15 +237,11 @@ restart trivially correct.
 
 ## 6. rig-run
 
-Since v0.3.0 `rig-run` is a neutral capture core plus an analysis profile
-chosen by the manifest (`train_steps` default, `none`); steps 1-5 and 7-8
-are the core, step 6 is `train_steps` running on the stored traces after
-power-off. Details, `channels.csv` and the profile interface:
-`docs/superpowers/specs/2026-09-24-neutral-core-profiles-design.md`. The
-checks in step 4 split accordingly: chip, clock, config and wiring of every
-named channel are core; `steps_per_window`/`batch` belong to `train_steps`;
-the D0 guard in step 5 waits on the profile's trigger channel (the lowest
-named channel otherwise, none for a pure power capture).
+The DUT controls the measurement over UART (`INTERFACE.md` §3): the firmware
+sends `!rig,start` when the work to measure begins and `!rig,end` when it is
+done; `max_duration_s` bounds the span. rig-run knows no application model:
+it measures current and all eight signals inside the span and writes the same
+figures for every signal (`channels.csv`).
 
 Invocation: `rig-run --rig <rig-id> <job-dir>` (rig-id alternatively via
 environment — exactly the later Slurm prolog interface). Reads registry +
@@ -218,47 +249,94 @@ manifest, writes `results/` into the job dir, exit code is the verdict. It
 knows nothing about queue or spool and stays hand-invocable (the smoke-test
 path).
 
-1. **Resolve** devices at runtime via VID/PID + serial + interface number.
-   Open the PPK2: **stop + drain first** (it keeps streaming after killed
-   jobs; a stale stream kills the next session with a decode error).
-2. **Preflight:** probe serial and PPK2 present; PPK2 output off as the
-   defined starting state.
-3. **Power & flash:** 3.3 V on → **1.0 s settle** → openocd with
-   `adapter serial <probe_serial>` and the target cfg for the registry `dut`;
-   verify the detected chip against the registry (mismatch = abort). Order is
-   mandatory: SWD without power, or too early after power-on, fails with
-   misleading errors (the DUT has no other supply).
-4. **UART sync:** actively drain the boot banner (`reset_input_buffer()` is
-   not enough — the CDC bridge buffers across jobs), then parse the
-   firmware's `boot`/`spec` lines and check: `steps_per_window` against the
-   manifest `n_steps`; `chip` against the registry `dut`; `sys_clk` against
-   the nominal clock of that DUT (150 MHz RP2350, 125 MHz RP2040); every
-   marker channel the firmware names against the registry `logic_map`
-   (wired channels). The manifest is a *claim* by the submitter; the `spec`
-   header is the flashed firmware's *self-description* — both must agree,
-   which turns three silent errors loud (wrong .elf, stale firmware,
-   marker-map drift).
-5. **Measure:** start sampling, discard the warm-up window (first samples
-   after power-on are unusable), then collect `repeats` captures. One repeat is
-   one fixed-duration capture of `seconds_per_repeat` (manifest, default 3.0 s)
-   that contains several marker windows; the per-phase energies of those windows
-   are medianed *per repeat*, and the repeats are what `results/energy.csv`
-   lists. The capture is bounded by **counting samples, not wall-clock time**
-   (the 96.7 % yield bug lives here, permanently buried). **D0 guard:** the
-   firmware announces its marker rate; if D0 shows no edges within one
-   repeat (`seconds_per_repeat`, checked in 1 s slices; #18: a window
-   longer than the first slice is legitimate, one longer than a repeat could
-   never yield 3 windows)
-   (constant 0 *or* 1) → abort with "check logic-port VCC" — a missing
-   logic VCC otherwise yields plausible
-   energy values with no phase attribution and no error.
-6. **Integrate** energy per phase between marker edges (D0 window, D1–D3
-   phases); cross-validate against the UART `win` cycle counts (observed
-   agreement 0.006 %) — the deviation is carried as a column and flagged
-   above a warning threshold.
-7. **Write** `results/` (§4), including full provenance in `meta.toml`.
-8. **Finally, unconditionally:** stop + drain sampling, PPK2 output off,
-   close UART — on success, exception, timeout kill, or Ctrl-C alike.
+**Structure.** One thread runs a state machine; two producer threads only fill
+queues: the UART reader (one stamp per completed line, `exclusive=True` port)
+and the PPK2 fetch thread (each raw read stamped and queued, nothing dropped,
+empty reads never decoded). Every wait — settle, openocd, boot-off pause —
+goes through one `pump()` that polls meter and UART every 20 ms, feeds the
+state machine and checks the cancel flag, so the meter is never starved for
+more than 0.5 s. openocd runs as a child process waited on inside `pump()` and
+killed when its time budget runs out.
+
+**`start = "uart"` (default):**
+
+1. **Preflight:** manifest, registry, backend health, and free disk space on
+   the job filesystem ≥ `max_duration_s · 0.55 MB + 100 MB` (fail fast with the
+   numbers). The rig-run start is the base of `timeout_s`.
+2. **Open devices:** resolve PPK2 and probe by VID/PID + serial + interface
+   number; open the PPK2 with **stop + drain first** (it keeps streaming after
+   killed jobs; a stale stream kills the next session with a decode error),
+   output off as the defined starting state. Drain the UART actively
+   (`reset_input_buffer()` is not enough — the CDC bridge buffers across jobs),
+   start the one UART reader of this job, start sampling.
+3. **Power & flash:** 3.3 V on → **1.0 s settle** → detect the chip with
+   openocd (`adapter serial <probe_serial>`), verify it against the registry
+   `dut` → flash (`program … verify reset exit`). Order is mandatory: SWD
+   without power, or too early after power-on, fails with misleading errors
+   (the DUT has no other supply). Each openocd call gets the budget
+   `min(60 s, remaining timeout_s)`; running out names the step ("timeout_s=60
+   exhausted during flash, attempt 2/3"). Step durations go into `meta.toml`
+   (`setup_s`).
+4. **Wait for start** until `timeout_s` is used up. Lines received before the
+   flash belong to the old image and are only logged; a banner counts only if
+   its `boot` line arrived after the flash began. The banner is validated on
+   each fresh `spec`: `chip` against the registry `dut`, `sys_clk` against the
+   nominal clock of that DUT (150 MHz RP2350, 125 MHz RP2040), `config`
+   against the manifest `config_id`, every signal in `signals=` against the
+   registry `logic_map`, an `err` record or an old-format spec line fails at
+   once. The manifest is a *claim* by the submitter; the banner is the flashed
+   firmware's *self-description* — both must agree, which turns three silent
+   errors loud (wrong .elf, stale firmware, wiring drift). Event rules
+   (`end` before `start`, `start` before `spec`, duplicates, look-alikes):
+   `INTERFACE.md` §3.1. No start in time → the job fails ("no measurement start
+   within timeout_s=…"), the UART log is kept.
+5. **Measure:** the start event is mapped to a sample index (time base below);
+   samples before it are discarded, from it on the span streams to the trace
+   files. `results/.measuring` and a provisional `meta.toml` are written. The
+   span ends at the earliest of: `!rig,end`; the sample count reaching
+   `max_duration_s · 100 kS/s` (sample-exact — counting samples, never
+   wall-clock time); a wall-clock backstop `max_duration_s + 2 s`
+   (`ended_by_wall_clock = true`: the stream lost samples; `rigctl check`
+   fails such a job). A meter that
+   delivers nothing for 1 s, or whose fetch thread died, is an error.
+6. **Drain and post:** keep pumping until the trace holds the end index (at
+   most 1 s, else clamp and record it), truncate there, read the UART 0.3 s
+   longer (phase `post`), stop sampling.
+7. **Cleanup, unconditionally and in this order:** stop the meter and close
+   both devices (PPK2 output off, ports closed, reader joined) before any slow
+   I/O; finalize the trace headers; close `uart.csv`; then the analysis
+   (streamed over the memory-mapped trace in blocks of 10⁷ samples; width
+   medians exact, energy medians exact up to 10⁷ pulses per signal, beyond
+   that from a log histogram and flagged `e_high_median_approx = yes`) and the
+   final `meta.toml`, written atomically. Each step runs on
+   its own; the first exception is the job's error, later ones are listed as
+   `cleanup_errors`. SIGTERM/SIGINT only set a cancel flag that `pump()` turns
+   into a clean stop at a safe point; during cleanup both are ignored, so a
+   second signal cannot cut the power-off or the meta write.
+
+**`start = "boot"`:** steps 1–3 as above, then a **pre-check**: the banner of
+the unmeasured post-flash run must arrive and validate within `timeout_s` (a
+wrong, silent or crashing image fails here without spending
+`max_duration_s`). Then power off, 0.2 s pause, power on: the span starts at
+the sample mapped from power-on, so the cold boot is measured. The measured
+boot's banner must validate within 5 s, `!rig,start` is ignored, `!rig,end`
+ends the span.
+
+**Time base.** The PPK2 samples at a fixed 100 kS/s without per-sample host
+time stamps. Every raw read k gives the cumulative sample count `N_k` and its
+monotonic stamp `t_k`; since every sample was acquired before it was read,
+`t_k − N_k · 10 µs` bounds the stream's start offset from above. The offset
+for an event is the minimum of these bounds over reads within ±2 s of it; the
+event's sample is `(t_event − transmission time of the line − offset) / 10 µs`.
+A cut whose sample has not arrived yet is pending until it has. Expected error
+of a UART cut: a few ms (probe CDC latency late, minimal PPK2 read latency
+early, read granularity, drift ≤ 0.2 ms) — to be confirmed on hardware by the
+selftest (`sync_start_error_ms = 50 − t_first_rise_ms`, `sync_end_error_ms =
+(duration_ms − t_last_fall_ms) − 50`, positive = cut late, tolerance ±20 ms). The
+`max_duration_s` end and all signal edges inside the span are sample-exact.
+`stream_gap_ms` (offset at the end minus offset at the start, signed) shows
+lost samples; `rigctl check` fails a job when `|stream_gap_ms|` exceeds
+`max(20 ms, 100 ppm · duration)`. Details: `INTERFACE.md` §6.
 
 ## 7. Multi-user model
 
@@ -283,42 +361,38 @@ hand.
 
 Three tiers; only one needs hardware:
 
-1. **Unit (pytest, runs on any host + CI):** manifest validation, claim
-   semantics (real renames in a tmpdir), registry parsing, UART parser vs.
-   garbage lines — and above all the **integration math against synthetic
-   golden traces**: constructed current arrays + digital bits with exactly
-   known per-phase energy, including edge cases (edge exactly on a sample
-   boundary, discarded warm-up window, missing samples). Each golden test is
-   held once against a deliberately broken integration (mutation check).
-2. **Fake-rig end-to-end (no hardware):** the device layer (`rig/devices.py`,
-   `rig/ppk2.py`) sits behind an interface; a `FakeRig` delivers
-   deterministic traces. The *complete* chain — `rigctl submit` → `rigd`
-   claims → `rig-run` → `done/` with `energy.csv` — runs as a CI integration
-   test, including failure paths (timeout kill, health fail → notify hook
-   fired).
+1. **Unit (pytest, runs on any host + CI):** manifest validation (new keys,
+   rejected old keys, bounds), claim semantics (real renames in a tmpdir),
+   registry parsing, the UART protocol table (control words exact, look-alikes
+   inert), per-line reader stamps, the PPK2 fetch path (empty reads never
+   decoded, a dead fetch thread raises), the offset estimator with synthetic
+   latency of both signs, pending cuts under delivery lag, trace header rewrite
+   and readability after a simulated kill, and the streaming channel analysis
+   against an in-memory reference on pulses that straddle block borders.
+2. **Fake-backend end-to-end (no hardware):** the device layer (`rig/devices.py`,
+   `rig/ppk2.py`) sits behind an interface; the fake meter has a sample clock
+   driven by monotonic time and delivers in blocks with a lag behind the UART,
+   so cuts are pending as on hardware. The *complete* chain — `rigctl submit`
+   → `rigd` claims → `rig-run` → `done/` with `channels.csv` — runs as a CI
+   integration test, for both end paths and every fake mode (`RIG_FAKE_MODE`:
+   no start, early start, end first, duplicate start, look-alikes, stale image,
+   partial lines, reboot, bad/old spec, silent boot, hardware failure, meter
+   stall, UART failure, hang, …), including watchdog stages, SIGTERM in each
+   state, the cleanup order, and rig free and unpowered after every end.
 3. **Hardware selftest as sentinel:** the `rig_selftest` firmware is the
-   canonical reference job: known phase durations (2000/2500/500 µs), known
-   energy bands. `rigctl selftest rig-a` checks a rig against these bands —
-   acceptance test after every rewiring (`wiring` bump) and drift watchdog
-   in one. Measured on the Pico 2 (rig-a at the time, rig-b since 2026-09-15)
-   through the daemon (2026-09-06, three runs of
-   10 repeats): phases exactly 2000.0/2500.0/500.0 µs, 10 intervals per
-   window, UART cross-check +0.004 %, E_step medians 309.8 / 310.6 / 310.6 µJ
-   with 0.045 / 0.037 / 0.021 % spread within a run (first run after
-   power-up reads ~0.25 % low). `SPREAD_TOL_PCT` is 0.1 %, the registry band
-   for that board `[305, 315]` µJ (±1.5 % around 310; 2026-09-01 hand runs gave
-   308.0 and 310.9). Every rig gets its own band from its first selftest.
-   The Pico (RP2040, rig-a) spreads 0.18–0.20 % between repeats with no
-   warm-up trend (2026-09-15, four runs of 10 repeats), so its entry sets
-   `selftest_spread_pct = 0.5`; the code default stays 0.1 %.
-   With the selftest firmware's per-iteration deadline (2026-09-15, needed so
-   the RP2040 keeps 2000/2500/500 µs) the Pico 2 measures 297–298 µJ per step
-   instead of 307–310, so rig-b's band is `[293, 303]` µJ.
-   RP2040 boards read about 1.5–1.7 % low on their first run after power-up
-   (rig-c 2026-09-15: 405.9 µJ cold, then 412.8 and 411.3 µJ), so their
-   bands span −2.5 % / +2 % around the warm median; the Pico 2 dips ~0.25 %.
-   Bands after the rebuild (2026-09-15): rig-a 404–422, rig-b 293–303,
-   rig-c 402–420, rig-d 300–311 µJ; the Pico 2 W reads 2.7 % above the Pico 2.
+   canonical reference job: `!rig,start`, 50 ms, 20 frames of 100 ms in which
+   all eight signals rise together and `signal n` falls after (n+1) ms, 50 ms,
+   `!rig,end`. `rigctl selftest <rig> --runs N` submits N such jobs pinned to
+   the rig and checks each (20 complete pulses per signal, widths within
+   ±max(1 %, 20 µs), common rise within 10 µs, signed UART-cut errors within
+   ±20 ms, `end_reason = "end"`, no clamp, stream gap in tolerance) and the
+   spread of the signal 7 frame energy across the jobs (≤
+   `selftest_spread_pct`, default 0.5 %), plus the registry band
+   `selftest_e_frame_uJ` once one is set. Acceptance test after every
+   rewiring (`wiring` bump) and drift watchdog in one. The bands of the
+   previous selftest firmware (per-step energies, measured 2026-09-06 and
+   2026-09-15) do not carry over and are in the git history; each rig gets its
+   new band from its first selftests.
 
 ## 9. Open items
 
@@ -342,12 +416,19 @@ Three tiers; only one needs hardware:
 5. Mail delivery path from the workstation — **sidestepped 2026-09-06**:
    notifications go through Telegram (`deploy/rig-telegram`); `rig-mail`
    stays as the alternative if a relay ever becomes available.
-6. Final `energy.csv` column layout — **pinned 2026-09-06** as schema 2
-   (spec docs/superpowers/specs/2026-09-06-benchmark-firmware-design.md §6.2).
+6. Hardware checks after v0.5.0 (spec §12): measured UART-cut accuracy on
+   RP2040 and RP2350 (into `INTERFACE.md`, `SYNC_TOL_MS` adjusted if needed);
+   own PPK2 fetch thread over ≥ 1 h (CPU load, `stream_gap_ms`); boot mode
+   (power cycle boots the new image, inrush visible); selftest bands and
+   spread per rig; a long span (disk throughput, analysis time vs.
+   `POST_FACTOR`); SIGTERM cancel leaves the PPK2 clean; installer upgrade on
+   the workstation.
 
 ## 10. Out of scope
 
-- The #419 benchmark firmware (lives in es-ude/OnDeviceTraining).
+- The firmware under test (built by the submitters against `INTERFACE.md`).
+- A host→DUT command channel; several spans per job; re-analysing results of
+  versions before v0.5.0.
 - Web dashboard / HTTP API — terminal via `rigctl` (later `squeue`) suffices.
 - Heartbeat timer — systemd `OnFailure` covers the realistic daemon-death case.
 - Hardening against malicious submitters (see §7).

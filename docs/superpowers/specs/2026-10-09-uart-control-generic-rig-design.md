@@ -89,11 +89,14 @@ timeout_s      = 60      # mandatory, int in (0, 3600]; rig-run start -> measure
 ```
 boot,<name>,chip=<rp2040|rp2350>,sys_clk_khz=<n>,dwt_cyccnt=<yes|no>[,<extra>]
 spec,config=<id>,signals=<n>|<n>|...[,<extra>]
-err,signals,<pin_d0|range|long>             instead of spec when the config is invalid
+err,signals,<pin_d0|long>                   instead of spec when the config is invalid
 !rig,start                                   request measurement start
 !rig,end                                     request measurement end
 ```
 
+- `err` reasons: `pin_d0` (outside 2..22) and `long` (`config_id` too long for the spec
+  line). There is no `range` reason: `signals` is an 8-bit mask, so an invalid signal number
+  cannot be expressed (amended 2026-10-09 with Task 10).
 - `signals=` lists the signals the firmware drives (`0|1|4`; `none` for a pure power
   capture). Names are never transmitted (the old name parser and its no-space pattern go
   away); the host names signal *n* `signal n`.
@@ -309,13 +312,15 @@ span stay sample-exact (10 µs); the cut only matters for span totals (energy, d
 
 **Measurement of the accuracy.** The selftest firmware raises its first edge exactly 50 ms
 after emitting `start` and emits `end` exactly 50 ms after its last edge; the selftest check
-derives `sync_start_error_ms` and `sync_end_error_ms` (signed) from `channels.csv` and fails
-beyond ±`SYNC_TOL_MS = 20`. Users who need a sample-exact span drive one of their own signals
+derives `sync_start_error_ms = 50 − t_first_rise_ms` and `sync_end_error_ms = (duration_ms −
+t_last_fall_ms) − 50` (signed, positive = cut late) from `channels.csv` and fails beyond
+±`SYNC_TOL_MS = 20`. Users who need a sample-exact span drive one of their own signals
 at start/end and evaluate its edges (documented, no reserved signal).
 
 **Stream continuity.** Lost samples (USB) raise the offset estimate. meta records
-`stream_gap_ms = o_end − o_start` (signed) and the envelope spread; `rigctl check` flags
-`stream_gap_ms > max(20 ms, 100 ppm · duration)`. This cannot resolve gaps below a few ms; the
+`stream_gap_ms = o_end − o_start` (signed) and the envelope spread; `rigctl check` fails on
+`|stream_gap_ms| > max(20 ms, 100 ppm · duration)` (a large negative value is no less suspect)
+and on `ended_by_wall_clock = true`. This cannot resolve gaps below a few ms; the
 statement is documented.
 
 ## 7. Device interfaces (`rig/backends.py`)
@@ -426,8 +431,8 @@ action = "start"
 ## 9. rigctl, rig-analyze, selftest, registry, hand tools
 
 - `rigctl check <job>`: generic verdict — required files present; `end_reason ∈ {end,
-  max_duration}`; `job_status = ok`; no cut clamp; `stream_gap_ms` within tolerance; channels.csv
-  schema 2. Notes (not failures): driven-but-quiet signals, ignored events, reboots. A meta
+  max_duration}`; `job_status = ok`; not `ended_by_wall_clock`; no cut clamp; `|stream_gap_ms|`
+  within tolerance; channels.csv schema 2. Notes (not failures): driven-but-quiet signals, ignored events, reboots. A meta
   without `end_reason` → "result from an earlier rig version; not checkable"; `incomplete` →
   "incomplete (process killed); trace readable up to N samples".
 - `rig-analyze <job>`: recomputes channels.csv from the stored trace (generic, no `--profile`).

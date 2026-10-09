@@ -1,6 +1,8 @@
-# rig-remote: client script for the odt-energy-rig queue
+# rig-remote: client script for the hil-energy-rig queue
 
-Date: 2026-10-07 · Target repo: `odt-energy-rig` (default branch `master`, v0.3.0 at time of writing)
+> Names and paths updated to the 0.5.0 naming on 2026-10-09 (spec `docs/superpowers/specs/2026-10-09-uart-control-generic-rig-design.md` §11.3); otherwise this document is historical.
+
+Date: 2026-10-07 · Target repo: `hil-energy-rig` (default branch `master`, v0.3.0 at time of writing)
 
 ## 1. Purpose
 
@@ -9,8 +11,8 @@ commands by hand (`deploy/INSTALL.md`):
 
 ```sh
 rsync -a bundle/ ws:/srv/rig/spool/staging/$USER/bundle/
-ssh ws /opt/odt-energy-rig/.venv/bin/rigctl submit /srv/rig/spool/staging/$USER/bundle
-ssh ws /opt/odt-energy-rig/.venv/bin/rigctl status <job-id>
+ssh ws /opt/hil-energy-rig/.venv/bin/rigctl submit /srv/rig/spool/staging/$USER/bundle
+ssh ws /opt/hil-energy-rig/.venv/bin/rigctl status <job-id>
 rsync -a ws:/srv/rig/spool/done/<job-id>/results/ ./results/
 ```
 
@@ -48,10 +50,10 @@ copyable env file that is never committed.
 - Job states: `queued`, `running`, `done`, `failed`. `rigctl status <job>` prints
   `<state> <job_id> <rig_id> <submitter>` on line 1 and `path:      <dir>` on line 2;
   failed jobs also get an `error:` line.
-- `ssh host cmd` runs a non-login shell; `/etc/profile.d/odt-rig.sh` is not sourced, so the
+- `ssh host cmd` runs a non-login shell; `/etc/profile.d/hil-energy-rig.sh` is not sourced, so the
   absolute `rigctl` path is needed.
 - `rigctl` reads its config from `--config` or `$RIG_CONFIG` (default
-  `/etc/odt-rig/rigd.toml`) — used by the tests.
+  `/etc/hil-energy-rig/rigd.toml`) — used by the tests.
 
 ## 3. Files
 
@@ -133,7 +135,7 @@ and `run` as described above.
 `client/rig.env.example`:
 
 ```sh
-# Copy to ~/.config/odt-rig/rig.env (or ./rig.env) and fill in.
+# Copy to ~/.config/hil-energy-rig/rig.env (or ./rig.env) and fill in.
 # Format: KEY=VALUE, one per line. No inline comments. Quotes optional, never expanded.
 
 # IP or hostname of the rig workstation, or an alias from your ~/.ssh/config.
@@ -146,12 +148,12 @@ RIG_USER=
 # RIG_SSH_PORT=
 # Private key to use; empty = ssh default / agent.
 # RIG_SSH_KEY=
-# RIG_RIGCTL=/opt/odt-energy-rig/.venv/bin/rigctl
+# RIG_RIGCTL=/opt/hil-energy-rig/.venv/bin/rigctl
 # RIG_SPOOL=/srv/rig/spool
 ```
 
 **Lookup order** (first existing file wins): `-e ENVFILE` → `$RIG_ENV_FILE` → `./rig.env` →
-`~/.config/odt-rig/rig.env` (respecting `$XDG_CONFIG_HOME` if set). An explicitly given
+`~/.config/hil-energy-rig/rig.env` (respecting `$XDG_CONFIG_HOME` if set). An explicitly given
 file (`-e` / `$RIG_ENV_FILE`) that does not exist is an error, not a fall-through. If none
 is found: error listing the paths tried plus the `cp client/rig.env.example …` command.
 
@@ -211,7 +213,7 @@ is found: error listing the paths tried plus the `cp client/rig.env.example …`
    - Typical workflow: `run`, then the same with the individual steps.
    - Command reference (each command, args, exit codes).
    - Troubleshooting: connect timeout (VPN), `Permission denied (publickey)`,
-     `submit refused: …` (manifest/registry; link to INTERFACE-419.md), `check FAILED`
+     `submit refused: …` (manifest/registry; link to INTERFACE.md), `check FAILED`
      (what to look at in the fetched results), `invalid submitter name`.
 3. Pointers in root `README.md`, `deploy/INSTALL.md`, `docs/DESIGN.md` §2 (see §3).
 

@@ -1,5 +1,7 @@
 # rig-remote Client Implementation Plan
 
+> Names and paths updated to the 0.5.0 naming on 2026-10-09 (spec `docs/superpowers/specs/2026-10-09-uart-control-generic-rig-design.md` §11.3); otherwise this document is historical.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A bash client `client/rig-remote` that lets submitters use the rig queue from their own Linux/macOS machine (doctor, submit, status/check/cancel/list, wait, fetch, run), with the workstation address kept in an uncommitted env file and never printed.
@@ -12,7 +14,7 @@
 
 ## Global Constraints
 
-- Repo: `~/work/odt-energy-rig`, branch `feat/rig-remote-client`. Plain git (no jj). Do not push. Commit messages in English, ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Repo: the local checkout, branch `feat/rig-remote-client`. Plain git (no jj). Do not push. Commit messages in English, ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - All text — docs, `help`, messages, comments — is English.
 - bash 3.2 subset: no associative arrays, `mapfile`/`readarray`, `${v,,}`/`${v^^}`, `declare -n`, `|&`, `;&`, negative array indices. No GNU-only tools: no `readlink -f`, `sed -i`, `getopt`, `timeout`, `date -d`, `grep -P`.
 - rsync is only ever called as `rsync -a -e "$RSYNC_E" SRC DST` — no `--mkpath`, `--info`, `--protect-args`.
@@ -236,7 +238,7 @@ def test_lookup_order(world):
     a, b = world.tmp / "a.env", world.tmp / "b.env"
     for p in (a, b):
         p.write_text(world.env_file.read_text())
-    cfg = world.home / ".config" / "odt-rig"
+    cfg = world.home / ".config" / "hil-energy-rig"
     cfg.mkdir(parents=True)
     (cfg / "rig.env").write_text(world.env_file.read_text())
     cwd = world.tmp / "cwd"
@@ -252,10 +254,10 @@ def test_lookup_order(world):
     r = run(world, "doctor", env_file=False)
     assert f"env file: {cfg / 'rig.env'}" in r.stdout
     xdg = world.tmp / "xdg"
-    (xdg / "odt-rig").mkdir(parents=True)
-    (xdg / "odt-rig" / "rig.env").write_text(world.env_file.read_text())
+    (xdg / "hil-energy-rig").mkdir(parents=True)
+    (xdg / "hil-energy-rig" / "rig.env").write_text(world.env_file.read_text())
     r = run(world, "doctor", env_file=False, extra_env={"XDG_CONFIG_HOME": str(xdg)})
-    assert f"env file: {xdg / 'odt-rig' / 'rig.env'}" in r.stdout
+    assert f"env file: {xdg / 'hil-energy-rig' / 'rig.env'}" in r.stdout
 
 
 def test_explicit_missing_env_file_is_an_error(world):
@@ -375,7 +377,7 @@ def test_shellcheck_clean():
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `cd ~/work/odt-energy-rig && uv run pytest tests/test_rig_remote.py -q`
+Run: `uv run pytest tests/test_rig_remote.py -q`
 Expected: every test FAILs or errors (script does not exist; `bash: .../client/rig-remote: No such file or directory`), `test_shellcheck_clean` fails or skips.
 
 - [ ] **Step 3: Write the script skeleton**
@@ -384,7 +386,7 @@ Create `client/rig-remote` and `chmod +x client/rig-remote`:
 
 ```bash
 #!/usr/bin/env bash
-# rig-remote -- use the odt-energy-rig queue from your own machine.
+# rig-remote -- use the hil-energy-rig queue from your own machine.
 #
 # Wraps the rsync + `ssh <workstation> rigctl ...` workflow of deploy/INSTALL.md.
 # The workstation's address lives in an env file that is never committed
@@ -432,7 +434,7 @@ commands:
   help                         this text
 
 env file (first match wins; KEY=VALUE lines, read but never sourced):
-  -e ENVFILE, $RIG_ENV_FILE, ./rig.env, ${XDG_CONFIG_HOME:-~/.config}/odt-rig/rig.env
+  -e ENVFILE, $RIG_ENV_FILE, ./rig.env, ${XDG_CONFIG_HOME:-~/.config}/hil-energy-rig/rig.env
   template: client/rig.env.example
 
 exit codes: 0 ok; 1 job or check failed, timeout, workstation unreachable;
@@ -446,7 +448,7 @@ EOF
 # (-e or $RIG_ENV_FILE) must exist; it never falls through to the defaults.
 find_env_file() {
     local explicit=${1:-${RIG_ENV_FILE:-}}
-    local user_file=${XDG_CONFIG_HOME:-$HOME/.config}/odt-rig/rig.env
+    local user_file=${XDG_CONFIG_HOME:-$HOME/.config}/hil-energy-rig/rig.env
     if [ -n "$explicit" ]; then
         [ -f "$explicit" ] || die "env file not found: $explicit"
         echo "$explicit"
@@ -500,7 +502,7 @@ validate_env() {
     local file=$1
     RIG_SSH_PORT=${RIG_SSH_PORT:-}
     RIG_SSH_KEY=${RIG_SSH_KEY:-}
-    RIG_RIGCTL=${RIG_RIGCTL:-/opt/odt-energy-rig/.venv/bin/rigctl}
+    RIG_RIGCTL=${RIG_RIGCTL:-/opt/hil-energy-rig/.venv/bin/rigctl}
     RIG_SPOOL=${RIG_SPOOL:-/srv/rig/spool}
     [ -n "${RIG_HOST:-}" ] || die "$file: RIG_HOST is not set"
     [ -n "${RIG_USER:-}" ] || die "$file: RIG_USER is not set"
@@ -646,7 +648,7 @@ main "$@"
 Create `client/rig.env.example`:
 
 ```sh
-# rig-remote settings. Copy this file to ~/.config/odt-rig/rig.env (or to
+# rig-remote settings. Copy this file to ~/.config/hil-energy-rig/rig.env (or to
 # ./rig.env in the directory you run rig-remote from) and fill in the values.
 # Never commit the filled-in copy: rig.env is in .gitignore.
 #
@@ -664,7 +666,7 @@ RIG_USER=
 # Private key to log in with; empty = ssh's default / your ssh agent. ~/ works.
 # RIG_SSH_KEY=
 # rigctl on the workstation.
-# RIG_RIGCTL=/opt/odt-energy-rig/.venv/bin/rigctl
+# RIG_RIGCTL=/opt/hil-energy-rig/.venv/bin/rigctl
 # Spool root on the workstation.
 # RIG_SPOOL=/srv/rig/spool
 ```
@@ -679,7 +681,7 @@ rig.env
 
 - [ ] **Step 4: Run the tests**
 
-Run: `cd ~/work/odt-energy-rig && uv run pytest tests/test_rig_remote.py -q`
+Run: `uv run pytest tests/test_rig_remote.py -q`
 Expected: all PASS (`test_shellcheck_clean` SKIPPED on a machine without shellcheck). On macOS this ran under `/bin/bash` 3.2.
 
 - [ ] **Step 5: Run the whole suite**
@@ -977,7 +979,7 @@ Add above `main()`:
 submit_bundle() {
     local dir=$1 name stage job rc=0
     [ -d "$dir" ] || die "not a directory: $dir"
-    [ -f "$dir/manifest.toml" ] || die "$dir has no manifest.toml - not a rig bundle (see INTERFACE-419.md)"
+    [ -f "$dir/manifest.toml" ] || die "$dir has no manifest.toml - not a rig bundle (see INTERFACE.md)"
     [ ! -e "$dir/job.toml" ] || die "$dir contains job.toml (left by an earlier submit) - remove it first"
     name=$(CDPATH='' cd "$dir" && basename "$PWD")
     [[ $name =~ $NAME_RE ]] || die "bundle directory name '$name' may only contain A-Z a-z 0-9 . _ -"
@@ -1558,8 +1560,8 @@ about secrecy.
 1. Copy the env-file template to your user config:
 
    ```sh
-   mkdir -p ~/.config/odt-rig
-   cp client/rig.env.example ~/.config/odt-rig/rig.env
+   mkdir -p ~/.config/hil-energy-rig
+   cp client/rig.env.example ~/.config/hil-energy-rig/rig.env
    ```
 
 2. Fill in the two required values (ask a rig admin for the address):
@@ -1586,7 +1588,7 @@ First match wins:
 1. `-e ENVFILE` on the command line
 2. `$RIG_ENV_FILE`
 3. `./rig.env` in the current directory
-4. `${XDG_CONFIG_HOME:-~/.config}/odt-rig/rig.env`
+4. `${XDG_CONFIG_HOME:-~/.config}/hil-energy-rig/rig.env`
 
 A file named with `-e` or `$RIG_ENV_FILE` must exist — it never silently falls
 back to the others. `RIG_*` variables in your shell do not override the file.
@@ -1606,13 +1608,13 @@ keys (typos) and duplicate keys are errors too.
 | `RIG_USER` | yes | — | your login there; also your staging directory name |
 | `RIG_SSH_PORT` | no | ssh's / your alias's | SSH port |
 | `RIG_SSH_KEY` | no | ssh's default / agent | private key file |
-| `RIG_RIGCTL` | no | `/opt/odt-energy-rig/.venv/bin/rigctl` | rigctl on the workstation |
+| `RIG_RIGCTL` | no | `/opt/hil-energy-rig/.venv/bin/rigctl` | rigctl on the workstation |
 | `RIG_SPOOL` | no | `/srv/rig/spool` | spool root on the workstation |
 
 ## Typical workflow
 
 Build your bundle (a directory with `manifest.toml` and the `.elf`, see
-`INTERFACE-419.md`), then:
+`INTERFACE.md`), then:
 
 ```sh
 rig-remote run path/to/my_bundle
@@ -1667,7 +1669,7 @@ key is not authorized there. Test by hand: `ssh <user>@<host> true`.
 **`hint: unknown host key`** — connect once by hand with `ssh` and accept the key.
 
 **`submit refused: …`** — rigctl rejected the bundle: the manifest does not match
-`INTERFACE-419.md` or names a DUT no rig has. The upload stays in your staging
+`INTERFACE.md` or names a DUT no rig has. The upload stays in your staging
 directory; it is harmless and reused by nothing.
 
 **`invalid submitter name`** / **`RIG_USER … is not a valid rig submitter name`**
@@ -1804,6 +1806,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 Not part of any task, and in this order:
 
-1. **Real-workstation smoke test (blocks any "done" claim).** The test harness proves the script's logic, not that it works against the rig: the fake ssh drops every `-o` option, so `ControlMaster`/`ControlPersist` inside `$( )`, `~` in `ControlPath`, password and host-key prompts, a remote shell rc file that prints to stdout (would break `state=${out%% *}`), and openrsync ↔ remote GNU rsync negotiation are never exercised. On uni network / VPN, with a real `~/.config/odt-rig/rig.env`: `rig-remote doctor`, then `submit` → `wait` → `check` → `fetch` one real bundle (e.g. `har_float32` from OnDeviceTraining-base-project's `scripts/build-har-bundles.sh`), then the same via `run`. Needs the user (VPN, rig time); record the outcome.
+1. **Real-workstation smoke test (blocks any "done" claim).** The test harness proves the script's logic, not that it works against the rig: the fake ssh drops every `-o` option, so `ControlMaster`/`ControlPersist` inside `$( )`, `~` in `ControlPath`, password and host-key prompts, a remote shell rc file that prints to stdout (would break `state=${out%% *}`), and openrsync ↔ remote GNU rsync negotiation are never exercised. On uni network / VPN, with a real `~/.config/hil-energy-rig/rig.env`: `rig-remote doctor`, then `submit` → `wait` → `check` → `fetch` one real bundle (e.g. a bundle built by the benchmark project), then the same via `run`. Needs the user (VPN, rig time); record the outcome.
 2. Per the user's global rules: run `/adversarial-review` on the branch diff (`master...feat/rig-remote-client`) and triage every finding before proposing a PR or merge.
 3. Do not push; the user decides when (a push to `master` creates the v0.4.0 release).

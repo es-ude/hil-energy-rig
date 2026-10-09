@@ -88,28 +88,32 @@ Zwei Anmerkungen dazu:
   offiziell nicht dokumentiert. Deshalb: erst verkabeln, dann Spannung an --
   nie umgekehrt.
 
-## 4. Marker -- GP2..GP9 an PPK2 Logic Port D0..D7
+## 4. Signale -- GP2..GP9 an PPK2 Logic Port D0..D7
 
-| Pico          | PPK2 Logic Port | Bedeutung (rig_marker-Default)  |
+| Pico          | PPK2 Logic Port | Signal                          |
 |---------------|-----------------|---------------------------------|
-| Pin 4  = GP2  | D0              | window                          |
-| Pin 5  = GP3  | D1              | forward                         |
-| Pin 6  = GP4  | D2              | backward                        |
-| Pin 7  = GP5  | D3              | optim                           |
+| Pin 4  = GP2  | D0              | signal 0                        |
+| Pin 5  = GP3  | D1              | signal 1                        |
+| Pin 6  = GP4  | D2              | signal 2                        |
+| Pin 7  = GP5  | D3              | signal 3                        |
 | Pin 8  = GND  | --              | Masse, NICHT D4 -- nicht mitzaehlen |
-| Pin 9  = GP6  | D4              | frei (Selbsttest: s4)           |
-| Pin 10 = GP7  | D5              | frei (Selbsttest: s5)           |
-| Pin 11 = GP8  | D6              | frei (Selbsttest: s6)           |
-| Pin 12 = GP9  | D7              | frei (Selbsttest: s7)           |
+| Pin 9  = GP6  | D4              | signal 4                        |
+| Pin 10 = GP7  | D5              | signal 5                        |
+| Pin 11 = GP8  | D6              | signal 6                        |
+| Pin 12 = GP9  | D7              | signal 7                        |
 | Pin 3  = GND  | GND             |                                 |
 | Pin 36 = 3V3  | VCC             |                                 |
 
+`signal n` liegt auf GPIO `pin_d0 + n` (`rig_marker`-Default `pin_d0 = 2`)
+und am PPK2-Eingang Dn; die Namen vergibt der Host, die Firmware legt nur
+fest, welche Signale sie treibt und was sie bedeuten (`INTERFACE.md` §1).
+Die Registry haelt die Zuordnung je Rig in `logic_map` (`d0 = "GP2"` ...).
+
 Seit dem 2026-09-15 sind alle vier Rigs so verdrahtet (Registry `wiring = 1`).
-Abnahme: `rigctl selftest <rig>` prueft in einem Lauf alle acht Kanaele;
-D4..D7 tragen je eine eigene Pulsbreite (1/2/3/4 ms) mit gemeinsamer
-Flanke, ein vertauschter oder toter Draht faellt auf (seit v0.3.0; davor
-getrennt mit `--hi`). Die Spalte "Bedeutung" ist die Default-Belegung von
-`rig_marker`; die Firmware kann jede Rolle auf jeden Kanal legen.
+Abnahme: `rigctl selftest <rig> --runs 5` prueft alle acht Signale: sie
+steigen mit einer gemeinsamen Flanke, `signal n` faellt nach (n+1) ms --
+jeder Draht hat seine eigene Pulsbreite, ein vertauschter oder toter Draht
+faellt auf.
 
 Die Pin-Reihenfolge am Logic-Port steht im Siebdruck direkt neben dem
 Stecker auf dem PPK2 -- vor dem Stecken ablesen.
@@ -118,7 +122,8 @@ Stecker auf dem PPK2 -- vor dem Stecken ablesen.
 ohne sie liest D0 eine feste 1, und zwar auch dann, wenn das DUT komplett
 spannungslos ist und GP2 garantiert auf 0 V liegt. Der VCC-Pin setzt die
 Pegelreferenz der Eingangsstufe; ohne ihn folgt der Kanal dem Pin nicht.
-Mit Bruecke: 50,3 % High-Anteil bei 10 Hz, wie von der Firmware ausgegeben.
+Mit Bruecke: 50,3 % High-Anteil bei 10 Hz, wie von der Firmware ausgegeben
+(damalige Selbsttest-Firmware).
 
 VCC des Logic-Ports und VOUT des Source Meters liegen beide auf Pin 36 --
 das ist kein Konflikt, sondern derselbe elektrische Knoten. VCC ist ein
@@ -158,7 +163,8 @@ normale Ruhezustand des Chips. GP2..GP9 sind auf allen vier Boards frei.
 4. `uv run python flash.py --probe-serial <probe> --ppk2-serial <ppk2> --power firmware/build-<dut>/rig_selftest.elf` -> Gate 6c (Build je DUT, README "Firmware bauen")
 5. `uv run python uart_collect.py --probe-serial <probe> --ppk2-serial <ppk2> --power` -> Gate 6d
 6. `uv run python smoke_ppk2.py --ppk2-serial <ppk2> --power-on --logic --seconds 3` -> Gate 6e
-7. `rigctl selftest <rig>` -> Abnahme aller acht Kanaele D0..D7
+7. `rigctl selftest <rig> --runs 5` -> Abnahme aller acht Signale (signal 0..7 an D0..D7)
+   und der Genauigkeit des UART-Schnitts
 
 Der Pico muss beim Flashen vom PPK2 versorgt sein -- ohne 3,3 V antwortet
 das DUT nicht auf SWD.
