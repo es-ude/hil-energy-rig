@@ -13,6 +13,26 @@ def test_pyproject_version_matches_package():
     assert pyproject["project"]["version"] == rig.__version__
 
 
+def test_distribution_name_and_description():
+    import tomllib
+    from pathlib import Path
+    project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())["project"]
+    assert project["name"] == "hil-energy-rig"
+    assert project["description"] == ("Host-side spooler and executor for a hardware-in-the-loop "
+                                      "energy and latency rig")
+
+
+def test_uv_lock_matches_pyproject():
+    # A forgotten `uv lock` after a rename or version bump leaves the old entry here.
+    import tomllib
+    from pathlib import Path
+    root = Path(__file__).parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
+    lock = tomllib.loads((root / "uv.lock").read_text())
+    own = [p for p in lock["package"] if p.get("source") == {"editable": "."}]
+    assert [(p["name"], p["version"]) for p in own] == [(project["name"], project["version"])]
+
+
 # -- rig/version.py: what `rigctl version` prints ---------------------------
 
 def _install(tmp_path, elfs=(), stamps=None):

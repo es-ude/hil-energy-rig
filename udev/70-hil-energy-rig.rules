@@ -1,14 +1,13 @@
-# Energie-Messrig OnDeviceTraining -- Geraetezugriff fuer den rigd-Dienst.
+# hil-energy-rig -- Geraetezugriff fuer den rigd-Dienst.
 #
-# Installation (root):
+# Installation (root; deploy/install.sh erledigt das):
 #   sudo groupadd -f rig
-#   sudo rm -f /etc/udev/rules.d/60-odt-rig.rules      # Vorgaengerdatei
-#   sudo install -m 644 udev/70-odt-rig.rules /etc/udev/rules.d/70-odt-rig.rules
+#   sudo install -m 644 udev/70-hil-energy-rig.rules /etc/udev/rules.d/70-hil-energy-rig.rules
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
 #
 # Die 70 im Namen ist Pflicht, nicht Geschmack: udev sortiert die Regeldateien
 # ueber alle Verzeichnisse hinweg nach Basename, und ID_USB_INTERFACE_NUM wird
-# erst in /usr/lib/udev/rules.d/60-serial.rules gesetzt. Als 60-odt-rig.rules
+# erst in /usr/lib/udev/rules.d/60-serial.rules gesetzt. Als 60-hil-energy-rig.rules
 # liefe diese Datei davor, die beiden ENV-Tests unten waeren leer und der
 # Messport des PPK2 bekaeme weder GROUP noch Symlink.
 #

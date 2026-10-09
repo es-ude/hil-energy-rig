@@ -10,7 +10,7 @@
 # RIG_VC_INSTALLED (version without v), RIG_VC_HOOK (notify hook command line).
 set -euo pipefail
 
-ENV_FILE=${RIG_VC_ENV:-/etc/odt-rig/install.env}
+ENV_FILE=${RIG_VC_ENV:-/etc/hil-energy-rig/install.env}
 STATE=${RIG_VC_STATE:-/srv/rig/version-check.toml}
 
 if [ -z "${RIG_VC_ENV:-}" ] && [ "$(id -u)" -ne 0 ]; then

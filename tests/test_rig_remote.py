@@ -28,6 +28,10 @@ SCRIPT = ROOT / "client" / "rig-remote"
 BASH = os.environ.get("RIG_TEST_BASH") or ("/bin/bash" if os.path.exists("/bin/bash") else "bash")
 HOST = "203.0.113.77"           # TEST-NET-3; must never appear in the script's output
 USER = pwd.getpwuid(os.getuid()).pw_name
+NEW_CONF_DIR = "hil-energy-rig"
+NEW_RIGCTL = "/opt/hil-energy-rig/.venv/bin/rigctl"
+# Names before v0.5.0, read from the script: they live in its migration code only.
+OLD = dict(re.findall(r"^(OLD_[A-Z_]+)=(\S+)$", SCRIPT.read_text(), re.M))
 
 FAKE_SSH = r"""#!/bin/sh
 # Fake ssh: log argv (one line per call, each argument in [...] so an argument
@@ -131,6 +135,7 @@ def test_help_needs_no_env_file(world):
     r = run(world, "help", env_file=False)
     assert r.returncode == 0
     assert "usage: rig-remote" in r.stdout and "rig.env.example" in r.stdout
+    assert f"~/.config}}/{NEW_CONF_DIR}/rig.env" in r.stdout
 
 
 def test_unknown_command_and_option(world):
@@ -145,7 +150,7 @@ def test_lookup_order(world):
     a, b = world.tmp / "a.env", world.tmp / "b.env"
     for p in (a, b):
         p.write_text(world.env_file.read_text())
-    cfg = world.home / ".config" / "odt-rig"
+    cfg = world.home / ".config" / NEW_CONF_DIR
     cfg.mkdir(parents=True)
     (cfg / "rig.env").write_text(world.env_file.read_text())
     cwd = world.tmp / "cwd"
@@ -161,10 +166,40 @@ def test_lookup_order(world):
     r = run(world, "doctor", env_file=False)
     assert f"env file: {cfg / 'rig.env'}" in r.stdout
     xdg = world.tmp / "xdg"
-    (xdg / "odt-rig").mkdir(parents=True)
-    (xdg / "odt-rig" / "rig.env").write_text(world.env_file.read_text())
+    (xdg / NEW_CONF_DIR).mkdir(parents=True)
+    (xdg / NEW_CONF_DIR / "rig.env").write_text(world.env_file.read_text())
     r = run(world, "doctor", env_file=False, extra_env={"XDG_CONFIG_HOME": str(xdg)})
-    assert f"env file: {xdg / 'odt-rig' / 'rig.env'}" in r.stdout
+    assert f"env file: {xdg / NEW_CONF_DIR / 'rig.env'}" in r.stdout
+
+
+def test_old_names_are_known():
+    assert OLD.keys() == {"OLD_CONF_DIR", "OLD_DEST"}
+    assert OLD["OLD_CONF_DIR"] != NEW_CONF_DIR and not NEW_RIGCTL.startswith(OLD["OLD_DEST"] + "/")
+
+
+@pytest.mark.parametrize("xdg", [False, True])
+def test_old_env_file_stops_with_a_move_hint(world, xdg):
+    base = world.tmp / "xdg" if xdg else world.home / ".config"
+    old, new = base / OLD["OLD_CONF_DIR"] / "rig.env", base / NEW_CONF_DIR / "rig.env"
+    old.parent.mkdir(parents=True)
+    old.write_text(world.env_file.read_text())
+    r = run(world, "doctor", env_file=False, extra_env={"XDG_CONFIG_HOME": str(base)} if xdg else None)
+    assert r.returncode == 2
+    assert f"found old env file at {old}; move it:" in r.stderr
+    assert f'mkdir -p "{new.parent}" && mv "{old}" "{new}"' in r.stderr
+    assert ssh_calls(world) == []                      # no silent fallback
+    assert not new.exists()                            # nothing moved for the user
+
+
+def test_old_env_file_is_ignored_once_the_new_one_exists(world):
+    base = world.home / ".config"
+    for d in (OLD["OLD_CONF_DIR"], NEW_CONF_DIR):
+        (base / d).mkdir(parents=True)
+        (base / d / "rig.env").write_text(world.env_file.read_text())
+    r = run(world, "doctor", env_file=False)
+    assert r.returncode == 0, r.stderr
+    assert f"env file: {base / NEW_CONF_DIR / 'rig.env'}" in r.stdout
+    assert "old env file" not in r.stderr
 
 
 def test_explicit_missing_env_file_is_an_error(world):
@@ -179,6 +214,7 @@ def test_no_env_file_found(world):
     r = run(world, "doctor", env_file=False)
     assert r.returncode == 2
     assert "rig.env.example" in r.stderr and "./rig.env" in r.stderr
+    assert f"{NEW_CONF_DIR}/rig.env" in r.stderr
 
 
 # --- env file parsing and validation --------------------------------------------
@@ -299,6 +335,26 @@ def test_doctor_unreachable(world):
     assert r.returncode == 1
     assert "<rig-host>" in r.stderr and "VPN" in r.stderr
     assert "ssh:      FAIL" in r.stdout
+
+
+def test_default_rigctl_is_the_new_install_path(world):
+    world.env_file.write_text(f"RIG_HOST={HOST}\nRIG_USER={USER}\nRIG_SPOOL={world.spool.root}\n")
+    r = run(world, "doctor")
+    assert any(NEW_RIGCTL in argv for argv in ssh_calls(world))
+    if not os.path.exists(NEW_RIGCTL):                 # not on the workstation itself
+        assert r.returncode == 1
+        assert f"rigctl:   FAIL - {NEW_RIGCTL} did not run" in r.stdout
+
+
+def test_doctor_fails_on_the_old_rigctl_path(world):
+    old = f"{OLD['OLD_DEST']}/.venv/bin/rigctl"
+    world.env_file.write_text(f"RIG_HOST={HOST}\nRIG_USER={USER}\nRIG_RIGCTL={old}\n"
+                              f"RIG_SPOOL={world.spool.root}\n")
+    r = run(world, "doctor")
+    assert r.returncode == 1
+    assert f"rigctl:   FAIL - RIG_RIGCTL={old} is the install path before v0.5.0" in r.stdout
+    assert f"set RIG_RIGCTL={NEW_RIGCTL} in {world.env_file}" in r.stdout
+    assert ssh_calls(world) == []                      # checked before any connection
 
 
 def test_doctor_missing_staging_dir(world):

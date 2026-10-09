@@ -3,6 +3,7 @@ import sys
 
 import pytest
 
+from rig import config
 from rig.config import ConfigError, load_config, parse_config
 
 TEXT = '''
@@ -74,3 +75,22 @@ def test_trace_retention_default_and_override():
     assert parse_config(TEXT + "\ntrace_retention_days = 0\n").trace_retention_days == 0.0
     with pytest.raises(ConfigError, match="trace_retention_days"):
         parse_config(TEXT + "\ntrace_retention_days = -1\n")
+
+
+def test_default_config_path():
+    assert config.DEFAULT_CONFIG == "/etc/hil-energy-rig/rigd.toml"
+
+
+def test_load_without_env_uses_the_default(tmp_path, monkeypatch):
+    p = tmp_path / "rigd.toml"
+    p.write_text(TEXT)
+    monkeypatch.delenv("RIG_CONFIG", raising=False)
+    monkeypatch.setattr(config, "DEFAULT_CONFIG", str(p))
+    assert load_config().poll_s == 0.5
+
+
+def test_missing_default_names_the_path(tmp_path, monkeypatch):
+    monkeypatch.delenv("RIG_CONFIG", raising=False)
+    monkeypatch.setattr(config, "DEFAULT_CONFIG", str(tmp_path / "nope.toml"))
+    with pytest.raises(ConfigError, match="nope.toml"):
+        load_config()

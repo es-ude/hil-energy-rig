@@ -7,7 +7,7 @@ import pathlib
 import sys
 import tomllib
 
-DEFAULT_CONFIG = "/etc/odt-rig/rigd.toml"
+DEFAULT_CONFIG = "/etc/hil-energy-rig/rigd.toml"
 
 
 class ConfigError(ValueError):
