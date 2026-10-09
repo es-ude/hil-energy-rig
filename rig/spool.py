@@ -27,7 +27,13 @@ STATES = ("queued", "running", "done", "failed")
 JOB_FILE = "job.toml"
 ERROR_FILE = "error.txt"
 CANCEL_FILE = "cancel.request"
-TRACE_GLOB = "results/trace_*.npz"
+#: Raw traces, pruned by retention: the .npy span files (spec 2026-10-09 §8) and the
+#: per-repeat .npz files of results written before 0.5.0, which still sit in done/.
+TRACE_GLOBS = ("results/trace_*.npy", "results/trace_*.npz")
+#: Written by rig-run when the measurement starts (spec §5.4; t_mono, t_wall,
+#: max_duration_s). rigd reads only its mtime (watchdog stage 2): rig-run's t_mono
+#: is another process's clock. rig/run.py imports this, so both use one path.
+MEASURING_MARKER = "results/.measuring"
 
 
 class SpoolError(RuntimeError):
@@ -240,20 +246,21 @@ class Spool:
     def prune_traces(self, max_age_s: float, now: float | None = None) -> int:
         """Delete raw PPK2 traces older than max_age_s from done/ and failed/.
 
-        The trace is the only thing that grows (some hundred MB per day at
-        100 kS/s); energy.csv, meta.toml, uart.csv and run.log stay, so a job
+        The trace is the only thing that grows (~1.8 GB per hour of span at
+        100 kS/s); channels.csv, meta.toml, uart.csv and run.log stay, so a job
         remains inspectable after its evidence is gone. Age = file mtime, i.e.
-        when rig-run wrote it. running/ and queue/ are never touched."""
+        when rig-run last wrote it. running/ and queue/ are never touched."""
         now = time.time() if now is None else now
         n = 0
         for base in (self.done, self.failed):
-            for p in base.glob("*/" + TRACE_GLOB):
-                try:
-                    if p.is_file() and not p.is_symlink() and now - p.stat().st_mtime > max_age_s:
-                        p.unlink()
-                        n += 1
-                except OSError:
-                    continue
+            for glob in TRACE_GLOBS:
+                for p in base.glob("*/" + glob):
+                    try:
+                        if p.is_file() and not p.is_symlink() and now - p.stat().st_mtime > max_age_s:
+                            p.unlink()
+                            n += 1
+                    except OSError:
+                        continue
         return n
 
     def cancel_queued(self, job_id: str, note: str) -> pathlib.Path:
@@ -277,3 +284,16 @@ class Spool:
     def cancel_requested(self, job_dir: pathlib.Path) -> str | None:
         p = job_dir / CANCEL_FILE
         return p.read_text().strip() if p.exists() else None
+
+    def measuring_age(self, job_dir: pathlib.Path, now: float | None = None) -> float | None:
+        """Seconds since rig-run started measuring, from the mtime of
+        results/.measuring; None while there is no such regular file. Wall clock
+        on both sides, so rigd needs no clock shared with the rig-run process."""
+        now = time.time() if now is None else now
+        try:
+            st = os.lstat(job_dir / MEASURING_MARKER)
+        except OSError:
+            return None
+        if not stat.S_ISREG(st.st_mode):          # a symlink or directory is no marker
+            return None
+        return now - st.st_mtime

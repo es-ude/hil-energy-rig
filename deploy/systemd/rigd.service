@@ -18,7 +18,12 @@ ExecStart=/opt/odt-energy-rig/.venv/bin/rigd
 Restart=on-failure
 RestartSec=5
 KillMode=mixed
-TimeoutStopSec=30
+# Covers rigd's shutdown() until every rig is off and every reaped job filed: SIGTERM
+# to every rig-run, one shared TERM_GRACE_S (5 s), SIGKILL, KILL_WAIT_S (5 s), then
+# force_off per rig, serially (PPK2 open + output off, <= 10 s each, 4 rigs: 40 s)
+# = 50 s, plus 10 s margin. Failure notifications come last and are not counted: if
+# this timeout cuts them short, only the message is lost. Keep in step with rig/daemon.py.
+TimeoutStopSec=60
 
 [Install]
 WantedBy=multi-user.target

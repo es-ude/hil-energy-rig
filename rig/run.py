@@ -41,7 +41,7 @@ from .results import UartCsv, iso_ms
 from .session import (DONE, DRAIN, MAX_EVENTS_IN_META, MEASURING, WAIT,  # noqa: F401
                       Canceled, RunError, Session, check_spec, no_start_message)
 from .signals import N_SIGNALS, SAMPLE_RATE_HZ, VDD_V, signal_name
-from .spool import read_job
+from .spool import MEASURING_MARKER, read_job
 from .trace import TraceWriter, open_trace
 from .uart import CONTROL_START
 
@@ -286,7 +286,7 @@ class Job:
         self._marked = True
         self._write_meta(provisional=True)
         t = self.session.t_start
-        results.write_meta(self.res / ".measuring", {
+        results.write_meta(self.job_dir / MEASURING_MARKER, {
             "t_mono": t, "t_wall": iso_ms(t + time.time() - time.monotonic()),
             "max_duration_s": self.manifest.max_duration_s})
 

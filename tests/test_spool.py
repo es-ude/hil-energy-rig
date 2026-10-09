@@ -7,7 +7,7 @@ import stat
 
 import pytest
 
-from rig.spool import Spool, SpoolError, make_job_id, read_job
+from rig.spool import MEASURING_MARKER, TRACE_GLOBS, Spool, SpoolError, make_job_id, read_job
 
 MANIFEST = '''
 [firmware]
@@ -231,6 +231,18 @@ def test_submit_rename_failure_reports_and_cleans_up(spool, monkeypatch):
 
 # -- retention: raw traces are the only thing that grows ----------------------
 
+TRACES = ("trace_current_uA.npy", "trace_bits.npy", "trace_0.npz")   # .npz: results before 0.5.0
+KEPT = {"channels.csv", "meta.toml", "uart.csv", "run.log"}
+
+
+def _traces(d):
+    return sorted(f.name for f in (d / "results").iterdir() if f.name.startswith("trace_"))
+
+
+def test_trace_globs_cover_npy_and_legacy_npz():
+    assert TRACE_GLOBS == ("results/trace_*.npy", "results/trace_*.npz")
+
+
 def _finished_job(spool, name, state, age_s):
     jid = spool.submit(make_bundle(spool.root, name), "leo",
                        NOW + dt.timedelta(seconds=len(name)))
@@ -238,7 +250,7 @@ def _finished_job(spool, name, state, age_s):
     d = spool.finish("rig-a", jid, ok=(state == "done"), error=None if state == "done" else "x")
     res = d / "results"
     res.mkdir()
-    for f in ("trace_0.npz", "trace_1.npz", "energy.csv", "meta.toml", "run.log"):
+    for f in (*TRACES, *KEPT):
         (res / f).write_bytes(b"x")
     old = 1_700_000_000.0 - age_s
     for f in res.iterdir():
@@ -251,11 +263,11 @@ def test_prune_traces_deletes_only_old_raw_traces(spool):
     old_failed = _finished_job(spool, "bb", "failed", age_s=40 * 86400)
     fresh = _finished_job(spool, "ccc", "done", age_s=1 * 86400)
     n = spool.prune_traces(max_age_s=30 * 86400, now=1_700_000_000.0)
-    assert n == 4
+    assert n == 2 * len(TRACES)
     for d in (old_done, old_failed):
-        assert not list((d / "results").glob("trace_*.npz"))
-        assert {f.name for f in (d / "results").iterdir()} == {"energy.csv", "meta.toml", "run.log"}
-    assert len(list((fresh / "results").glob("trace_*.npz"))) == 2
+        assert _traces(d) == []
+        assert {f.name for f in (d / "results").iterdir()} == KEPT
+    assert _traces(fresh) == sorted(TRACES)
     assert spool.prune_traces(max_age_s=30 * 86400, now=1_700_000_000.0) == 0
 
 
@@ -263,7 +275,39 @@ def test_prune_traces_ignores_running_and_queued(spool):
     jid = spool.submit(make_bundle(spool.root), "leo", NOW)
     run_dir = spool.claim(jid, "rig-a", wiring=1)
     (run_dir / "results").mkdir()
-    (run_dir / "results" / "trace_0.npz").write_bytes(b"x")
-    os.utime(run_dir / "results" / "trace_0.npz", (0, 0))
+    for f in TRACES:
+        (run_dir / "results" / f).write_bytes(b"x")
+        os.utime(run_dir / "results" / f, (0, 0))
     assert spool.prune_traces(max_age_s=1, now=1_700_000_000.0) == 0
-    assert (run_dir / "results" / "trace_0.npz").exists()
+    assert _traces(run_dir) == sorted(TRACES)
+
+
+# -- results/.measuring: watchdog stage 2 (spec §5.4) ----------------------------
+
+# what rig-run writes (Task 7); rigd reads the mtime only, never this content
+MARKER_TEXT = 't_mono = 12345.678\nt_wall = "2026-10-09T10:00:01.234"\nmax_duration_s = 100\n'
+
+
+def test_measuring_age_from_marker_mtime(spool):
+    jid = spool.submit(make_bundle(spool.root), "leo", NOW)
+    run_dir = spool.claim(jid, "rig-a", wiring=1)
+    assert spool.measuring_age(run_dir) is None            # no results/ yet
+    (run_dir / "results").mkdir()
+    assert spool.measuring_age(run_dir) is None            # results/, no marker
+    marker = run_dir / MEASURING_MARKER
+    marker.write_text(MARKER_TEXT)
+    os.utime(marker, (1_700_000_000.0, 1_700_000_000.0))
+    assert spool.measuring_age(run_dir, now=1_700_000_012.5) == 12.5
+
+
+def test_measuring_age_ignores_a_symlink_or_directory(spool, tmp_path):
+    jid = spool.submit(make_bundle(spool.root), "leo", NOW)
+    run_dir = spool.claim(jid, "rig-a", wiring=1)
+    (run_dir / "results").mkdir()
+    target = tmp_path / "elsewhere"
+    target.write_text(MARKER_TEXT)
+    (run_dir / MEASURING_MARKER).symlink_to(target)
+    assert spool.measuring_age(run_dir) is None
+    (run_dir / MEASURING_MARKER).unlink()
+    (run_dir / MEASURING_MARKER).mkdir()
+    assert spool.measuring_age(run_dir) is None

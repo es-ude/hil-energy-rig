@@ -1,4 +1,11 @@
-"""rigd: consumes the queue, one job per rig, no database (spec §5)."""
+"""rigd: consumes the queue, one job per rig, no database (spec §5).
+
+Stopping a job (cancel, watchdog, shutdown) is two-phase and never blocks a tick
+(spec 2026-10-09 §5.3): SIGTERM to the process group now, SIGKILL on a later tick
+once TERM_GRACE_S passed (and again on every tick until the child is gone), and
+_finish only after the child has been reaped. Every job end runs in one order:
+force_off, then spool.finish, then the failure-streak notification.
+"""
 from __future__ import annotations
 
 import argparse
@@ -17,12 +24,29 @@ from . import __version__
 from .backends import get_backend
 from .config import Config, ConfigError, load_config
 from .logging_setup import file_logger
-from .manifest import ManifestError, load_manifest
+from .manifest import Manifest, ManifestError, load_manifest
 from .notify import Notifier
 from .registry import Registry, RegistryError, load_registry
 from .spool import Spool, SpoolError
 
 STDOUT_LOG = "rigd-stdout.log"
+TERM_GRACE_S = 5          # SIGTERM -> SIGKILL; rig-run's cleanup (power off, meta) fits easily
+KILL_WAIT_S = 5           # SIGKILL -> reaped: shutdown waits this long, ticks log after it
+# Watchdog (spec §5.4), the last resort: rig-run enforces timeout_s and max_duration_s
+# itself, where the data is saved. Stage 1 until results/.measuring exists:
+#   spawn + timeout_s + START_GRACE_S
+# stage 2 from the measurement start (drain, cleanup and analysis grow with the span):
+#   measuring + max_duration_s + POST_BASE_S + POST_FACTOR * max_duration_s
+START_GRACE_S = 60
+POST_BASE_S = 120
+POST_FACTOR = 0.25
+# deploy/systemd/rigd.service TimeoutStopSec=60 has to cover shutdown() up to the point
+# where every rig is off and every reaped job is filed: one shared TERM_GRACE_S (5) +
+# KILL_WAIT_S (5) + force_off per rig, serially (PPK2 open + output off, <= 10 s each,
+# 4 rigs: 40) = 50 s, plus 10 s margin (the spool moves are renames). Change both
+# together. The failure-streak notifications come after all of that and are NOT in the
+# formula: if a slow hook (Notifier allows 60 s) runs into systemd's SIGKILL, only the
+# message is lost, never a power-off.
 
 
 @dataclasses.dataclass
@@ -30,8 +54,31 @@ class Running:
     job_id: str
     rig_id: str
     proc: subprocess.Popen
-    deadline: float
     job_dir: pathlib.Path
+    spawned_at: float                       # rigd's monotonic clock, as every time below
+    timeout_s: int                          # from the manifest, read at claim time
+    max_duration_s: float
+    measuring_since: float | None = None    # from results/.measuring, see measuring_start()
+    term_sent_at: float | None = None
+    stop_reason: str | None = None          # stored with the SIGTERM, reported by _finish
+    kill_sent_at: float | None = None       # the first SIGKILL; later ones are not recorded
+    kill_logged: bool = False
+
+    def deadline(self) -> float:
+        """Stage 1 until rig-run reports measuring, stage 2 after (spec §5.4)."""
+        if self.measuring_since is None:
+            return self.spawned_at + self.timeout_s + START_GRACE_S
+        return (self.measuring_since + self.max_duration_s
+                + POST_BASE_S + POST_FACTOR * self.max_duration_s)
+
+
+def measuring_start(now: float, spawned_at: float, age_s: float) -> float:
+    """rigd-monotonic time of the measurement start, from the marker's age.
+
+    The marker's mtime is wall clock, rigd's deadlines are monotonic: convert via the
+    age, clamped to [0, now - spawned_at]. A wall-clock step (NTP) can then neither
+    date the start before the spawn nor into the future."""
+    return now - min(max(age_s, 0.0), max(now - spawned_at, 0.0))
 
 
 class Daemon:
@@ -50,33 +97,79 @@ class Daemon:
     # -- helpers -----------------------------------------------------------
 
     def _off(self, rig_id: str) -> None:
+        # Its own try per rig: one PPK2 that fails to open must not keep the others on.
+        # Bounded by the backend (PPK2 open + output off, <= 10 s, see TimeoutStopSec).
         entry = self.registry.get(rig_id)
         try:
             self.backend_for(entry).force_off(entry)
         except Exception as e:                    # noqa: BLE001
             self.log.error("%s: force_off failed: %s", rig_id, e)
 
-    def _kill(self, r: Running) -> None:
+    def _signal(self, r: Running, sig: int) -> None:
+        # The group, not the pid: openocd and anything else rig-run started goes too.
+        # Only while the leader is unreaped, which keeps its pid (= pgid) from reuse;
+        # poll() reaps an exited leader, and _reap finishes the job on the next tick.
+        if r.proc.poll() is not None:
+            return
         try:
-            os.killpg(r.proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+            os.killpg(r.proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            # Exited between poll() and killpg; macOS answers EPERM, not ESRCH,
+            # for a group whose only member is a zombie.
             pass
-        try:
-            r.proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.log.error("%s: child %d did not die", r.rig_id, r.proc.pid)
 
-    def _record_failure(self, rig_id: str, job_id: str, error: str | None) -> None:
-        """Streak bookkeeping for every way a job can fail, spawn included."""
+    def _stop_job(self, r: Running, reason: str, now: float) -> None:
+        """Phase 1: SIGTERM and return. The first reason wins: a job canceled by its
+        user stays 'canceled' even if the watchdog or a shutdown comes along later."""
+        if r.term_sent_at is not None:
+            return
+        self.log.warning("%s: stopping %s: %s", r.rig_id, r.job_id, reason)
+        r.term_sent_at, r.stop_reason = now, reason
+        self._signal(r, signal.SIGTERM)
+
+    def _escalate(self, r: Running, now: float) -> None:
+        """Phase 2, on later ticks: SIGKILL once the grace is over, then again on every
+        tick until the child is reaped (_reap files the job then). Never waits."""
+        if r.kill_sent_at is None:
+            if now - r.term_sent_at < TERM_GRACE_S:
+                return
+            self.log.warning("%s: %s ignored SIGTERM for %.1f s; SIGKILL",
+                             r.rig_id, r.job_id, now - r.term_sent_at)
+            r.kill_sent_at = now
+        elif not r.kill_logged and now - r.kill_sent_at >= KILL_WAIT_S:
+            # Uninterruptible sleep on a hung USB device: the job stays in running/ and
+            # the rig occupied until the child is gone; that needs a human, so say it
+            # once, loudly. SIGKILL is pending already, resending it is harmless.
+            self.log.error("%s: child %d of %s did not die after SIGKILL; retrying every"
+                           " tick, the rig stays occupied", r.rig_id, r.proc.pid, r.job_id)
+            r.kill_logged = True
+        self._signal(r, signal.SIGKILL)
+
+    @staticmethod
+    def _outcome(r: Running, rc: int) -> tuple[bool, str | None]:
+        """(ok, error) of a reaped job: stopped by us means failed, whatever rc says."""
+        if r.stop_reason is not None:
+            return False, r.stop_reason
+        return rc == 0, None if rc == 0 else f"rig-run exit {rc}"
+
+    def _record_failure(self, rig_id: str, job_id: str, error: str | None) -> str | None:
+        """Streak bookkeeping for every way a job can fail, spawn included. Returns the
+        text of a due 'failures' notification; the caller fires it via _notify_streak
+        once the rig is off and the job is filed, never before."""
         self.log.warning("%s: %s failed: %s", rig_id, job_id, error)
         n = self.fail_streak[rig_id] = self.fail_streak.get(rig_id, 0) + 1
         if n >= self.cfg.fail_streak:
-            # default key: an hourly debounce is what we want for a standing streak.
-            self.notifier.fire("failures", rig_id,
-                               f"{n} consecutive failed jobs, last: {job_id}: {error}")
+            return f"{n} consecutive failed jobs, last: {job_id}: {error}"
+        return None
 
-    def _finish(self, r: Running, ok: bool, error: str | None) -> None:
-        self._off(r.rig_id)                       # DUT unpowered between jobs, always
+    def _notify_streak(self, rig_id: str, text: str | None) -> None:
+        if text is not None:
+            # default key: an hourly debounce is what we want for a standing streak.
+            self.notifier.fire("failures", rig_id, text)
+
+    def _file(self, r: Running, ok: bool, error: str | None) -> str | None:
+        """Move the job out of running/, free the rig, keep the streak. No power-off,
+        no notification: the callers order those (see _finish and shutdown)."""
         try:
             self.spool.finish(r.rig_id, r.job_id, ok, error)
         except (SpoolError, OSError, ValueError) as e:
@@ -88,8 +181,14 @@ class Daemon:
         if ok:
             self.fail_streak[r.rig_id] = 0
             self.log.info("%s: %s done", r.rig_id, r.job_id)
-            return
-        self._record_failure(r.rig_id, r.job_id, error)
+            return None
+        return self._record_failure(r.rig_id, r.job_id, error)
+
+    def _finish(self, r: Running, ok: bool, error: str | None) -> None:
+        """One reaped job on a normal tick: power off, file it, then notify -- a slow
+        notify hook may hold up this tick, but never the power-off or the spool move."""
+        self._off(r.rig_id)                       # DUT unpowered between jobs, always
+        self._notify_streak(r.rig_id, self._file(r, ok, error))
 
     # -- startup -----------------------------------------------------------
 
@@ -138,18 +237,33 @@ class Daemon:
         for r in list(self.running.values()):
             rc = r.proc.poll()
             if rc is None:
-                continue
-            self._finish(r, rc == 0, None if rc == 0 else f"rig-run exit {rc}")
+                continue                          # alive (or wedged): stays in running/
+            self._finish(r, *self._outcome(r, rc))
+
+    def _watchdog_reason(self, r: Running) -> str:
+        if r.measuring_since is None:
+            return (f"watchdog: no measurement start within timeout_s={r.timeout_s}"
+                    f" + {START_GRACE_S} s")
+        return (f"watchdog: measurement exceeded max_duration_s={r.max_duration_s:g}"
+                f" + {POST_BASE_S + POST_FACTOR * r.max_duration_s:g} s for drain and analysis")
 
     def _watchdog(self, now: float) -> None:
         for r in list(self.running.values()):
+            if r.term_sent_at is not None:
+                self._escalate(r, now)
+                continue
             note = self.spool.cancel_requested(r.job_dir)
             if note is not None:
-                self._kill(r)
-                self._finish(r, False, f"canceled: {note}")
-            elif now > r.deadline:
-                self._kill(r)
-                self._finish(r, False, "watchdog: timeout_s exceeded")
+                self._stop_job(r, f"canceled: {note}", now)
+                continue
+            if r.measuring_since is None:
+                age = self.spool.measuring_age(r.job_dir)
+                if age is not None:
+                    r.measuring_since = measuring_start(now, r.spawned_at, age)
+                    self.log.info("%s: %s measuring; watchdog stage 2 (%.0f s left)",
+                                  r.rig_id, r.job_id, r.deadline() - now)
+            if now > r.deadline():
+                self._stop_job(r, self._watchdog_reason(r), now)
 
     def _healthy(self, rig_id: str, now: float) -> bool:
         last = self.unhealthy.get(rig_id)
@@ -176,7 +290,7 @@ class Daemon:
         self._transitions += 1
         self.notifier.fire(event, rig_id, text, key=f"{event}:{rig_id}:{self._transitions}")
 
-    def _spawn(self, rig_id: str, job_id: str, timeout: int, now: float) -> bool:
+    def _spawn(self, rig_id: str, job_id: str, m: Manifest, now: float) -> bool:
         """Claim + start rig-run. False if the job vanished (canceled meanwhile)."""
         entry = self.registry.get(rig_id)
         try:
@@ -204,10 +318,13 @@ class Daemon:
                 self.spool.finish(rig_id, job_id, ok=False, error=error)
             except SpoolError as se:
                 self.log.error("finish %s: %s", job_id, se)
-            self._record_failure(rig_id, job_id, error)   # a broken rig_run must get noticed
+            # a broken rig_run must get noticed; filed first, then the notification
+            self._notify_streak(rig_id, self._record_failure(rig_id, job_id, error))
             return True
-        self.running[rig_id] = Running(job_id, rig_id, proc, now + timeout, job_dir)
-        self.log.info("%s: started %s (pid %d, timeout %ds)", rig_id, job_id, proc.pid, timeout)
+        self.running[rig_id] = Running(job_id, rig_id, proc, job_dir, spawned_at=now,
+                                       timeout_s=m.timeout_s, max_duration_s=m.max_duration_s)
+        self.log.info("%s: started %s (pid %d, timeout_s %d, max_duration_s %g)",
+                      rig_id, job_id, proc.pid, m.timeout_s, m.max_duration_s)
         return True
 
     def _claim(self, now: float) -> None:
@@ -233,7 +350,7 @@ class Daemon:
                     continue
                 if not self._healthy(rig_id, now):
                     break
-                self._spawn(rig_id, info.job_id, m.timeout_s, now)
+                self._spawn(rig_id, info.job_id, m, now)
                 queued.remove(info)
                 break
 
@@ -248,9 +365,45 @@ class Daemon:
     # -- lifecycle ---------------------------------------------------------
 
     def shutdown(self, reason: str) -> None:
-        for r in list(self.running.values()):
-            self._kill(r)
-            self._finish(r, False, f"rigd stopped ({reason}); resubmit")
+        """Bounded part first, best-effort part last (TimeoutStopSec, see the constants):
+        1. SIGTERM to every job still alive, ONE shared TERM_GRACE_S, SIGKILL to the
+           survivors, ONE shared KILL_WAIT_S for reaping them;
+        2. force_off every rig that had a job, each in its own try (_off), also for a
+           child that survived SIGKILL: the DUT must not stay powered;
+        3. file each reaped job (failed, with its stored reason; a job that had exited
+           before by itself keeps its rc). A child that survived SIGKILL is NOT filed:
+           its job stays in running/ and recover() fails it at the next start;
+        4. only then the failure-streak notifications."""
+        now = time.monotonic()
+        jobs = list(self.running.values())
+        for r in jobs:
+            if r.proc.poll() is None:              # one that exited already keeps its rc
+                self._stop_job(r, f"rigd stopped ({reason}); resubmit", now)
+        t_end = now + TERM_GRACE_S
+        while any(r.proc.poll() is None for r in jobs) and time.monotonic() < t_end:
+            time.sleep(0.05)
+        for r in jobs:
+            if r.proc.poll() is None:
+                self.log.warning("%s: %s ignored SIGTERM; SIGKILL", r.rig_id, r.job_id)
+                self._signal(r, signal.SIGKILL)
+        t_end = time.monotonic() + KILL_WAIT_S
+        reaped = []
+        for r in jobs:
+            try:
+                rc = r.proc.wait(timeout=max(0.0, t_end - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                # rigd exits anyway; systemd's final SIGKILL (KillMode=mixed) is next.
+                self.log.error("%s: child %d of %s did not die after SIGKILL; %s stays in"
+                               " running/, recover() fails it at the next start",
+                               r.rig_id, r.proc.pid, r.job_id, r.job_id)
+                continue
+            reaped.append((r, rc))
+        for r in jobs:
+            self._off(r.rig_id)
+        due = [(r.rig_id, self._file(r, *self._outcome(r, rc))) for r, rc in reaped]
+        self.running.clear()                       # wedged ones too: rigd is going away
+        for rig_id, text in due:
+            self._notify_streak(rig_id, text)
 
     def run(self) -> None:
         def stop(signum, frame):
