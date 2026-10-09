@@ -1,113 +1,97 @@
 /*
- * rig_selftest -- validiert das Energie-Messrig gegen bekannte Referenzwerte.
+ * rig_selftest -- validiert das Energie-Messrig gegen bekannte Sollwerte.
  *
- * Alle acht Kanaele des PPK2-Logic-Ports, jeder mit eigener Signatur, damit
- * ein vertauschter oder toter Draht auffaellt:
+ * Alle acht Signale des PPK2-Logic-Ports (GP2..GP9 -> D0..D7), jedes mit
+ * eigener Pulsbreite, damit ein vertauschter oder toter Draht auffaellt.
+ * Die Messung steuert die Firmware selbst ueber UART (!rig,start / !rig,end).
  *
- *   GP2 -> D0   Messfenster: umschliesst N identische "Trainingsschritte"
- *   GP3 -> D1   Phase Forward    (10x 2000 us je Fenster)
- *   GP4 -> D2   Phase Backward   (10x 2500 us)
- *   GP5 -> D3   Phase Optimizer  (10x  500 us)
- *   GP6..GP9 -> D4..D7   s4..s7: in der Pause 5 ms nach dem Fenster steigen
- *               alle vier mit EINEM Registerschreibzugriff, fallen nach
- *               1/2/3/4 ms. Ausserhalb des Fensters: E_step bleibt gleich.
+ * Zeitstruktur (spec §9; die Zahlen sind die Referenzwahrheit, gegen die der
+ * Host seine Auswertung und die UART-Schnittgenauigkeit prueft):
  *
- * Zeitstruktur (die Zahlen sind die Referenzwahrheit, gegen die der Host
- * seine Auswertung prueft):
+ *   rig_init | 100 ms | start | 50 ms | 20 Frames a 100 ms | 50 ms | end | idle
  *
- *   |<---------------- Fenster 50 ms, GP2 high ---------------->|<- 50 ms ->|
- *   [ Step 0 ][ Step 1 ] ...  [ Step 9 ]                         idle + s4..s7
- *     Step = Forward 2000 us + Backward 2500 us + Optimizer 500 us = 5 ms
+ *   Frame: alle acht Signale steigen mit EINEM Registerschreibzugriff, Last
+ *   laeuft, Signal n faellt nach (n+1) ms (Signal 7 nach 8 ms, die Last endet
+ *   mit ihm), Ruhe bis 100 ms.
  *
- * Ergibt 10 Hz Fensterrate und 10 Steps je Fenster.
+ * Bezugspunkt fuer start/end ist der BEGINN der UART-Uebertragung: der Host
+ * rechnet die Uebertragungszeit der Zeile heraus. uart_write_blocking kehrt
+ * zurueck, sobald die 14 Bytes im 32-Byte-FIFO liegen, die Uebertragung
+ * beginnt also beim Aufruf. Alle Zeitpunkte sind absolut (sleep_until auf
+ * geplante Zeiten), damit sich keine Verzoegerungen aufsummieren:
+ *   erste Flanke  = t_start + 50 ms
+ *   Frame k steigt bei t_start + 50 ms + k * 100 ms
+ *   end           = Fall von Signal 7 im letzten Frame + 50 ms
+ *                 = t_start + 50 ms + 19 * 100 ms + 8 ms + 50 ms
+ * Gemessene Spanne also 2008 ms.
  *
- * Dies ist NICHT die Benchmark-Firmware aus es-ude/OnDeviceTraining#419.
- * Sie spricht ueber rig_marker zwar dasselbe Protokoll, trainiert aber nichts;
- * hier geht es ausschliesslich darum, den Host-Pfad gegen bekannte Sollwerte
- * auszumessen.
+ * Kein Teil eines Benchmarks: hier geht es ausschliesslich darum, den
+ * Host-Pfad gegen bekannte Sollwerte auszumessen.
  */
 
-#include <math.h>
+#include <stdint.h>
 
 #include "pico/stdlib.h"
 
 #include "rig_marker.h"
 
 /* --- Referenzwahrheit ---------------------------------------------------- */
-#define STEPS_PER_WINDOW  10
-#define FORWARD_US      2000
-#define BACKWARD_US     2500
-#define OPTIM_US         500
-#define IDLE_MS           50   /* Pause zwischen den Fenstern */
+#define FRAMES        20
+#define FRAME_MS     100
+#define SYNC_GAP_MS   50   /* start -> erste Flanke, letzte Flanke -> end */
+#define PRE_START_MS 100   /* rig_init -> start */
+#define N_SIGNALS      8   /* Signal n faellt nach (n+1) ms */
 
-/* Die Phasendauern gehen als Text in die spec-Zeile. Ueber den Praeprozessor
- * gebaut, damit die Zahlen genau einmal dastehen -- der Host prueft seine
- * Auswertung gegen diese Sollwerte (README "Phasen-Split"). */
 #define STR_(x) #x
 #define STR(x) STR_(x)
-#define SPEC_EXTRA "forward_us=" STR(FORWARD_US) \
-                   ",backward_us=" STR(BACKWARD_US) \
-                   ",optim_us=" STR(OPTIM_US) \
-                   ",idle_ms=" STR(IDLE_MS)
+#define SPEC_EXTRA "frames=" STR(FRAMES) ",frame_ms=" STR(FRAME_MS) \
+                   ",sync_gap_ms=" STR(SYNC_GAP_MS)
 
 /* --- Last ---------------------------------------------------------------- */
-static volatile float f_sink;
-static volatile uint32_t i_sink;
-
-/* Die Arbeit prueft ihre Frist nach JEDER Iteration. Ein Block von 50
- * Iterationen dauert auf dem M0+ (Software-Float) rund 100 us; mit
- * blockweiser Pruefung ueberzog der RP2040 die Phasen am 2026-09-15 um
- * 40..110 us (2060/2540/610 statt 2000/2500/500 us), der RP2350 mit FPU
- * nicht messbar. Eine Iteration kostet auf dem M0+ ~2 us, das ist der
- * maximale Ueberhang je Phase -- unter 1 % auch der 500-us-Phase. */
-static void work_fp(absolute_time_t end) {     /* Float -- auf M0+ Software-Emulation */
-    float a = 1.000001f, b = 0.999999f, acc = 1.0f;
-    do { acc = acc * a + b; acc = acc * b + a; } while (!time_reached(end));
-    f_sink = acc;
-}
-
-static void work_int(absolute_time_t end) {    /* Integer -- deutlich guenstiger */
-    uint32_t x = i_sink | 1u;
-    do { x = x * 1664525u + 1013904223u; } while (!time_reached(end));
-    i_sink = x;
-}
-
 /* Rechentyp zur Uebersetzungszeit waehlbar: -DRIG_WORK_INT=1 fuer Integer.
  * Damit lassen sich zwei Messpunkte bauen, die sich NUR in der Art der Arbeit
- * unterscheiden -- gleiche Phasendauern, anderer Strom. Das ist die Struktur,
- * die der spaetere Vergleich FLOAT32 gegen SYM_INT32 haben wird. */
+ * unterscheiden -- gleiche Pulsbreiten, anderer Strom. Nur die gewaehlte
+ * Variante wird uebersetzt (keine unbenutzte static-Funktion).
+ *
+ * Die Arbeit prueft ihre Frist nach JEDER Iteration. Ein Block von 50
+ * Iterationen dauert auf dem M0+ (Software-Float) rund 100 us; mit
+ * blockweiser Pruefung ueberzog der RP2040 am 2026-09-15 um 40..110 us, der
+ * RP2350 mit FPU nicht messbar. Eine Iteration kostet auf dem M0+ ~2 us, das
+ * ist der maximale Ueberhang je Flanke -- unter 1 % auch des 1-ms-Pulses. */
 #ifndef RIG_WORK_INT
 #define RIG_WORK_INT 0
 #endif
 #if RIG_WORK_INT
-#define WORK_FN   work_int
 #define WORK_NAME "int32"
+static volatile uint32_t i_sink;
+
+static void work(absolute_time_t end) {        /* Integer -- deutlich guenstiger */
+    uint32_t x = i_sink | 1u;
+    do { x = x * 1664525u + 1013904223u; } while (!time_reached(end));
+    i_sink = x;
+}
 #else
-#define WORK_FN   work_fp
 #define WORK_NAME "float32"
+static volatile float f_sink;
+
+static void work(absolute_time_t end) {        /* Float -- auf M0+ Software-Emulation */
+    float a = 1.000001f, b = 0.999999f, acc = 1.0f;
+    do { acc = acc * a + b; acc = acc * b + a; } while (!time_reached(end));
+    f_sink = acc;
+}
 #endif
 
-/* Signatur auf D4..D7 (spec 2026-09-24 §6.1), in der Pause nach dem Fenster. */
-#define SIG_DELAY_MS 5
-#define SIG_CHANNELS 0xF0u        /* D4..D7 */
-
-static void signature(void) {
-    sleep_ms(SIG_DELAY_MS);
-    rig_chan_put(SIG_CHANNELS, SIG_CHANNELS);    /* gemeinsame Flanke */
-    for (uint8_t ch = 4; ch <= 7; ch++) {        /* D4 1 ms ... D7 4 ms */
-        sleep_ms(1);
-        rig_chan_set(ch, 0);
+/* Ein Frame ab `rise`: gemeinsame Flanke, dann faellt Signal n bei
+ * rise + (n+1) ms. Zeitgebunden, nicht iterationsgebunden -- damit die
+ * Pulsbreiten auf RP2040 und RP2350 identisch sind, obwohl nur einer eine
+ * FPU hat. */
+static void frame(absolute_time_t rise) {
+    sleep_until(rise);
+    rig_signal_put(0xFF, 0xFF);
+    for (uint8_t n = 0; n < N_SIGNALS; n++) {
+        work(delayed_by_ms(rise, n + 1u));
+        rig_signal_set(n, 0);
     }
-}
-
-/* Marker setzen, bis zum Ablauf der Zeit arbeiten, Marker loeschen.
- * Zeitgebunden, nicht iterationsgebunden -- damit die Phasendauern auf
- * RP2040 und RP2350 identisch sind, obwohl nur einer eine FPU hat. */
-static void phase(rig_phase_t p, uint32_t us, void (*work)(absolute_time_t)) {
-    absolute_time_t end = delayed_by_us(get_absolute_time(), us);
-    rig_phase_begin(p);
-    work(end);
-    rig_phase_end(p);
 }
 
 int main(void) {
@@ -116,24 +100,23 @@ int main(void) {
     cfg.config_id = "rig_selftest";
     cfg.extra_boot = "work=" WORK_NAME;
     cfg.extra_spec = SPEC_EXTRA;
-    cfg.steps_per_window = STEPS_PER_WINDOW;
-    cfg.batch = 1;              /* ein Optimizer-Schritt je Forward/Backward */
-    cfg.chan_names[4] = "s4"; cfg.chan_names[5] = "s5";
-    cfg.chan_names[6] = "s6"; cfg.chan_names[7] = "s7";
+    cfg.signals = 0xFF;                       /* alle acht */
     rig_init(&cfg);
 
-    uint32_t window = 0;
+    absolute_time_t t_start = delayed_by_ms(get_absolute_time(), PRE_START_MS);
+    sleep_until(t_start);
+    rig_measure_start();
+
+    absolute_time_t rise = delayed_by_ms(t_start, SYNC_GAP_MS);
+    for (int k = 0; k < FRAMES; k++) {
+        frame(rise);
+        if (k < FRAMES - 1) rise = delayed_by_ms(rise, FRAME_MS);
+    }
+    /* rise ist jetzt der Anstieg des letzten Frames, Signal 7 fiel 8 ms danach. */
+    sleep_until(delayed_by_ms(rise, N_SIGNALS + SYNC_GAP_MS));
+    rig_measure_end();
 
     while (true) {
-        rig_set_epoch(0, window++);
-        rig_window_begin();
-        for (int s = 0; s < STEPS_PER_WINDOW; s++) {
-            phase(RIG_FORWARD,  FORWARD_US,  WORK_FN);
-            phase(RIG_BACKWARD, BACKWARD_US, WORK_FN);
-            phase(RIG_OPTIM,    OPTIM_US,    WORK_FN);
-        }
-        rig_window_end(NAN);    /* der Selbsttest hat keinen Loss */
-        signature();            /* SIG_DELAY_MS + 4 ms der Pause */
-        sleep_ms(IDLE_MS - SIG_DELAY_MS - 4);
+        sleep_ms(1000);                       /* Ruhe, gleichmaessiger Strom */
     }
 }

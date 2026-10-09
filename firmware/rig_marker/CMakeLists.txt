@@ -1,4 +1,4 @@
-# rig_marker: firmware side of the ODT energy rig protocol (INTERFACE-419.md).
+# rig_marker: firmware side of the HIL energy rig protocol (INTERFACE.md).
 # Pico backend when built inside a pico-sdk project, host backend otherwise.
 add_library(rig_marker STATIC rig_marker.c)
 target_include_directories(rig_marker PUBLIC ${CMAKE_CURRENT_LIST_DIR})

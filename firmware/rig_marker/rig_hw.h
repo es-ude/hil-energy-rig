@@ -6,10 +6,9 @@
 #include "rig_marker.h"
 
 void     rig_hw_init(const rig_config_t *cfg);     /* clock, UART, LED off, DWT */
-void     rig_hw_chan_init(uint8_t pin_d0);         /* D0..D7 = pin_d0..pin_d0+7: output, low */
-void     rig_hw_chan_put(uint8_t mask, uint8_t value); /* one register write */
-uint64_t rig_hw_now_us(void);
-uint32_t rig_hw_cycles(void);                      /* 0 when no cycle counter */
+/* GPIO pin_d0 + n for every bit n in mask: output, low. Other pins untouched. */
+void     rig_hw_signal_init(uint8_t pin_d0, uint8_t mask);
+void     rig_hw_signal_put(uint8_t mask, uint8_t value); /* one register write */
 int      rig_hw_dwt_available(void);
 uint32_t rig_hw_sys_clk_khz(void);                 /* the clock actually running */
 const char *rig_hw_chip_name(void);
