@@ -1,145 +1,451 @@
+import collections
+import threading
 import time
 
 import pytest
 
-from rig.uart import SerialUart, SpecError, clean, parse_banner, parse_tolerant
+import rig.uart
+from rig.uart import (CONTROL_END, CONTROL_START, CUT_MARKER, CUT_PREFIX, MAX_LINE_BYTES,
+                      SerialUart, SpecError, UartLine, clean, control_event, parse_banner,
+                      parse_tolerant)
 
-BOOT = "boot,rig_selftest,chip=rp2350,work=float32,sys_clk_khz=150000,dwt_cyccnt=yes"
-SPEC = ("spec,steps_per_window=10,forward_us=2000,backward_us=2500,optim_us=500,"
-        "idle_ms=50,markers=D0:window|D1:forward|D2:backward|D3:optim")
+B = "boot,fw,chip=rp2350,sys_clk_khz=150000,dwt_cyccnt=yes"
 
+
+# -- records ----------------------------------------------------------------
 
 def test_clean_strips_control_chars():
     assert clean("\x00boot,x") == "boot,x"
 
 
 def test_parse_tolerant():
-    parsed, rest = parse_tolerant(["win,1,10,50038,7505710", "garbage", "", "\x00boot,a"])
-    assert [p["key"] for p in parsed] == ["win", "boot"]
+    parsed, rest = parse_tolerant(["out,1,10,50038", "garbage", "", "\x00boot,a"])
+    assert [p["key"] for p in parsed] == ["out", "boot"]
     assert rest == ["garbage"]
 
 
+@pytest.mark.parametrize("line,event", [
+    ("!rig,start", "start"),
+    ("!rig,end", "end"),
+    ("\x00!rig,start\r", "start"),          # power-on garbage byte, CR left by the reader
+    ("  !rig,end  ", "end"),
+    ("x!rig,start", None),
+    ("!rig,start,1", None),
+    ("!rig,started", None),
+    ("!RIG,START", None),
+    ("!rig,end!rig,start", None),
+    ("printf: !rig,end", None),
+    ("!rig", None),
+    ("", None),
+])
+def test_control_event_is_exact_match_after_clean(line, event):
+    assert control_event(line) == event
+
+
+def test_control_words():
+    assert (CONTROL_START, CONTROL_END) == ("!rig,start", "!rig,end")
+
+
 def test_parse_banner_ok():
-    spec = parse_banner(["stale,1", BOOT, SPEC, "win,0,10,50038,7505710"])
-    assert spec.chip == "rp2350" and spec.sys_clk_khz == 150000 and spec.dwt_cyccnt
-    assert spec.channels == {0: "window", 1: "forward", 2: "backward", 3: "optim"}
-    assert spec.fields["steps_per_window"] == "10" and spec.fields["idle_ms"] == "50"
+    spec = parse_banner(["stale,1", B, "spec,config=c1,signals=0|1|4,foo=1", "out,0"])
+    assert spec.name == "fw" and spec.chip == "rp2350"
+    assert spec.sys_clk_khz == 150000 and spec.dwt_cyccnt
+    assert spec.signals == frozenset({0, 1, 4})
+    assert spec.config == "c1"
+    assert spec.fields == {"foo": "1"}
+
+
+def test_parse_banner_signals_none_is_pure_power_capture():
+    spec = parse_banner([B, "spec,config=c,signals=none"])
+    assert spec.signals == frozenset()
 
 
 def test_parse_banner_uses_last_boot():
-    old = BOOT.replace("rp2350", "rp2040")
-    spec = parse_banner([old, SPEC, BOOT, SPEC])
-    assert spec.chip == "rp2350"
+    old = B.replace("rp2350", "rp2040")
+    spec = parse_banner([old, "spec,signals=0", B, "spec,signals=7"])
+    assert spec.chip == "rp2350" and spec.signals == frozenset({7})
 
 
 def test_parse_banner_missing_spec():
     with pytest.raises(SpecError, match="spec"):
-        parse_banner([BOOT, "win,0,10,1,1"])
+        parse_banner([B, "out,0,10,1,1"])
 
 
 def test_parse_banner_missing_boot():
     with pytest.raises(SpecError, match="boot"):
-        parse_banner([SPEC])
+        parse_banner(["spec,signals=0"])
 
 
-def test_serial_uart_start_twice_raises():
-    """Test that calling start() twice without stop() raises RuntimeError."""
-    u = SerialUart("dummy")
-    # Fake serial object with read() that returns empty bytes
-    class FakeSerial:
-        def read(self, _):
-            return b""
-    u.ser = FakeSerial()
-    u.start()
-    try:
-        with pytest.raises(RuntimeError, match="start\\(\\) called while a reader is running"):
-            u.start()
-    finally:
-        u.stop()
+@pytest.mark.parametrize("spec", ["spec,chan=D0:window|D6:dataload",
+                                  "spec,markers=D0:window|D1:forward",
+                                  "spec,config=c,chan=D3:only"])
+def test_old_chan_or_markers_spec_is_refused(spec):
+    with pytest.raises(SpecError, match="older rig_marker; rebuild"):
+        parse_banner([B, spec])
 
 
-def test_serial_uart_reader_error_propagates():
-    """Test that exceptions in the reader thread are captured and re-raised in stop()."""
-    u = SerialUart("dummy")
-    # Fake serial object whose read() raises an exception
-    class FakeSerial:
-        def read(self, _):
-            raise OSError("unplugged")
-    u.ser = FakeSerial()
-    u.start()
-    with pytest.raises(RuntimeError, match="UART reader failed.*unplugged"):
-        u.stop()
-    # Verify thread is not alive after error
-    assert u._thread is None or not u._thread.is_alive()
+def test_chan_next_to_signals_is_not_a_field():
+    s = parse_banner([B, "spec,signals=3,chan=D3:x"])
+    assert s.signals == frozenset({3}) and s.fields == {}
 
 
-def test_serial_uart_exit_closes_on_reader_error():
-    """Test that __exit__ closes the serial port even when stop() raises."""
-    u = SerialUart("dummy")
-    # Fake serial object whose read() raises and tracks close() call
-    class FakeSerial:
-        def __init__(self):
-            self.closed = False
-        def read(self, _):
-            raise OSError("unplugged")
-        def close(self):
-            self.closed = True
-
-    fake = FakeSerial()
-    u.ser = fake
-    u.start()
-    time.sleep(0.05)  # Let error occur in background thread
-
-    # __exit__ should raise RuntimeError but still close the port
-    with pytest.raises(RuntimeError, match="UART reader failed.*unplugged"):
-        u.__exit__(None, None, None)
-
-    # Verify port was closed despite the error
-    assert fake.closed is True
-    assert u.ser is None
+@pytest.mark.parametrize("spec", ["spec,config=c", "spec,signals=", "spec,config=c,signals="])
+def test_missing_signals_is_a_spec_error(spec):
+    with pytest.raises(SpecError, match="no signals="):
+        parse_banner([B, spec])
 
 
-def test_serial_uart_opens_port_exclusively(monkeypatch):
+@pytest.mark.parametrize("signals", ["8", "0|8", "0|0", "-1", "a", "D0", "0|", "|1",
+                                     "NONE", "none|1", " 1"])
+def test_bad_signals_are_spec_errors(signals):
+    with pytest.raises(SpecError):
+        parse_banner([B, f"spec,signals={signals}"])
+
+
+def test_err_record_instead_of_spec():
+    with pytest.raises(SpecError, match="invalid config.*pin_d0"):
+        parse_banner([B, "err,signals,pin_d0"])
+
+
+def test_control_lines_in_the_banner_are_ignored_by_the_parser():
+    spec = parse_banner([B, "spec,signals=0", "!rig,start"])
+    assert spec.signals == frozenset({0})
+
+
+def test_parse_banner_malformed_boot():
+    with pytest.raises(SpecError, match="malformed banner"):
+        parse_banner(["boot,fw,chip=rp2350,sys_clk_khz=fast", "spec,signals=0"])
+
+
+# -- serial reader ----------------------------------------------------------
+
+class FakeClock:
+    """Stands in for the `time` module inside rig.uart: the fake port sets
+    `now` to the scripted arrival time of the bytes it returns."""
+
+    def __init__(self):
+        self.now = 100.0
+
+    def monotonic(self):
+        return self.now
+
+    def time(self):
+        return self.now + 1000.0
+
+
+class FakeSerial:
+    """pyserial stand-in: a script of (arrival time, bytes). read(n) returns at
+    most n bytes of the next chunk; idle reads block 1 ms like timeout=0.01."""
+
+    def __init__(self, clock, port, baud, **kw):
+        self.clock, self.port, self.baud, self.kw = clock, port, baud, kw
+        self.script = collections.deque()
+        self.lock = threading.Lock()
+        self.reads = []
+        self.fail = None
+        self.closed = False
+
+    def feed(self, t, data):
+        with self.lock:
+            self.script.append((t, data))
+
+    @property
+    def in_waiting(self):
+        with self.lock:
+            return len(self.script[0][1]) if self.script else 0
+
+    def read(self, n):
+        with self.lock:
+            self.reads.append(n)
+            if self.script:
+                t, data = self.script.popleft()
+                if len(data) > n:
+                    self.script.appendleft((t, data[n:]))
+                self.clock.now = t
+                return data[:n]
+            if self.fail is not None:
+                raise self.fail
+        time.sleep(0.001)
+        return b""
+
+    def reset_input_buffer(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def port(monkeypatch):
+    clock = FakeClock()
+    made = []
+
+    def factory(port, baud, **kw):
+        s = FakeSerial(clock, port, baud, **kw)
+        made.append(s)
+        return s
+
+    monkeypatch.setattr("rig.uart.serial.Serial", factory)
+    monkeypatch.setattr(rig.uart, "time", clock)       # only rig.uart's clock is faked
+    return made
+
+
+def collect(u, n, timeout=2.0):
+    out, t_end = [], time.monotonic() + timeout
+    while len(out) < n and time.monotonic() < t_end:
+        out += u.poll()
+        time.sleep(0.001)
+    return out
+
+
+def test_serial_uart_opens_port_exclusively_with_short_timeout(port):
     """2026-09-06 on the hardware: a second reader on the probe UART made the
     running job die with 'device reports readiness to read but returned no
     data (multiple access on port?)'. TIOCEXCL keeps hand tools out."""
-    calls = []
-
-    class FakeSerial:
-        def __init__(self, port, baud, **kw):
-            calls.append((port, baud, kw))
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr("rig.uart.serial.Serial", FakeSerial)
     with SerialUart("/dev/x", 115200):
         pass
-    assert calls and calls[0][2].get("exclusive") is True
+    assert port[0].port == "/dev/x" and port[0].baud == 115200
+    assert port[0].kw.get("exclusive") is True
+    assert port[0].kw.get("timeout") == 0.01
+    assert port[0].closed
 
 
-B = "boot,fw,chip=rp2350,sys_clk_khz=150000,dwt_cyccnt=yes"
+def test_lines_are_stamped_when_their_newline_arrives(port):
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, b"a\n")
+        port[0].feed(102.5, b"b\n")
+        u.start()
+        lines = collect(u, 2)
+        u.stop()
+    assert lines == [UartLine("a", 101.0, 1101.0), UartLine("b", 102.5, 1102.5)]
 
 
-def test_chan_line_gives_channels_and_fields():
-    s = parse_banner([B, "spec,steps_per_window=10,config=c,chan=D0:window|D6:dataload,foo=1"])
-    assert s.channels == {0: "window", 6: "dataload"}
-    assert s.fields == {"steps_per_window": "10", "foo": "1"}
-    assert s.config == "c" and s.channel_of("dataload") == 6 and s.channel_of("x") is None
+def test_chunk_with_several_lines_shares_its_read_stamp(port):
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, b"\r\nboot,x\r\n\r\nspec,signals=0\r\n\x00\r\n\r\n!rig,start\r\n")
+        u.start()
+        lines = collect(u, 3)
+        u.stop()
+    # the records' leading \r\n and a lone garbage byte give no lines
+    assert [(l.text, l.t_mono) for l in lines] == [
+        ("boot,x", 101.0), ("spec,signals=0", 101.0), ("!rig,start", 101.0)]
+    assert control_event(lines[2].text) == "start"
 
 
-def test_markers_is_an_alias_and_chan_wins():
-    assert parse_banner([B, "spec,markers=D0:window|D1:forward"]).channels == {0: "window", 1: "forward"}
-    assert parse_banner([B, "spec,markers=D0:window,chan=D2:x"]).channels == {2: "x"}
+def test_reads_take_what_is_waiting_never_a_fixed_4096(port):
+    chunk = b"line one\nline two\n"
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, chunk)
+        u.start()
+        collect(u, 2)
+        u.stop()
+    assert len(chunk) in port[0].reads
+    assert set(port[0].reads) <= {1, len(chunk)}
 
 
-def test_no_window_needed_and_no_channels_ok():
-    assert parse_banner([B, "spec,chan=D3:only"]).channels == {3: "only"}
-    assert parse_banner([B, "spec,config=c"]).channels == {}
+def test_partial_line_is_stamped_by_the_read_that_completes_it(port):
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, b"hel")
+        port[0].feed(101.2, b"lo\nwor")
+        port[0].feed(101.4, b"ld\n")
+        u.start()
+        lines = collect(u, 2)
+        u.stop()
+    assert [(l.text, l.t_mono) for l in lines] == [("hello", 101.2), ("world", 101.4)]
 
 
-@pytest.mark.parametrize("chan", ["D8:x", "D0:a|D0:b", "D0:a|D1:a", "D0:=cmd", "D0:1abc",
-                                  "D0:" + "a" * 17, "X0:a", "D0", "D0:", "D:a"])
-def test_bad_channels_are_spec_errors(chan):
-    with pytest.raises(SpecError):
-        parse_banner([B, f"spec,chan={chan}"])
+def test_stop_returns_unpolled_lines_and_the_unterminated_tail(port):
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, b"done\n")
+        port[0].feed(101.3, b"no newline")
+        u.start()
+        t_end = time.monotonic() + 2.0
+        while port[0].script and time.monotonic() < t_end:
+            time.sleep(0.001)
+        lines = u.stop()
+        assert u.stop() == []                    # second stop: nothing left, no thread
+    assert [(l.text, l.t_mono) for l in lines] == [("done", 101.0), ("no newline", 101.3)]
+
+
+def test_lookalike_lines_are_not_events(port):
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, b"x!rig,start\n!rig,start,1\n!RIG,START\n!rig,started\n"
+                            b"value=3 !rig,end\n\x00!rig,end\r\n")
+        u.start()
+        lines = collect(u, 6)
+        u.stop()
+    assert [control_event(l.text) for l in lines] == [None, None, None, None, None, "end"]
+
+
+def test_reader_error_surfaces_on_poll_and_stop_keeps_the_lines(port):
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, b"last words\n")
+        port[0].fail = OSError("unplugged")
+        u.start()
+        u._thread.join(1.0)
+        assert not u._thread.is_alive()
+        with pytest.raises(RuntimeError, match="UART reader failed: unplugged"):
+            u.poll()
+        with pytest.raises(RuntimeError, match="UART reader failed"):
+            u.poll()                             # stays failed
+        assert [l.text for l in u.stop()] == ["last words"]
+
+
+def test_exit_closes_the_port_after_a_reader_error_without_raising(port):
+    u = SerialUart("/dev/x")
+    with u:
+        port[0].fail = OSError("unplugged")
+        u.start()
+        u._thread.join(1.0)
+    assert port[0].closed and u.ser is None and u._thread is None
+
+
+def test_start_twice_raises_and_restart_after_stop_works(port):
+    with SerialUart("/dev/x") as u:
+        u.start()
+        with pytest.raises(RuntimeError, match="start\\(\\) called while a reader is running"):
+            u.start()
+        u.stop()
+        port[0].feed(101.0, b"again\n")
+        u.start()
+        assert [l.text for l in collect(u, 1)] == ["again"]
+
+
+def test_start_before_open_raises():
+    with pytest.raises(RuntimeError, match="before the port was opened"):
+        SerialUart("/dev/x").start()
+
+
+def test_drain_only_before_start(port):
+    with SerialUart("/dev/x") as u:
+        u.start()
+        with pytest.raises(RuntimeError, match="drain\\(\\) called while the reader runs"):
+            u.drain()
+
+
+def test_drain_drops_stale_bytes_and_the_partial_buffer(port, monkeypatch):
+    monkeypatch.setattr(rig.uart, "time", time)          # drain() loops on the real clock
+    with SerialUart("/dev/x") as u:
+        u._buf = b"half a li"
+        port[0].feed(0.0, b"old image output\n")
+        u.drain()
+        assert u._buf == b"" and not port[0].script
+        port[0].feed(0.0, b"ne\nnew\n")
+        u.start()
+        assert [l.text for l in collect(u, 2)] == ["ne", "new"]
+
+
+def test_stop_without_start_returns_nothing(port):
+    with SerialUart("/dev/x") as u:
+        assert u.poll() == [] and u.stop() == []
+
+
+# -- line length cap --------------------------------------------------------
+
+def run_until_consumed(port, u, timeout=5.0):
+    """Start the reader, poll until the fake port is empty, stop; all lines."""
+    u.start()
+    got, t_end = [], time.monotonic() + timeout
+    while port[0].script and time.monotonic() < t_end:
+        got += u.poll()
+        time.sleep(0.001)
+    return got + u.stop()
+
+
+def test_line_cap_constants():
+    assert MAX_LINE_BYTES == 4096
+    assert (CUT_MARKER, CUT_PREFIX) == (" [cut]", "[cut] ")
+
+
+def test_line_of_exactly_max_bytes_is_not_cut(port):
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, b"a" * MAX_LINE_BYTES + b"\n" + b"b" * (MAX_LINE_BYTES + 1) + b"\n")
+        got = run_until_consumed(port, u)
+    assert [g.text for g in got] == ["a" * MAX_LINE_BYTES,
+                                     "b" * MAX_LINE_BYTES + CUT_MARKER, CUT_PREFIX + "b"]
+
+
+def test_megabyte_without_newline_stays_bounded_and_is_cut_into_marked_pieces(port):
+    total = 1_000_000
+    data = b"x" * total
+    with SerialUart("/dev/x") as u:
+        for i in range(0, total, 1024):
+            port[0].feed(101.0, data[i:i + 1024])
+        seen, split = [], u._split
+
+        def spy(*a):                                 # buffer before and after each split
+            seen.append(len(u._buf))
+            split(*a)
+            seen.append(len(u._buf))
+
+        u._split = spy
+        got = run_until_consumed(port, u)
+    assert max(seen) <= MAX_LINE_BYTES + max(port[0].reads)
+    assert max(seen[1::2]) <= MAX_LINE_BYTES          # what stays between reads
+    n, rest = divmod(total, MAX_LINE_BYTES)           # 244 full pieces, 576 bytes left
+    assert len(got) == n + 1
+    assert got[0].text == "x" * MAX_LINE_BYTES + CUT_MARKER
+    assert all(g.text == CUT_PREFIX + "x" * MAX_LINE_BYTES + CUT_MARKER for g in got[1:n])
+    assert got[n].text == CUT_PREFIX + "x" * rest     # tail flushed by stop()
+    assert all(control_event(g.text) is None for g in got)
+
+
+def test_control_word_after_a_cut_line_is_detected(port):
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, b"z" * 5000 + b"\r\n\r\n!rig,start\r\n")
+        got = run_until_consumed(port, u)
+    assert [g.text for g in got] == ["z" * MAX_LINE_BYTES + CUT_MARKER,
+                                     CUT_PREFIX + "z" * (5000 - MAX_LINE_BYTES), "!rig,start"]
+    assert [control_event(g.text) for g in got] == [None, None, "start"]
+
+
+def test_continuation_of_a_cut_line_is_never_an_event(port):
+    """A cut that lands right before a control word must not turn the tail of
+    a long line into a full line: 'qqq...!rig,start' is ordinary output."""
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, b"q" * MAX_LINE_BYTES + b"!rig,start\r\n!rig,end\r\n")
+        got = run_until_consumed(port, u)
+    assert [g.text for g in got] == ["q" * MAX_LINE_BYTES + CUT_MARKER,
+                                     CUT_PREFIX + "!rig,start", "!rig,end"]
+    assert [control_event(g.text) for g in got] == [None, None, "end"]
+
+
+def test_stop_caps_and_marks_the_unterminated_tail(port):
+    with SerialUart("/dev/x") as u:
+        u.start()
+        u._buf = b"y" * 5000          # the idle reader never touches _buf on an empty read
+        got = u.stop()
+    assert [g.text for g in got] == ["y" * MAX_LINE_BYTES + CUT_MARKER,
+                                     CUT_PREFIX + "y" * (5000 - MAX_LINE_BYTES)]
+
+
+# -- review focus: flood, garbage, partial last line --------------------------
+
+def test_flood_every_line_kept_and_events_found(port):
+    lines = [f"dbg,{i},{'x' * 60}" for i in range(5000)]
+    lines.insert(2500, "!rig,start")
+    payload = ("\r\n".join(lines) + "\r\n").encode()
+    with SerialUart("/dev/x") as u:
+        for i in range(0, len(payload), 333):
+            port[0].feed(101.0 + i / 1e6, payload[i:i + 333])
+        got = run_until_consumed(port, u)
+    assert [g.text for g in got] == lines
+    assert [control_event(g.text) for g in got].count("start") == 1
+
+
+def test_garbage_bytes_never_raise_or_trigger(port):
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, b"\xff\xfe\x00!rig,st\x80art\r\n")
+        port[0].feed(101.1, b"\x00\x00!rig,start\x00\r\n")
+        got = run_until_consumed(port, u)
+    assert len(got) == 2
+    assert control_event(got[0].text) is None
+    # NUL bytes are control characters: clean() drops them, the rest is exact
+    assert control_event(got[1].text) == "start"
+
+
+def test_partial_last_line_returned_by_stop(port):
+    with SerialUart("/dev/x") as u:
+        port[0].feed(101.0, b"boot,a\r\nhalf a li")
+        got = run_until_consumed(port, u)
+    assert [g.text for g in got] == ["boot,a", "half a li"]
