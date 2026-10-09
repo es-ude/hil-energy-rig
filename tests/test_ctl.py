@@ -29,8 +29,7 @@ config_id = "c"
 [rig]
 dut = "rp2350"
 [measurement]
-n_steps = 10
-repeats = 1
+max_duration_s = 10
 timeout_s = 60
 '''
 

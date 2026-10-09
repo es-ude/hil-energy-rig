@@ -1,4 +1,4 @@
-"""Submitter-authored manifest.toml and bundle validation (spec §4)."""
+"""Submitter-authored manifest.toml and bundle validation (spec §3)."""
 from __future__ import annotations
 
 import dataclasses
@@ -11,13 +11,18 @@ from .registry import Registry
 MANIFEST_NAME = "manifest.toml"
 ELF_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")     # plain filename: it is interpolated into openocd's Tcl
 RESERVED_NAMES = ("results", "job.toml", "error.txt", "cancel.request", "rigd-stdout.log")
-MAX_REPEATS = 1000
-MAX_TIMEOUT_S = 4 * 3600
-MAX_SECONDS_PER_REPEAT = 60.0
-# The analysis profiles (rig/profiles). Spelled out here so the manifest stays
-# free of numpy; tests/test_profiles.py keeps it equal to PROFILES.
-PROFILE_NAMES = ("train_steps", "none")
-DEFAULT_PROFILE = "train_steps"
+MAX_DURATION_S = 4 * 3600       # upper bound of one span, counted from the measurement start
+MAX_TIMEOUT_S = 3600            # rig-run start -> measurement start (power, flash, boot, wait)
+START_MODES = ("uart", "boot")
+MEASUREMENT_KEYS = ("max_duration_s", "timeout_s", "start")
+# Keys of the repeat/profile format (<= 0.4): rejected with the replacement
+# named, so an old bundle fails with a hint instead of a bare "unknown key".
+REMOVED_KEYS = {
+    "repeats": "one span per job; set max_duration_s",
+    "seconds_per_repeat": "one span per job; set max_duration_s",
+    "profile": "analysis profiles were removed; the rig is generic",
+    "n_steps": "analysis profiles were removed; the rig is generic",
+}
 
 
 class ManifestError(ValueError):
@@ -31,11 +36,9 @@ class Manifest:
     config_id: str
     dut: str
     rig_id: str | None
-    repeats: int
+    max_duration_s: float
     timeout_s: int
-    seconds_per_repeat: float = 3.0
-    n_steps: int | None = None          # train_steps: steps per window
-    profile: str = DEFAULT_PROFILE
+    start: str = "uart"
 
 
 def _need(table: dict, section: str, key: str):
@@ -51,6 +54,18 @@ def _positive_int(table: dict, section: str, key: str) -> int:
     return v
 
 
+def _check_measurement_keys(ms: dict) -> None:
+    """Old keys first (they carry a hint), then anything else unknown: a typo
+    must not silently become a default."""
+    for key in ms:
+        if key in REMOVED_KEYS:
+            raise ManifestError(f"[measurement] {key} is no longer supported: {REMOVED_KEYS[key]}")
+    unknown = sorted(k for k in ms if k not in MEASUREMENT_KEYS)
+    if unknown:
+        raise ManifestError(f"[measurement] unknown key(s) {', '.join(unknown)}; "
+                            f"allowed: {', '.join(MEASUREMENT_KEYS)}")
+
+
 def parse_manifest(text: str) -> Manifest:
     try:
         data = tomllib.loads(text)
@@ -62,33 +77,29 @@ def parse_manifest(text: str) -> Manifest:
     for name, t in (("firmware", fw), ("rig", rig), ("measurement", ms)):
         if not isinstance(t, dict):
             raise ManifestError(f"missing [{name}] table")
-    spr = ms.get("seconds_per_repeat", 3.0)
-    if not isinstance(spr, (int, float)) or not 0 < spr <= MAX_SECONDS_PER_REPEAT:
-        raise ManifestError(f"[measurement] seconds_per_repeat must be in (0, {MAX_SECONDS_PER_REPEAT}]")
+    _check_measurement_keys(ms)
     elf = str(_need(fw, "firmware", "elf"))
     if not ELF_NAME_RE.match(elf):
         raise ManifestError(f"[firmware] elf must be a plain filename (letters, digits, . _ -): {elf!r}")
-    repeats = _positive_int(ms, "measurement", "repeats")
+    max_d = _need(ms, "measurement", "max_duration_s")
+    # bool is an int subclass; nan and inf fail the range test
+    if not isinstance(max_d, (int, float)) or isinstance(max_d, bool) or not 0 < max_d <= MAX_DURATION_S:
+        raise ManifestError(f"[measurement] max_duration_s must be a number in (0, {MAX_DURATION_S}]")
     timeout_s = _positive_int(ms, "measurement", "timeout_s")
-    if repeats > MAX_REPEATS:
-        raise ManifestError(f"[measurement] repeats > {MAX_REPEATS}")
     if timeout_s > MAX_TIMEOUT_S:
         raise ManifestError(f"[measurement] timeout_s > {MAX_TIMEOUT_S}")
-    profile = ms.get("profile", DEFAULT_PROFILE)
-    if profile not in PROFILE_NAMES:
-        raise ManifestError(f"[measurement] profile must be one of "
-                            f"{', '.join(PROFILE_NAMES)}: {profile!r}")
+    start = ms.get("start", "uart")
+    if start not in START_MODES:
+        raise ManifestError(f"[measurement] start must be one of {', '.join(START_MODES)}: {start!r}")
     return Manifest(
         elf=elf,
         git_sha=str(_need(fw, "firmware", "git_sha")),
         config_id=str(_need(fw, "firmware", "config_id")),
         dut=str(_need(rig, "rig", "dut")),
         rig_id=(str(rig["rig_id"]) if "rig_id" in rig else None),
-        repeats=repeats,
+        max_duration_s=float(max_d),
         timeout_s=timeout_s,
-        seconds_per_repeat=float(spr),
-        n_steps=_positive_int(ms, "measurement", "n_steps") if "n_steps" in ms else None,
-        profile=profile,
+        start=start,
     )
 
 
