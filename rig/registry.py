@@ -19,11 +19,11 @@ class RigEntry:
     probe_serial: str
     ppk2_serial: str
     wiring: int
-    logic_map: dict[str, str]
+    logic_map: dict[str, str]                  # physical keys d0..d7 -> GPn (spec §9)
     notes: str = ""
     backend: str = "ppk2"
-    selftest_e_step_uJ: tuple[float, float] | None = None
-    selftest_spread_pct: float | None = None   # per-rig E_step spread limit; default in selftest.py
+    selftest_e_frame_uJ: tuple[float, float] | None = None   # signal 7 e_high band; selftest.py
+    selftest_spread_pct: float | None = None   # per-rig spread limit across runs; default in selftest.py
 
 
 @dataclasses.dataclass
@@ -45,6 +45,26 @@ class Registry:
                       key=lambda r: r.rig_id)
 
 
+def _frame_band(rig_id: str, raw: dict) -> tuple[float, float] | None:
+    if "selftest_e_step_uJ" in raw:
+        # Calibrated on the previous selftest firmware (energy per step); the
+        # frame energy of signal 7 is a different quantity, nothing carries over.
+        raise RegistryError(f"[{rig_id}] selftest_e_step_uJ was renamed selftest_e_frame_uJ; "
+                            "recalibrate with rigctl selftest on the new firmware")
+    band = raw.get("selftest_e_frame_uJ")
+    if band is None:
+        return None
+    if not isinstance(band, list) or len(band) != 2:
+        raise RegistryError(f"[{rig_id}] selftest_e_frame_uJ needs [lo, hi]")
+    try:
+        lo, hi = float(band[0]), float(band[1])
+    except (TypeError, ValueError):
+        raise RegistryError(f"[{rig_id}] selftest_e_frame_uJ needs two numbers [lo, hi]") from None
+    if lo > hi:
+        raise RegistryError(f"[{rig_id}] selftest_e_frame_uJ needs lo <= hi, got [{lo}, {hi}]")
+    return lo, hi
+
+
 def _entry(rig_id: str, raw: dict) -> RigEntry:
     for key in ("dut", "probe_serial", "ppk2_serial", "wiring"):
         if key not in raw:
@@ -52,11 +72,7 @@ def _entry(rig_id: str, raw: dict) -> RigEntry:
     backend = raw.get("backend", "ppk2")
     if backend not in BACKENDS:
         raise RegistryError(f"[{rig_id}] backend must be one of {BACKENDS}")
-    band = raw.get("selftest_e_step_uJ")
-    if band is not None:
-        if len(band) != 2:
-            raise RegistryError(f"[{rig_id}] selftest_e_step_uJ needs [lo, hi]")
-        band = (float(band[0]), float(band[1]))
+    band = _frame_band(rig_id, raw)
     spread = raw.get("selftest_spread_pct")
     if spread is not None:
         spread = float(spread)
@@ -71,7 +87,7 @@ def _entry(rig_id: str, raw: dict) -> RigEntry:
         logic_map={str(k): str(v) for k, v in raw.get("logic_map", {}).items()},
         notes=str(raw.get("notes", "")),
         backend=backend,
-        selftest_e_step_uJ=band,
+        selftest_e_frame_uJ=band,
         selftest_spread_pct=spread,
     )
 

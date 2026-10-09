@@ -94,3 +94,13 @@ def test_write_meta_unserializable_keeps_the_old_file(tmp_path):
 
 def test_repeat_era_writers_are_gone():
     assert not hasattr(R, "write_trace") and not hasattr(R, "write_uart_csv")
+
+
+def test_apply_total_row_mirrors_and_drops_stale_values():
+    """rig-run and rig-analyze share it: meta follows channels.csv's total row,
+    and an empty cell removes the key instead of keeping an old value."""
+    meta = {"energy_uJ": 1.0, "i_mean_uA": 2.0, "other": 3}
+    R.apply_total_row(meta, {"e_high_total_uJ": 5000.0, "i_high_uA": "900.5"})
+    assert meta == {"energy_uJ": 5000.0, "i_mean_uA": 900.5, "other": 3}
+    R.apply_total_row(meta, {"e_high_total_uJ": "", "i_high_uA": ""})
+    assert meta == {"other": 3}

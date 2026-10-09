@@ -405,9 +405,7 @@ class Job:
             self.analysis_failed = True
             self.error = RunError(f"analysis failed: {e}")
             return
-        for key, col in (("energy_uJ", "e_high_total_uJ"), ("i_mean_uA", "i_high_uA")):
-            if total[col] != "":
-                self.meta[key] = float(total[col])
+        results.apply_total_row(self.meta, total)
         if notes:
             self.meta["trace_notes"] = notes
         self.log.info("span analysed: E=%s uJ, I=%s uA",

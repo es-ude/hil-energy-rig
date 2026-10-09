@@ -2,8 +2,9 @@
 # je Board eine Debug Probe und ein PPK2. Verdrahtung ueberall gleich:
 # 3V3 Pin 36 -> PPK2 VOUT + Logic-Port VCC, GP2..GP5 (Pins 4-7) -> D0..D3,
 # GP6..GP9 (Pins 9-12, Pin 8 ist GND) -> D4..D7, GND gemeinsam, USB-Buchse des
-# Pico leer. Seriennummern sind die echten Geraete; bei Abweichung bricht
-# rig-run den Job ab.
+# Pico leer. signal n der Firmware ist GPIO pin_d0 + n und liegt auf PPK2 Dn;
+# logic_map haelt die physische Zuordnung, meta.toml uebernimmt sie je Signal.
+# Seriennummern sind die echten Geraete; bei Abweichung bricht rig-run den Job ab.
 #
 # Namen in Anschlussreihenfolge: rig-a Pico (RP2040), rig-b Pico 2 (RP2350),
 # rig-c Pico W (RP2040), rig-d Pico 2 W (RP2350). Achtung beim Lesen alter
@@ -11,17 +12,23 @@
 # vom Pico 2 (dut rp2350, Probe E664A836A367AF37, PPK2 E0BC5A859854);
 # meta.toml traegt dut und Seriennummern, danach richten.
 #
-# dut kennt nur "rp2040" und "rp2350" (flash.py TARGETS, run.py
+# dut kennt nur "rp2040" und "rp2350" (flash.py TARGETS, session.py
 # EXPECTED_SYS_CLK_KHZ, rig_selftest-<dut>.elf). Die W-Boards tragen dieselbe
 # dut wie ihr Basis-Board; ein Job ohne rig_id im Manifest landet auf dem
 # ersten freien Rig mit passender dut, also je nach Auslastung auf dem W- oder
 # dem Basis-Board. Vergleichbare Messreihen pinnen rig_id.
 #
-# selftest_e_step_uJ stammt aus den ersten rigctl-selftest-Laeufen je Rig
-# und gilt fuer rig_selftest mit iterationsweiser Frist (Tags ab 2026-09-15);
-# die v0.2.8-Elfs ueberziehen die Phasen auf dem RP2040 (2060/2540/610 us,
-# ~431 uJ) und fallen durch -- rigctl selftest zeigt den Stempel des Elf. W-Boards blinken beim Boot nicht (LED am
-# CYW43, der stromlos bleibt) -- Lebenszeichen ist die UART-boot-Zeile.
+# W-Boards blinken beim Boot nicht (LED am CYW43, der stromlos bleibt) --
+# Lebenszeichen ist die UART-boot-Zeile.
+#
+# Selbsttest (rigctl selftest <rig> --runs N): optional je Rig
+#   selftest_e_frame_uJ = [lo, hi]   Band fuer den Median von e_high_uJ des
+#                                    signal 7 (Last eines Frames) ueber die Laeufe
+#   selftest_spread_pct = x          Grenze der Streuung ueber die Laeufe
+#                                    (Default 0.5 %)
+# Beide werden erst nach Messung mit der aktuellen rig_selftest-Firmware
+# eingetragen. Die Baender der frueheren Firmware (selftest_e_step_uJ) gelten
+# nicht mehr; der alte Schluessel wird beim Laden abgelehnt.
 
 [rig-a]
 dut          = "rp2040"
@@ -30,15 +37,6 @@ ppk2_serial  = "D1B1D4A83E57"
 wiring       = 1
 logic_map    = { d0 = "GP2", d1 = "GP3", d2 = "GP4", d3 = "GP5", d4 = "GP6", d5 = "GP7", d6 = "GP8", d7 = "GP9" }
 notes        = "Pico (RP2040). 3V3 pin 36 -> PPK2 VOUT + logic VCC; GP2..GP5 = pins 4-7 -> D0..D3, GP6..GP9 = pins 9-12 -> D4..D7 (pin 8 = GND). Connected 2026-09-15."
-# rigctl selftest: E_step median must fall in this band. Measured 414.4 and
-# 415.7 uJ warm (2026-09-15, two runs of 10 repeats, selftest firmware with
-# per-iteration deadline, D0..D3 and D4..D7). RP2040 boards read ~1.5-1.7 %
-# low on the first run after power-up (seen on rig-c), so the band spans
-# -2.5 % / +2 % around the warm median 414.
-selftest_e_step_uJ = [404.0, 422.0]
-# The RP2040 spreads 0.18-0.20 % between repeats (random, no warm-up trend;
-# the Pico 2 spreads 0.02-0.05 %). Code default is 0.1 %.
-selftest_spread_pct = 0.5
 
 [rig-b]
 dut          = "rp2350"
@@ -47,12 +45,6 @@ ppk2_serial  = "E0BC5A859854"
 wiring       = 1
 logic_map    = { d0 = "GP2", d1 = "GP3", d2 = "GP4", d3 = "GP5", d4 = "GP6", d5 = "GP7", d6 = "GP8", d7 = "GP9" }
 notes        = "Pico 2 (RP2350), the board that was rig-a until 2026-09-15 (same probe and PPK2). 3V3 pin 36 -> PPK2 VOUT + logic VCC; GP2..GP5 = pins 4-7 -> D0..D3, GP6..GP9 = pins 9-12 -> D4..D7 (pin 8 = GND). Rewired and connected 2026-09-15."
-# rigctl selftest: measured 297.2 and 298.4 uJ (2026-09-15, two runs of 10
-# repeats, selftest firmware with per-iteration deadline, D0..D3 and D4..D7;
-# 307-310 uJ with the older chunked firmware); +-1.5 % around 298.
-selftest_e_step_uJ = [293.0, 303.0]
-# Spread 0.056 / 0.085 % in those runs; 0.2 leaves margin over the 0.1 default.
-selftest_spread_pct = 0.2
 
 [rig-c]
 dut          = "rp2040"
@@ -61,12 +53,6 @@ ppk2_serial  = "EFFD7DC1394B"
 wiring       = 1
 logic_map    = { d0 = "GP2", d1 = "GP3", d2 = "GP4", d3 = "GP5", d4 = "GP6", d5 = "GP7", d6 = "GP8", d7 = "GP9" }
 notes        = "Pico W (RP2040 + CYW43; no LED blink, LED sits on the CYW43 which stays unpowered). 3V3 pin 36 -> PPK2 VOUT + logic VCC; GP2..GP5 = pins 4-7 -> D0..D3, GP6..GP9 = pins 9-12 -> D4..D7 (pin 8 = GND). Connected 2026-09-15."
-# rigctl selftest: 405.9 uJ on the first run after power-up (cold), 412.8 and
-# 411.3 uJ on the next two (2026-09-15, 10 repeats each, D0..D3 and D4..D7);
-# band -2.5 % / +2 % around the warm median 412.
-selftest_e_step_uJ = [402.0, 420.0]
-# RP2040 like rig-a: 0.03-0.15 % spread between repeats (2026-09-15).
-selftest_spread_pct = 0.5
 
 [rig-d]
 dut          = "rp2350"
@@ -75,9 +61,3 @@ ppk2_serial  = "ED1AA90394DC"
 wiring       = 1
 logic_map    = { d0 = "GP2", d1 = "GP3", d2 = "GP4", d3 = "GP5", d4 = "GP6", d5 = "GP7", d6 = "GP8", d7 = "GP9" }
 notes        = "Pico 2 W (RP2350 + CYW43; no LED blink, LED sits on the CYW43 which stays unpowered). 3V3 pin 36 -> PPK2 VOUT + logic VCC; GP2..GP5 = pins 4-7 -> D0..D3, GP6..GP9 = pins 9-12 -> D4..D7 (pin 8 = GND). Connected 2026-09-15."
-# rigctl selftest: measured 306.4 and 306.2 uJ (2026-09-15, two runs of 10
-# repeats, D0..D3 and D4..D7; 2.7 % above the plain Pico 2, the CYW43 sits on
-# the same rail); band -2 % / +1.5 % around 306.
-selftest_e_step_uJ = [300.0, 311.0]
-# Spread 0.108 / 0.082 % in those runs; 0.2 like rig-b.
-selftest_spread_pct = 0.2

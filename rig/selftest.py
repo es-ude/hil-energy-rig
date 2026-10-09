@@ -1,4 +1,19 @@
-"""The rig_selftest firmware as canonical reference job (spec §8.3)."""
+"""The rig_selftest firmware as canonical reference job (spec §9).
+
+The firmware drives all eight signals: rig_measure_start(), SYNC_GAP_MS, then
+FRAMES frames of FRAME_MS in which all eight rise in one register write and
+signal n falls after width_ms(n) = n+1 ms (signal 7 ends with the load);
+SYNC_GAP_MS after the last fall rig_measure_end(). One job is judged from its
+channels.csv and meta.toml; the frame energy of signal 7 across jobs.
+
+Sync errors, signed ms, positive = the host's cut lies LATER than the
+firmware's request. rig-run maps each control line to the start of its
+transmission (tx_time_s, spec §6) and the firmware counts SYNC_GAP_MS from the
+call, so no transmission term appears here:
+    start: first rise at SYNC_GAP_MS - e_s  ->  e_s = SYNC_GAP_MS - t_first_rise
+    end:   duration = t_last_fall + SYNC_GAP_MS + e_e
+           ->  e_e = (duration - t_last_fall) - SYNC_GAP_MS
+"""
 from __future__ import annotations
 
 import pathlib
@@ -8,107 +23,124 @@ import subprocess
 
 import tomli_w
 
-from .manifest import MAX_TIMEOUT_S
+from .check import as_float, clamp_problems, stream_gap_problem
 from .registry import RigEntry
+from .signals import N_SIGNALS, signal_name
+from .synth import FRAMES, SYNC_GAP_MS, width_ms
 
-EXPECTED_T_US = {"forward": 2000.0, "backward": 2500.0, "optim": 500.0}
-STEPS_PER_WINDOW = 10
-SECONDS_PER_REPEAT = 3.0
-T_TOL_PCT = 1.0
-# Default; the registry overrides it per rig (selftest_spread_pct). Observed
-# 0.03-0.05 % on the Pico 2 (2026-09-06), 0.18-0.20 % on the Pico / RP2040
-# (2026-09-15, random between repeats, no warm-up trend).
-SPREAD_TOL_PCT = 0.1
-# Per channel: pulses per frame and median pulse width in us (None: checked
-# via energy.csv above). Every channel has its own signature (spec §6.1), so a
-# swapped or dead wire on any of D0..D7 fails.
-EXPECTED_CHANNELS = {0: (1, None), 1: (STEPS_PER_WINDOW, None), 2: (STEPS_PER_WINDOW, None),
-                     3: (STEPS_PER_WINDOW, None), 4: (1, 1000.0), 5: (1, 2000.0),
-                     6: (1, 3000.0), 7: (1, 4000.0)}
+SELFTEST_ELF = "rig_selftest.elf"
+SELFTEST_CONFIG_ID = "rig_selftest"       # the firmware's spec line echoes it
+# The span is ~2 s (50 ms + 20 frames of 100 ms + 50 ms); max_duration_s only
+# bounds a firmware that never sends !rig,end, which then fails on end_reason.
+SELFTEST_MAX_DURATION_S = 10
+SELFTEST_TIMEOUT_S = 60
+SYNC_TOL_MS = 20
 WIDTH_TOL_PCT = 1.0
 WIDTH_TOL_MIN_US = 20.0       # two samples at 100 kHz
-MIN_FRAMES = 3
-COMMON_EDGE_US = 10.0         # one sample: D4..D7 rise in one register write
+COMMON_EDGE_US = 10.0         # one sample: all eight rise in one register write
+FRAME_SIGNAL = 7              # high exactly while the frame's load runs
+# Default; the registry overrides it per rig (selftest_spread_pct). The spread
+# across separate jobs (reflash and power cycle each) is still to be measured
+# on hardware (spec §12.4); in-job repeats of the previous firmware spread
+# 0.03-0.20 %.
+SPREAD_TOL_PCT = 0.5
 
 
-def check_selftest(rows: list[dict], entry: RigEntry,
-                   channel_rows: list[dict]) -> list[str]:
-    problems: list[str] = check_channels(channel_rows)
-    reps = [r for r in rows if r["repeat"] != "agg"]
-    for phase, exp in EXPECTED_T_US.items():
-        ts = [float(r["t_us"]) for r in reps if r["phase"] == phase and r["t_us"] != ""]
-        if not ts:
-            problems.append(f"{phase}: no phase intervals measured")
+def _by_signal(rows: list[dict]) -> dict[str, dict]:
+    return {str(r.get("signal")): r for r in rows}
+
+
+def _column(rows: list[dict], col: str) -> list[float]:
+    by = _by_signal(rows)
+    vals = (as_float(by.get(signal_name(n), {}).get(col)) for n in range(N_SIGNALS))
+    return [v for v in vals if v is not None]
+
+
+def sync_errors_ms(rows: list[dict]) -> tuple[float, float] | None:
+    """(start, end) error in ms, positive = cut late; None without edges."""
+    rises, falls = _column(rows, "t_first_rise_us"), _column(rows, "t_last_fall_us")
+    duration = as_float(_by_signal(rows).get("total", {}).get("t_high_total_us"))
+    if not rises or not falls or duration is None:
+        return None
+    start = SYNC_GAP_MS - min(rises) / 1000.0
+    end = (duration - max(falls)) / 1000.0 - SYNC_GAP_MS
+    return start, end
+
+
+def frame_energy_uJ(rows: list[dict]) -> float | None:
+    return as_float(_by_signal(rows).get(signal_name(FRAME_SIGNAL), {}).get("e_high_uJ"))
+
+
+def spread_pct(values: list[float]) -> float:
+    med = statistics.median(values)
+    return 100.0 * statistics.pstdev(values) / med if med else float("inf")
+
+
+def check_selftest_job(rows: list[dict], meta: dict) -> list[str]:
+    """One selftest job: every signal FRAMES complete pulses of its width, a
+    common rise, both cuts within SYNC_TOL_MS, ended by !rig,end, no clamp,
+    no stream gap. A swapped or dead wire on any of D0..D7 fails."""
+    problems: list[str] = []
+    by = _by_signal(rows)
+    rises = []
+    for n in range(N_SIGNALS):
+        name = signal_name(n)
+        row = by.get(name)
+        if row is None:
+            problems.append(f"{name}: no row in channels.csv")
             continue
-        med = statistics.median(ts)
-        if abs(med - exp) > exp * T_TOL_PCT / 100:
-            problems.append(f"{phase}: {med:.1f} us, expected {exp:.0f} us (+-{T_TOL_PCT} %)")
-        ns = [int(r["n"]) for r in reps if r["phase"] == phase and r["n"] != ""]
-        n_med = int(statistics.median(ns)) if ns else 0
-        if n_med != STEPS_PER_WINDOW:
-            problems.append(f"{phase}: {n_med} intervals per window, "
-                            f"expected {STEPS_PER_WINDOW}")
-    e = [float(r["e_step_uJ"]) for r in reps if r["phase"] == "window"]
-    if len(e) < 2:
-        problems.append("fewer than 2 repeats")
-        return problems
-    med = statistics.median(e)
-    spread = 100.0 * statistics.pstdev(e) / med if med else float("inf")
-    tol = entry.selftest_spread_pct or SPREAD_TOL_PCT
-    if spread > tol:
-        problems.append(f"E_step spread {spread:.3f} % over {len(e)} repeats "
-                        f"(limit {tol} %)")
-    if entry.selftest_e_step_uJ:
-        lo, hi = entry.selftest_e_step_uJ
-        if not lo <= med <= hi:
-            problems.append(f"E_step {med:.2f} uJ outside band [{lo}, {hi}] uJ")
+        if row.get("driven") != "yes":
+            problems.append(f"{name}: not driven according to the spec line -- wrong firmware?")
+        k = int(as_float(row.get("n_high")) or 0)
+        if k != FRAMES:
+            problems.append(f"{name}: {k} complete pulses, expected {FRAMES} -- wire swapped or dead?")
+        t = as_float(row.get("t_high_us"))
+        exp = width_ms(n) * 1000.0
+        tol = max(exp * WIDTH_TOL_PCT / 100, WIDTH_TOL_MIN_US)
+        if t is not None and abs(t - exp) > tol:
+            problems.append(f"{name}: pulse {t:.0f} us, expected {exp:.0f} us (+-{tol:.0f} us) "
+                            "-- wire swapped or dead?")
+        r = as_float(row.get("t_first_rise_us"))
+        if r is not None:
+            rises.append(r)
+    if len(rises) == N_SIGNALS and max(rises) - min(rises) > COMMON_EDGE_US:
+        problems.append("no common rise of all eight signals (first rises "
+                        + ", ".join(f"{x:.0f}" for x in rises) + " us)")
+    sync = sync_errors_ms(rows)
+    if sync is None:
+        problems.append("sync errors not measurable: no edges or no total row")
+    else:
+        for label, err in zip(("start", "end"), sync):
+            if abs(err) > SYNC_TOL_MS:
+                problems.append(f"sync {label} error {err:+.1f} ms, limit +-{SYNC_TOL_MS} ms "
+                                "(positive = cut late)")
+    reason = meta.get("end_reason")
+    if reason != "end":
+        problems.append(f"end_reason = {reason}, expected end -- the firmware's !rig,end was not used")
+    problems += clamp_problems(meta)
+    if gap := stream_gap_problem(meta):
+        problems.append(gap)
     return problems
 
 
-def _num(v) -> float | None:
-    return None if v == "" or v is None else float(v)
-
-
-def check_channels(channel_rows: list[dict]) -> list[str]:
-    """channels.csv against the D0..D7 signatures: pulse counts per frame,
-    D4..D7 widths, and D4..D7 rising in the same sample."""
+def check_selftest_runs(per_job_e_uJ: list[float], entry: RigEntry) -> list[str]:
+    """Across jobs: median frame energy of signal 7 in the registry band (if
+    set) and its spread within the rig's limit. One value: band only."""
+    if not per_job_e_uJ:
+        return ["no run delivered a signal 7 energy"]
     problems: list[str] = []
-    reps = sorted({r["repeat"] for r in channel_rows if r["repeat"] != "agg"})
-    if not reps:
-        return ["channels.csv has no repeat rows"]
-    widths: dict[int, list[float]] = {c: [] for c in EXPECTED_CHANNELS}
-    for rep in reps:
-        by_ch = {r["ch"]: r for r in channel_rows if r["repeat"] == rep}
-        frames = int(_num(by_ch.get("D0", {}).get("n_high")) or 0)
-        if frames < MIN_FRAMES:
-            problems.append(f"repeat {rep}: {frames} complete frames on D0, need >= {MIN_FRAMES}")
-            continue
-        rises = []
-        for c, (per, _) in EXPECTED_CHANNELS.items():
-            row = by_ch.get(f"D{c}", {})
-            n = int(_num(row.get("n_high")) or 0)
-            # Complete pulses in the partial frames at both capture ends count,
-            # complete frames do not (frames = complete D0 windows): up to two
-            # extra frames' worth; one frame's signature may be clipped.
-            if not (frames - 1) * per <= n <= (frames + 2) * per:
-                problems.append(f"repeat {rep}: D{c}: {n} pulses, expected "
-                                f"{(frames - 1) * per}..{(frames + 2) * per} -- wire swapped or dead?")
-            t = _num(row.get("t_high_us"))
-            if t is not None:
-                widths[c].append(t)
-            if c >= 4:
-                rises.append(_num(row.get("t_first_rise_us")))
-        if None not in rises and max(rises) - min(rises) > COMMON_EDGE_US:
-            problems.append(f"repeat {rep}: D4..D7 have no common edge (first rises "
-                            + ", ".join(f"{x:.0f}" for x in rises) + " us)")
-    for c, (_, exp) in EXPECTED_CHANNELS.items():
-        if exp is None or not widths[c]:
-            continue
-        t = statistics.median(widths[c])
-        tol = max(exp * WIDTH_TOL_PCT / 100, WIDTH_TOL_MIN_US)
-        if abs(t - exp) > tol:
-            problems.append(f"D{c}: pulse {t:.0f} us, expected {exp:.0f} us (+-{tol:.0f} us) "
-                            "-- wire swapped or dead?")
+    med = statistics.median(per_job_e_uJ)
+    if len(per_job_e_uJ) >= 2:
+        spread = spread_pct(per_job_e_uJ)
+        tol = entry.selftest_spread_pct or SPREAD_TOL_PCT
+        if spread > tol:
+            problems.append(f"signal 7 e_high spread {spread:.3f} % over {len(per_job_e_uJ)} runs "
+                            f"(limit {tol} %)")
+    if entry.selftest_e_frame_uJ:
+        lo, hi = entry.selftest_e_frame_uJ
+        if not lo <= med <= hi:
+            problems.append(f"signal 7 e_high {med:.2f} uJ outside band [{lo}, {hi}] uJ "
+                            "(selftest_e_frame_uJ)")
     return problems
 
 
@@ -120,25 +152,20 @@ def _git_sha() -> str:
         return "unknown"
 
 
-def selftest_timeout_s(repeats: int) -> int:
-    """Flash + settle overhead plus twice the nominal measuring time: the
-    watchdog must outlive a healthy run at any --repeats, or the sentinel
-    reports a broken rig when it only ran long."""
-    return min(MAX_TIMEOUT_S, 120 + int(repeats * SECONDS_PER_REPEAT * 2))
+def selftest_manifest(entry: RigEntry) -> dict:
+    return {
+        "firmware": {"elf": SELFTEST_ELF, "git_sha": _git_sha(),
+                     "config_id": SELFTEST_CONFIG_ID},
+        "rig": {"dut": entry.dut, "rig_id": entry.rig_id},
+        "measurement": {"max_duration_s": SELFTEST_MAX_DURATION_S,
+                        "timeout_s": SELFTEST_TIMEOUT_S},
+    }
 
 
-def write_selftest_bundle(dest: pathlib.Path, elf: pathlib.Path, entry: RigEntry,
-                          repeats: int = 10) -> pathlib.Path:
+def write_selftest_bundle(dest: pathlib.Path, elf: pathlib.Path,
+                          entry: RigEntry) -> pathlib.Path:
     dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)   # staging/<user> is 0700
     dest.mkdir()
-    shutil.copy2(elf, dest / "rig_selftest.elf")
-    manifest = {
-        "firmware": {"elf": "rig_selftest.elf", "git_sha": _git_sha(),
-                     "config_id": "rig_selftest"},
-        "rig": {"dut": entry.dut, "rig_id": entry.rig_id},
-        "measurement": {"n_steps": STEPS_PER_WINDOW, "repeats": repeats,
-                        "timeout_s": selftest_timeout_s(repeats),
-                        "seconds_per_repeat": SECONDS_PER_REPEAT},
-    }
-    (dest / "manifest.toml").write_text(tomli_w.dumps(manifest))
+    shutil.copy2(elf, dest / SELFTEST_ELF)
+    (dest / "manifest.toml").write_text(tomli_w.dumps(selftest_manifest(entry)))
     return dest

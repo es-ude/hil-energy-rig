@@ -73,3 +73,18 @@ def write_meta(path: pathlib.Path, meta: dict) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+# meta key <- column of channels.csv's total row (spec §8.1: meta mirrors them)
+TOTAL_META = (("energy_uJ", "e_high_total_uJ"), ("i_mean_uA", "i_high_uA"))
+
+
+def apply_total_row(meta: dict, total: dict) -> None:
+    """energy_uJ / i_mean_uA in meta from the total row; an empty cell drops
+    the key, so a re-analysis never leaves a stale value behind."""
+    for key, col in TOTAL_META:
+        value = total.get(col)
+        if value is None or value == "":
+            meta.pop(key, None)
+        else:
+            meta[key] = float(value)
