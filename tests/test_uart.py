@@ -449,3 +449,18 @@ def test_partial_last_line_returned_by_stop(port):
         port[0].feed(101.0, b"boot,a\r\nhalf a li")
         got = run_until_consumed(port, u)
     assert [g.text for g in got] == ["boot,a", "half a li"]
+
+
+@pytest.mark.parametrize("line,ok", [
+    ("boot,fw,chip=rp2350,sys_clk_khz=150000,dwt_cyccnt=yes", True),
+    ("\r\nboot,fw,chip=rp2040,sys_clk_khz=125000\r", True),
+    ("boot,stage2", False),
+    ("boot,fw,chip=rp2350", False),
+    ("boot,fw,chip=rp2350,sys_clk_khz=fast", False),
+    ("boot,,chip=rp2350,sys_clk_khz=150000", False),
+    ("reboot,fw,chip=rp2350,sys_clk_khz=150000", False),
+])
+def test_is_boot_record_matches_what_parse_banner_reads(line, ok):
+    assert rig.uart.is_boot_record(line) is ok
+    if ok:
+        parse_banner([line, "spec,signals=none"])

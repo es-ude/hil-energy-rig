@@ -2,6 +2,7 @@
 without hardware, and drift.py's generic per-signal row is right."""
 import argparse
 import importlib.util
+import logging
 import math
 import pathlib
 import re
@@ -81,3 +82,56 @@ def test_drift_window_row_empty_window():
     assert row["samples"] == 0
     assert math.isnan(row["i_mean_uA"]) and math.isnan(row["e_window_mJ"])
     assert row["signal_1_pulses"] == 0 and math.isnan(row["signal_1_e_high_uJ"])
+
+
+def _uart_collect():
+    spec = importlib.util.spec_from_file_location("uart_collect_tool", ROOT / "uart_collect.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _FakeSerial:
+    """serial.Serial stand-in: the scripted chunks, then nothing."""
+
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+
+    def __call__(self, *args, **kwargs):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self, n):
+        return self.chunks.pop(0) if self.chunks else b""
+
+
+@pytest.mark.parametrize("tail,expected", [
+    (b"\x8f\xfe!rig,end", "��!rig,end [ohne Zeilenende]"),
+    (b"", None),
+    (b"\r\n  \r", None),
+])
+def test_uart_collect_keeps_the_unterminated_tail(monkeypatch, tail, expected):
+    """At a baud mismatch the garbage never ends with a newline: the tail is
+    the best clue and must be shown, marked, never as a control event."""
+    from rig.uart import control_event
+    uc = _uart_collect()
+    monkeypatch.setattr(uc, "drain", lambda ser: 0)
+    monkeypatch.setattr(uc.serial, "Serial", _FakeSerial([b"\r\nboot,fw\r\nhel", b"lo\r\n", tail]))
+    lines = uc.read_lines("/dev/null", 115200, 0.05, logging.getLogger("t"))
+    assert lines[:2] == ["boot,fw", "hello"]
+    assert lines[2:] == ([expected] if expected else [])
+    assert all(control_event(line) is None for line in lines)
+
+
+def test_uart_collect_caps_the_unterminated_tail(monkeypatch):
+    from rig.uart import MAX_LINE_BYTES
+    uc = _uart_collect()
+    monkeypatch.setattr(uc, "drain", lambda ser: 0)
+    monkeypatch.setattr(uc.serial, "Serial", _FakeSerial([b"x" * (3 * MAX_LINE_BYTES)]))
+    (line,) = uc.read_lines("/dev/null", 115200, 0.05, logging.getLogger("t"))
+    assert line == "x" * MAX_LINE_BYTES + " [ohne Zeilenende, gekuerzt]"

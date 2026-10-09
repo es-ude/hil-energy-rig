@@ -137,6 +137,8 @@ const char *rig_chip_name(void);
   touched. Main-loop only (RP2040 read-modify-write), as today.
 - Library-side idempotence: a second `rig_measure_start()` or an `end` before `start` emits
   nothing. The host still handles both (§4.3): applications may print the words themselves.
+  Hence boot-mode firmware also calls `rig_measure_start()` (ignored by the host) before
+  `rig_measure_end()`.
 - Guidance kept: UART costs current — emit `start` before the measured work and `end` after
   it, and do not print during the span when its energy matters.
 - The host build (`rig_hw_host.c`) captures UART output; `tests/test_rig_marker_host.py`
@@ -157,7 +159,11 @@ valid). Two boundaries are recorded on the monotonic clock the reader stamps wit
 
 A banner is **fresh** iff its `boot` line is stamped ≥ `t_flash` (boot mode: ≥ `t_on` for the
 measured boot). Banner validation (`parse_banner` + `check_spec`) runs on each fresh `spec`;
-each fresh `boot` resets the banner state.
+each fresh `boot` resets the banner state. Only `!rig,` lines are reserved: a `boot` line
+counts only with the record's shape (`boot,<name>,…,chip=<c>,sys_clk_khz=<int>`), `spec` and
+`err,signals,…` only as the first such line after a fresh boot; `err,i2c,nack`,
+`spec,sensor=ok`, `boot,stage2` or a second spec line are application output (amended
+2026-10-09, review F1).
 
 | Situation | Action | `event` / meta action |
 |---|---|---|
@@ -236,7 +242,8 @@ from `t_on` on.
   cut the power-off or the meta write; SIGKILL from rigd stays the backstop.
 - **Cleanup order** on every exit path (success, `end`/limit, error, cancel):
   1. stop the meter and leave both context managers → output off, PPK2 and UART ports closed,
-     reader thread joined — before any slow I/O;
+     reader thread joined — before any slow I/O; the meter's first, so the output is off before
+     the reader join (up to its join timeout) can wait (amended 2026-10-09, review F7);
   2. finalize the trace (rewrite the `.npy` headers to the final length);
   3. write uart.csv (already streamed during the job, §8; this flushes and closes it);
   4. write `meta.toml` atomically (temp + `os.replace`) with `end_reason`
@@ -265,7 +272,9 @@ from `t_on` on.
   notification time. A child that survives SIGKILL is not finished: its job stays in
   `running/` (force_off is still attempted) and `recover()` handles it at the next start.
 - The UART reader is a daemon thread joined on `stop()`; `start()` while running raises; the
-  port is opened `exclusive=True` (TIOCEXCL), so no second process can read concurrently.
+  port is opened `exclusive=True`, an advisory exclusive lock (`flock`): cooperating tools
+  such as rig-run and `uart_collect.py` refuse to share the port; a process that opens it
+  without the lock is not stopped (amended 2026-10-09, review F8).
 
 ### 5.4 rigd watchdog (last resort)
 
@@ -430,7 +439,9 @@ action = "start"
 
 ## 9. rigctl, rig-analyze, selftest, registry, hand tools
 
-- `rigctl check <job>`: generic verdict — required files present; `end_reason ∈ {end,
+- `rigctl check <job>`: generic verdict — required files present (meta.toml, channels.csv,
+  uart.csv; both trace files absent is the note "raw trace pruned (trace_retention_days)",
+  one of them absent fails; amended 2026-10-09, review F2); `end_reason ∈ {end,
   max_duration}`; `job_status = ok`; not `ended_by_wall_clock`; no cut clamp; `|stream_gap_ms|`
   within tolerance; channels.csv schema 2. Notes (not failures): driven-but-quiet signals, ignored events, reboots. A meta
   without `end_reason` → "result from an earlier rig version; not checkable"; `incomplete` →
@@ -524,7 +535,9 @@ and WIRING.md mapping table, registry `logic_map`, meta `signals.*.ppk2/gpio`).
   file is replaced atomically with a dated backup.
 - **Stage-2 migration** (idempotent): copy `rigd.toml`, `telegram.token` (mode/owner kept) from
   the old config dir when the new file does not exist; rewrite the old install path inside the
-  copied `rigd.toml`; write the new `install.env`; remove the old profile.d and udev files;
+  copied `rigd.toml`; write the new `install.env`; remove the old udev and profile.d files
+  only right after their replacements are installed (udev: before the rules reload), so an
+  abort earlier in stage 2 leaves the old install working (amended 2026-10-09, review F3);
   relink `rig-install`/CLI symlinks to the new venv. The old `/opt` checkout is left in place
   with a printed hint (no `rm -rf` by the installer).
 - **Client.** If the new env file is missing but the old one exists, `rig-remote` stops with

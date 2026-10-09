@@ -82,7 +82,9 @@ neu ausgewertet.
 `end_reason` `end` oder `max_duration`, `job_status = ok`, kein geklemmter
 Schnitt, kein Ende durch die Wanduhr-Notbremse (`ended_by_wall_clock`),
 `|stream_gap_ms|` in der Toleranz, Schema 2. Getriebene Signale ohne Flanken,
-ignorierte Ereignisse und Neustarts des DUT sind Hinweise, keine Fehler.
+ignorierte Ereignisse und Neustarts des DUT sind Hinweise, keine Fehler,
+ebenso ein nach `trace_retention_days` geloeschter Trace (beide Dateien weg);
+fehlt nur eine der beiden Trace-Dateien, scheitert der Check.
 
 ## Konventionen
 

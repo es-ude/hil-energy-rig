@@ -643,6 +643,37 @@ def test_cleanup_order_and_cleanup_errors(job, tmp_path, monkeypatch):
     assert not (job / "results" / "channels.csv").exists() and powered_off(tmp_path)
 
 
+@pytest.mark.parametrize("mode", ["ok", "hw-fail"])
+def test_output_off_before_the_uart_reader_is_joined(job, tmp_path, monkeypatch, mode):
+    """§5.3 step 1: the DUT is switched off before any slow work; joining the
+    UART reader may take up to its join timeout, so it comes after."""
+    calls = []
+
+    class OffRecorder(MeterProxy):
+        def __exit__(self, *exc):
+            calls.append("meter exit")
+            return super().__exit__(*exc)
+
+    class StopRecorder(UartProxy):
+        def stop(self):
+            calls.append(("uart stop", powered_off(tmp_path)))
+            return self._inner.stop()
+
+        def __exit__(self, *exc):
+            calls.append("uart exit")
+            return super().__exit__(*exc)
+
+    monkeypatch.setenv("RIG_FAKE_MODE", mode)
+    write_manifest(job, max_duration_s=0.3)
+    if mode == "ok":
+        run(job, Wrap(meter=OffRecorder, uart=StopRecorder))
+    else:
+        with pytest.raises(RuntimeError):
+            run(job, Wrap(meter=OffRecorder, uart=StopRecorder))
+    assert calls[:3] == ["meter exit", ("uart stop", True), "uart exit"]
+    assert powered_off(tmp_path)
+
+
 def test_first_error_wins_over_cleanup_errors(job, monkeypatch):
     class BadClose(TraceWriter):
         def close(self):

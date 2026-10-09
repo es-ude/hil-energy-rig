@@ -303,7 +303,8 @@ killed when its time budget runs out.
    most 1 s, else clamp and record it), truncate there, read the UART 0.3 s
    longer (phase `post`), stop sampling.
 7. **Cleanup, unconditionally and in this order:** stop the meter and close
-   both devices (PPK2 output off, ports closed, reader joined) before any slow
+   it (PPK2 output off, port closed), then join the UART reader and close its
+   port -- the DUT is off before the join can wait -- all before any slow
    I/O; finalize the trace headers; close `uart.csv`; then the analysis
    (streamed over the memory-mapped trace in blocks of 10⁷ samples; width
    medians exact, energy medians exact up to 10⁷ pulses per signal, beyond

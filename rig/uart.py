@@ -88,6 +88,26 @@ def _parse_signals(text: str) -> frozenset[int]:
     return frozenset(out)
 
 
+ERR_RECORD = "err,signals,"     # rig_init's refusal: err,signals,<reason>
+
+
+def is_boot_record(line: str) -> bool:
+    """True iff the line has the shape parse_banner reads from a boot record:
+    boot,<name>,...,chip=<c>,sys_clk_khz=<int>. Other lines starting with
+    'boot,' are application output (only '!rig,' lines are reserved)."""
+    parsed, _ = parse_tolerant([line])
+    if not parsed or parsed[0]["key"] != "boot" or not parsed[0]["fields"][0]:
+        return False
+    b = _kv(parsed[0]["fields"][1:])
+    if "chip" not in b:
+        return False
+    try:
+        int(b.get("sys_clk_khz", ""))
+    except ValueError:
+        return False
+    return True
+
+
 def parse_banner(lines: list[str]) -> FirmwareSpec:
     """Firmware self-description: the LAST 'boot' line and the 'spec' after it."""
     parsed, _ = parse_tolerant(lines)
@@ -163,9 +183,11 @@ class SerialUart:
         self._error: Exception | None = None
 
     def __enter__(self) -> "SerialUart":
-        # exclusive: TIOCEXCL, so a hand tool started mid-job is refused instead
-        # of stealing bytes (seen 2026-09-06: the job died with 'multiple access
-        # on port?'). The PPK2 side does the same in Ppk2Rig.open.
+        # exclusive: pyserial takes an advisory exclusive lock (flock), so a
+        # cooperating tool started mid-job (rig-run, uart_collect.py) is refused
+        # instead of stealing bytes (seen 2026-09-06: the job died with
+        # 'multiple access on port?'); a reader that opens the port without the
+        # lock is not stopped. The PPK2 side does the same in Ppk2Rig.open.
         # timeout=0.01: a read returns at most 10 ms after the last byte, so a
         # line is stamped close to its arrival (0.2 s stamped up to 200 ms late).
         self.ser = serial.Serial(self.port, self.baud, timeout=0.01, exclusive=True)

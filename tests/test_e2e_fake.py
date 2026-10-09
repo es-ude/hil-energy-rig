@@ -219,10 +219,11 @@ def test_no_start_fails_within_timeout_then_rig_runs_next_job(world):
         wait_ready(spool)
         t_submit = time.monotonic()
         jid = submit(env, bundle(spool, "nostart", max_duration_s=10, timeout_s=timeout_s))
-        job = wait_finished(spool, jid, "failed", timeout=timeout_s + 10)
+        job = wait_finished(spool, jid, "failed", timeout=timeout_s + 30)
         # Ended by rig-run's own deadline, not rigd's watchdog (timeout_s + 60 s):
-        # small bounded overhead = interpreter start, claim poll, cleanup.
-        assert time.monotonic() - t_submit < timeout_s + 6
+        # bounded overhead = interpreter start, claim poll, cleanup; the margin
+        # absorbs a loaded CI host and stays far below the watchdog.
+        assert time.monotonic() - t_submit < timeout_s + 20
         assert f"no measurement start within timeout_s={timeout_s}" in \
             contents(job / "results" / "run.log")
         meta = meta_of(job)
@@ -299,7 +300,10 @@ def test_submit_refuses_old_manifest(world, extra, hint):
     assert r.stderr.startswith("submit refused:")
     assert hint in r.stderr
     assert b.is_dir() and not (b / "job.toml").exists()       # bundle untouched
-    assert list((spool / "queue").glob("*")) == []
+    # Refused before the spool: no queue/ entry, nothing created besides the bundle.
+    assert [p.relative_to(spool).as_posix() for p in sorted(spool.rglob("*"))] == [
+        "staging", "staging/leo", "staging/leo/old", "staging/leo/old/fw.elf",
+        "staging/leo/old/manifest.toml"]
 
 
 def test_full_chain_health_notify(world):

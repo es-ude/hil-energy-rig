@@ -43,15 +43,25 @@ def test_old_band_key_is_rejected():
         parse_registry(GOOD.replace("selftest_e_frame_uJ", "selftest_e_step_uJ"))
 
 
-@pytest.mark.parametrize("band", ["[100.0]", "150.0", "[200.0, 100.0]", '["a", "b"]'])
+@pytest.mark.parametrize("band", ["[100.0]", "150.0", "[200.0, 100.0]", '["a", "b"]',
+                                  '["x", 200.0]', "[nan, 200.0]", "[100.0, inf]", "[-inf, 200.0]",
+                                  "[nan, nan]"])
 def test_bad_frame_band_raises(band):
     with pytest.raises(RegistryError, match="selftest_e_frame_uJ"):
         parse_registry(GOOD.replace("[100.0, 200.0]", band))
 
 
-def test_bad_spread_raises():
-    with pytest.raises(RegistryError, match="selftest_spread_pct"):
-        parse_registry(GOOD.replace("selftest_spread_pct = 0.5", "selftest_spread_pct = 0"))
+@pytest.mark.parametrize("spread", ["0", "-0.5", '"x"', "nan", "inf", "-inf", "[0.5]"])
+def test_bad_spread_raises(spread):
+    """A RegistryError naming rig and key, never a bare ValueError; NaN would
+    silently disable the spread check (spread > nan is always False)."""
+    with pytest.raises(RegistryError, match=r"\[rig-a\] selftest_spread_pct"):
+        parse_registry(GOOD.replace("selftest_spread_pct = 0.5", f"selftest_spread_pct = {spread}"))
+
+
+def test_bad_band_names_rig_and_key():
+    with pytest.raises(RegistryError, match=r"\[rig-b\] selftest_e_frame_uJ"):
+        parse_registry(GOOD.replace("[100.0, 200.0]", "[nan, 200.0]"))
 
 
 def test_example_registry_parses_without_bands():

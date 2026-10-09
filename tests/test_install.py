@@ -109,15 +109,24 @@ def test_script_order_gate_migrations_config_check_restart():
     assert 'RIG_INSTALL_STAGE=2 exec bash "$DEST/deploy/install.sh" "$REF"' in text
     order = [text.index(s) for s in (
         'install_stage "${RIG_INSTALL_STAGE:-}"',
-        'migrate_old_install ""',
+        'migrate_old_config ""',
         'step "config (existing',
         '"$UV" sync --no-dev',
         'migrate_registry "" "$DEST/.venv/bin/python" || {',   # needs the new venv; stops on failure
         'load_registry(load_config().registry)',      # the config check with the new venv
+        'step "selftest firmware"',
+        # old udev rules go only once the new rule is in place, before the reload:
+        # an abort earlier leaves the old rules (and the old rigd) working
+        'install -m 644 "$SRC/udev/70-hil-energy-rig.rules"',
+        'remove_old_files "" $OLD_UDEV_FILES',
+        'udevadm control --reload-rules',
         'step "systemd',                               # units swapped only after it passed
+        'install -m 644 "$SRC/deploy/hil-energy-rig.sh" /etc/profile.d/hil-energy-rig.sh',
+        'remove_old_files "" $OLD_PROFILE_FILES',
         "systemctl restart rigd",
     )]
     assert order == sorted(order)
+    assert text.count("remove_old_files \"\" ") == 2     # only the two calls above
     assert 'ln -sfn "$DEST/deploy/install.sh" /usr/local/bin/rig-install' in text
     assert 'ln -sfn "$DEST/.venv/bin/rigctl" /usr/local/bin/rigctl' in text
     assert 'install -m 644 "$SRC/udev/70-hil-energy-rig.rules"' in text
@@ -153,7 +162,7 @@ def old_root(tmp_path):
     (old_conf / "telegram.token").write_text("123:abc\n")
     (old_conf / "telegram.token").chmod(0o640)
     (old_conf / "install.env").write_text(f"ADMIN=leo\nDEST={old_dest}\nREF=v0.4.1\n")
-    for f in var("OLD_FILES").split():
+    for f in old_files():
         p = root / f.lstrip("/")
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("old\n")
@@ -161,10 +170,45 @@ def old_root(tmp_path):
     return root
 
 
+def old_files() -> list[str]:
+    return var("OLD_UDEV_FILES").split() + var("OLD_PROFILE_FILES").split()
+
+
 def migrate(root: pathlib.Path) -> subprocess.CompletedProcess:
-    r = lib('migrate_old_install "$1"', str(root))
+    """Both halves of the migration, in the installer's order."""
+    r = lib('migrate_old_config "$1" && remove_old_files "$1" $OLD_UDEV_FILES && '
+            'remove_old_files "$1" $OLD_PROFILE_FILES', str(root))
     assert r.returncode == 0, r.stderr
     return r
+
+
+def test_old_file_lists():
+    assert [pathlib.PurePath(f).parent.as_posix() for f in var("OLD_UDEV_FILES").split()] \
+        == ["/etc/udev/rules.d"] * 2
+    assert [pathlib.PurePath(f).parent.as_posix() for f in var("OLD_PROFILE_FILES").split()] \
+        == ["/etc/profile.d"]
+
+
+def test_config_migration_leaves_the_old_udev_and_profile_files(old_root):
+    """Stage 2 copies the config early; an abort before the new udev rule and
+    profile.d file are installed must not leave the host without either."""
+    r = lib('migrate_old_config "$1"', str(old_root))
+    assert r.returncode == 0, r.stderr
+    assert (old_root / "etc" / "hil-energy-rig" / "rigd.toml").is_file()
+    for f in old_files():
+        assert (old_root / f.lstrip("/")).read_text() == "old\n", f
+    assert "removed" not in r.stdout
+
+
+def test_remove_old_files_removes_only_the_named_ones(old_root):
+    r = lib('remove_old_files "$1" $OLD_UDEV_FILES', str(old_root))
+    assert r.returncode == 0, r.stderr
+    for f in var("OLD_UDEV_FILES").split():
+        assert not (old_root / f.lstrip("/")).exists() and f"removed {f}" in r.stdout
+    for f in var("OLD_PROFILE_FILES").split():
+        assert (old_root / f.lstrip("/")).exists()
+    r = lib('remove_old_files "$1" $OLD_UDEV_FILES', str(old_root))
+    assert r.returncode == 0 and r.stdout == ""        # idempotent, quiet
 
 
 def test_migration_copies_config_and_token(old_root):
@@ -184,7 +228,7 @@ def test_migration_copies_config_and_token(old_root):
 
 def test_migration_removes_old_profile_and_udev_files(old_root):
     r = migrate(old_root)
-    for f in var("OLD_FILES").split():
+    for f in old_files():
         assert not (old_root / f.lstrip("/")).exists(), f
         assert f"removed {f}" in r.stdout
 

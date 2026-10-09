@@ -458,3 +458,78 @@ def test_check_spec_signal_outside_logic_map():
 
 def test_check_spec_accepts_unreported_config_and_empty_logic_map():
     check_spec(_spec(config=None), MANIFEST, dataclasses.replace(ENTRY, logic_map={}))
+
+
+# -- application output that looks like a record (INTERFACE.md §3) ----------
+
+APP_LOOKALIKES = ["err,i2c,nack", "spec,sensor=ok", "boot,stage2", "err,signals",
+                  "boot,fw,chip=rp2350", "boot,fw,chip=rp2350,sys_clk_khz=fast"]
+
+
+def _unaffected(s, before):
+    assert (s.state, s.banner_ok, s.spec, s.reboots, s.warnings, s.events_total) == before
+
+
+@pytest.mark.parametrize("text", APP_LOOKALIKES)
+def test_record_lookalikes_while_waiting_are_output(tmp_path, text):
+    """Only `!rig,` lines are reserved: after the banner, err/spec/boot-like
+    application lines are logged and change nothing (start still accepted)."""
+    s = make(tmp_path)
+    for line in banner(O + 0.1):
+        s.handle_line(line)
+    before = (s.state, s.banner_ok, s.spec, s.reboots, list(s.warnings), s.events_total)
+    s.handle_line(L(text, O + 0.2))
+    _unaffected(s, before)
+    s.handle_line(L(CONTROL_START, O + 0.3))
+    assert s.state == MEASURING
+    assert [(r["phase"], r["line"], r["event"]) for r in rows(s, tmp_path)][2:] == [
+        ("pre", text, ""), ("pre", CONTROL_START, "start")]
+
+
+@pytest.mark.parametrize("text", APP_LOOKALIKES)
+def test_record_lookalikes_while_measuring_are_output(tmp_path, text):
+    s = make(tmp_path)
+    for i, t in enumerate([BOOT, SPEC, CONTROL_START]):
+        s.handle_line(L(t, O + 0.1 + i * 0.01))
+    before = (s.state, s.banner_ok, s.spec, s.reboots, list(s.warnings), s.events_total)
+    s.handle_line(L(text, O + 0.2))
+    _unaffected(s, before)
+    assert rows(s, tmp_path)[-1] == {"phase": "measure", "t": iso_ms(WALL + O + 0.2),
+                                     "line": text, "event": ""}
+
+
+def test_record_lookalike_between_boot_and_spec_keeps_the_spec_pending(tmp_path):
+    """Non-record output right after a fresh boot: the banner's spec still counts."""
+    s = make(tmp_path)
+    for i, text in enumerate([BOOT, "err,i2c,nack", "boot,stage2", SPEC, "spec,sensor=ok",
+                              CONTROL_START]):
+        s.handle_line(L(text, O + 0.1 + i * 0.01))
+    assert s.state == MEASURING and s.spec.config == "c"
+
+
+def test_a_second_spec_after_the_banner_is_output(tmp_path):
+    """Only the first spec/err after a fresh boot is the banner's."""
+    s = make(tmp_path)
+    for i, text in enumerate([BOOT, SPEC, "spec,config=other,signals=0", "err,signals,long"]):
+        s.handle_line(L(text, O + 0.1 + i * 0.01))
+    assert s.banner_ok and s.spec.config == "c" and s.state == WAIT
+
+
+@pytest.mark.parametrize("text", APP_LOOKALIKES)
+def test_boot_mode_record_lookalikes_after_the_span_are_output(tmp_path, text):
+    """§5.2 tail: the span ended before the measured banner; application output
+    in the tail neither fails the job nor resets the pending banner."""
+    s = make(tmp_path, start="boot", max_duration_s=0.2)
+    stream = Stream()
+    drive(s, stream, banner(O + 0.1), O + 0.3)
+    s.begin_at(at(40_000))
+    drive(s, stream, [], O + 1.0, now=O + 0.3)
+    assert s.state == DONE and not s.measured_banner_ok
+    s.handle_line(L(text, O + 1.01))                  # application output before the boot
+    assert not s.measured_banner_ok and s.reboots == 0 and s.warnings == []
+    s.handle_line(L(BOOT, O + 1.02))
+    s.handle_line(L(SPEC, O + 1.03))
+    assert s.measured_banner_ok
+    s.handle_line(L(text, O + 1.04))                  # ... and after the banner
+    assert s.measured_banner_ok and s.reboots == 0 and s.warnings == [] and s.spec.config == "c"
+    assert [r["phase"] for r in rows(s, tmp_path)][-4:] == ["post"] * 4

@@ -19,7 +19,9 @@ import serial
 from rig import devices, ppk2
 from rig.logging_setup import setup
 from rig.signals import signal_name
-from rig.uart import DEFAULT_BAUD, clean, control_event, drain, parse_banner
+from rig.uart import DEFAULT_BAUD, MAX_LINE_BYTES, clean, control_event, drain, parse_banner
+
+UNTERMINATED = " [ohne Zeilenende]"
 
 
 def read_lines(port: str, baud: int, seconds: float, log,
@@ -53,6 +55,15 @@ def read_lines(port: str, baud: int, seconds: float, log,
                 ev = control_event(line)
                 log.info("uart| %s%s", line,
                          f"   <- Steuerereignis '{ev}'" if ev else "")
+    # Rest ohne Zeilenende (Absturz mitten in der Ausgabe, falsche Baudrate):
+    # oft der beste Hinweis, also zeigen -- markiert, damit er nie als
+    # Steuerereignis durchgeht (rig-run wertet ihn ebenso wenig aus);
+    # hoechstens MAX_LINE_BYTES.
+    tail = buf[:MAX_LINE_BYTES].decode("utf-8", errors="replace").strip()
+    if tail:
+        mark = UNTERMINATED if len(buf) <= MAX_LINE_BYTES else " [ohne Zeilenende, gekuerzt]"
+        lines.append(tail + mark)
+        log.info("uart| %s%s", tail, mark)
     return lines
 
 

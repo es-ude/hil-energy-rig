@@ -109,8 +109,10 @@ How a job runs, and what your firmware has to do:
 - `max_duration_s` counts from the measurement start. A firmware that ends
   itself should still set it a bit above the expected duration.
 - With `start = "boot"` the span starts at power-on after flashing, so the boot
-  is measured too; `rig_measure_start()` is then ignored and `rig_measure_end()`
-  still ends the span.
+  is measured too; the host then ignores `!rig,start` and `rig_measure_end()`
+  still ends the span. Call `rig_measure_start()` anyway, before
+  `rig_measure_end()`: the library sends `end` only after `start`, so without it
+  the span runs to `max_duration_s`.
 - Mark what you want to tell apart with the signals: `rig_signal_set(n, 1)` before
   an activity, `rig_signal_set(n, 0)` after it. `channels.csv` in the results has
   one row per `signal 0` … `signal 7` (pulse count, median duration and energy per

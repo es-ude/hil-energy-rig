@@ -68,7 +68,9 @@ void rig_signal_set(uint8_t n, int level);
 void rig_signal_put(uint8_t mask, uint8_t value);
 /* "\r\n!rig,start\r\n", once; later calls emit nothing. */
 void rig_measure_start(void);
-/* "\r\n!rig,end\r\n", once and only after rig_measure_start(); else nothing. */
+/* "\r\n!rig,end\r\n", once and only after rig_measure_start(); else nothing.
+ * Boot-mode firmware (start = "boot") still calls rig_measure_start() first:
+ * the host ignores that start, but without it no end is sent. */
 void rig_measure_end(void);
 const char *rig_chip_name(void);        /* "rp2350" | "rp2040" | "host" */
 

@@ -185,12 +185,11 @@ Then `sudo rig-install` (the existing symlink still points into
   `/opt/odt-energy-rig`. Its bootstrap gate runs the installation only from
   `/opt/hil-energy-rig`, so it clones there, checks out the same ref and
   re-executes itself from the new place.
-- Migration (stage 2): `rigd.toml` and `telegram.token` are copied from
-  `/etc/odt-rig/` (mode and owner kept) when the new file does not exist yet;
-  the old install path inside the copied `rigd.toml` (`rig_run`) is rewritten
-  to `/opt/hil-energy-rig`; `install.env` is written new; the old profile.d
-  and udev files are removed; `rig-install` and the CLI symlinks point to the
-  new venv.
+- Config migration (start of stage 2): `rigd.toml` and `telegram.token` are
+  copied from `/etc/odt-rig/` (mode and owner kept) when the new file does not
+  exist yet; the old install path inside the copied `rigd.toml` (`rig_run`) is
+  rewritten to `/opt/hil-energy-rig`. Nothing of the old install is removed
+  here.
 - Registry migration (stage 2, after the new venv is built and before the
   units are swapped): `deploy/migrate_registry.py` turns every
   `selftest_e_step_uJ` assignment in `/srv/rig/registry/rigs.toml` into a
@@ -200,8 +199,16 @@ Then `sudo rig-install` (the existing symlink still points into
   `rigs.toml.bak-<date>` next to it. The result must parse to the old
   registry minus that key, or nothing is written: the install then stops with
   "fix /srv/rig/registry/rigs.toml by hand (comment out selftest_e_step_uJ),
-  then rerun: sudo rig-install <ref>", and the old rigd keeps running. A
-  rerun finds nothing left to migrate.
+  then rerun: sudo rig-install <ref>", and the old rigd keeps running with its
+  udev rules (those are removed only in the udev step below). A rerun finds
+  nothing left to migrate.
+- Old files are removed only once their replacements are installed: the old
+  udev rules right after `70-hil-energy-rig.rules` is installed and before
+  udev reloads, `/etc/profile.d/odt-rig.sh` right after
+  `/etc/profile.d/hil-energy-rig.sh`. `install.env` is written new, and
+  `rig-install` and the CLI symlinks point to the new venv. Any stop before
+  that (venv, registry migration, config check, firmware build) leaves the
+  old udev rules, profile.d file and rigd as they were.
 - Left in place on purpose: the old checkout `/opt/odt-energy-rig` (the
   installer prints a hint) and the old config directory `/etc/odt-rig/`. Once
   rigd runs from the new place (`systemctl status rigd`, `rigctl version`),

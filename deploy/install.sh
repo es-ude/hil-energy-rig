@@ -20,7 +20,8 @@ REPO=git@github.com:es-ude/odt-energy-rig.git
 # one-time migration below (spec §11.3). The old checkout is left in place.
 OLD_DEST=/opt/odt-energy-rig
 OLD_CONF=/etc/odt-rig
-OLD_FILES="/etc/profile.d/odt-rig.sh /etc/udev/rules.d/70-odt-rig.rules /etc/udev/rules.d/60-odt-rig.rules"
+OLD_UDEV_FILES="/etc/udev/rules.d/70-odt-rig.rules /etc/udev/rules.d/60-odt-rig.rules"
+OLD_PROFILE_FILES="/etc/profile.d/odt-rig.sh"
 # Directory of this script, for the helpers next to it. Stage 2 always runs as
 # $DEST/deploy/install.sh (install_stage checks that, the exec below starts it
 # by that path), so in stage 2 they are the fetched ones.
@@ -41,11 +42,13 @@ install_stage() {
     if [ "$stage" = 2 ] && [ "$here" = "$want" ]; then echo 2; else echo 1; fi
 }
 
-# migrate_old_install ROOT: one-time move from the names before v0.5.0,
-# idempotent. ROOT is a path prefix: "" on the workstation, a tmp dir in tests.
-# Files already in $CONF are never overwritten; cp -p keeps mode and owner
-# (telegram.token: 0640 root:rigd).
-migrate_old_install() {
+# migrate_old_config ROOT: one-time copy of the config from the names before
+# v0.5.0, idempotent. ROOT is a path prefix: "" on the workstation, a tmp dir
+# in tests. Files already in $CONF are never overwritten; cp -p keeps mode and
+# owner (telegram.token: 0640 root:rigd). The old udev and profile.d files
+# stay: remove_old_files takes them out only once their replacements are
+# installed, so an abort in between leaves a working old install.
+migrate_old_config() {
     local root=$1 f
     install -d -m 755 "$root$CONF"
     for f in rigd.toml telegram.token; do
@@ -59,14 +62,21 @@ migrate_old_install() {
             rm -f "$root$CONF/$f.tmp"
         fi
     done
-    for f in $OLD_FILES; do
+    if [ -d "$root$OLD_DEST" ]; then
+        echo "the old checkout $OLD_DEST is no longer used; remove it by hand once rigd runs from $DEST"
+    fi
+}
+
+# remove_old_files ROOT FILE...: delete the given files of the install before
+# v0.5.0 if present ($OLD_UDEV_FILES, $OLD_PROFILE_FILES), idempotent.
+remove_old_files() {
+    local root=$1 f
+    shift
+    for f in "$@"; do
         [ -e "$root$f" ] || continue
         rm -f "$root$f"
         echo "removed $f"
     done
-    if [ -d "$root$OLD_DEST" ]; then
-        echo "the old checkout $OLD_DEST is no longer used; remove it by hand once rigd runs from $DEST"
-    fi
 }
 
 # migrate_registry ROOT PYTHON: v0.5.0 rejects selftest_e_step_uJ (the
@@ -77,7 +87,7 @@ migrate_old_install() {
 # unless the result parses to the old registry minus that key, and it is
 # idempotent. PYTHON is the new venv's interpreter (stdlib is enough, -I keeps
 # the environment out). Returns the script's status: 1 = file unchanged.
-# ROOT as in migrate_old_install.
+# ROOT as in migrate_old_config.
 migrate_registry() {
     local f=$1$REGISTRY
     [ -f "$f" ] || return 0
@@ -127,8 +137,8 @@ if [ "$(install_stage "${RIG_INSTALL_STAGE:-}" "$0" "$DEST")" != 2 ]; then
 fi
 SRC=$DEST                                      # every file below comes from the fetched tree
 
-step "migration from the install before v0.5.0"
-migrate_old_install ""
+step "config migration from the install before v0.5.0"
+migrate_old_config ""
 
 step "groups and users"
 groupadd -f rig
@@ -170,7 +180,7 @@ esac
 chmod -R a+rX "$DEST" "$UV_PYTHON_INSTALL_DIR"   # rigd runs the venv as user rigd
 
 step "registry migration (selftest_e_step_uJ)"
-# Needs the venv above, so it runs here and not with migrate_old_install. On
+# Needs the venv above, so it runs here and not with migrate_old_config. On
 # failure the registry is unchanged and the units are not swapped: the old
 # rigd (if any) keeps running.
 migrate_registry "" "$DEST/.venv/bin/python" || {
@@ -241,6 +251,7 @@ fi
 
 step "udev"
 install -m 644 "$SRC/udev/70-hil-energy-rig.rules" /etc/udev/rules.d/
+remove_old_files "" $OLD_UDEV_FILES          # the new rule is in place: only now
 udevadm control --reload-rules && udevadm trigger
 
 step "systemd, notify hook, PATH"
@@ -254,6 +265,7 @@ ln -sfn "$DEST/deploy/install.sh" /usr/local/bin/rig-install
 printf 'ADMIN=%s\nDEST=%s\nREF=%s\n' "$ADMIN" "$DEST" "$REF" > "$CONF/install.env"   # read by rig-version-check
 chmod 644 "$CONF/install.env"
 install -m 644 "$SRC/deploy/hil-energy-rig.sh" /etc/profile.d/hil-energy-rig.sh   # bash logins
+remove_old_files "" $OLD_PROFILE_FILES
 ln -sfn "$DEST/.venv/bin/rigctl" /usr/local/bin/rigctl              # every shell (zsh skips profile.d)
 systemctl daemon-reload
 systemctl enable --now rigd

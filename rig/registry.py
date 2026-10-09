@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 import pathlib
 import tomllib
 
@@ -45,6 +46,15 @@ class Registry:
                       key=lambda r: r.rig_id)
 
 
+def _finite(value) -> float | None:
+    """float(value) if that is a finite number, else None (strings, NaN, inf)."""
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
 def _frame_band(rig_id: str, raw: dict) -> tuple[float, float] | None:
     if "selftest_e_step_uJ" in raw:
         # Calibrated on the previous selftest firmware (energy per step); the
@@ -56,10 +66,10 @@ def _frame_band(rig_id: str, raw: dict) -> tuple[float, float] | None:
         return None
     if not isinstance(band, list) or len(band) != 2:
         raise RegistryError(f"[{rig_id}] selftest_e_frame_uJ needs [lo, hi]")
-    try:
-        lo, hi = float(band[0]), float(band[1])
-    except (TypeError, ValueError):
-        raise RegistryError(f"[{rig_id}] selftest_e_frame_uJ needs two numbers [lo, hi]") from None
+    lo, hi = _finite(band[0]), _finite(band[1])
+    if lo is None or hi is None:
+        raise RegistryError(f"[{rig_id}] selftest_e_frame_uJ needs two finite numbers [lo, hi], "
+                            f"got {band}")
     if lo > hi:
         raise RegistryError(f"[{rig_id}] selftest_e_frame_uJ needs lo <= hi, got [{lo}, {hi}]")
     return lo, hi
@@ -75,9 +85,12 @@ def _entry(rig_id: str, raw: dict) -> RigEntry:
     band = _frame_band(rig_id, raw)
     spread = raw.get("selftest_spread_pct")
     if spread is not None:
-        spread = float(spread)
-        if spread <= 0:
-            raise RegistryError(f"[{rig_id}] selftest_spread_pct must be > 0")
+        value = _finite(spread)
+        if value is None or value <= 0:
+            # NaN would pass a plain `<= 0` and disable the spread check silently
+            raise RegistryError(f"[{rig_id}] selftest_spread_pct must be a finite number > 0, "
+                                f"got {spread!r}")
+        spread = value
     return RigEntry(
         rig_id=rig_id,
         dut=str(raw["dut"]),

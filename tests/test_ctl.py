@@ -10,6 +10,7 @@ from rig.channels import read_channels_csv, write_channels_csv
 from rig.check import stream_gap_tol_ms
 from rig.manifest import load_manifest
 from rig.spool import Spool
+from rig.trace import TRACE_FILES
 from tests._results import span, write_result
 
 REG = '''
@@ -379,6 +380,28 @@ def test_check_missing_files_and_old_channels_schema(env, capsys):
     assert ctl.main(["check", jid]) == 1
     out = capsys.readouterr().out
     assert "results/uart.csv missing" in out and "channels.csv schema 1, expected 2" in out
+
+
+def test_check_passes_after_retention_pruned_the_trace(env, capsys):
+    """rigd's trace_retention_days deletes both trace files of old jobs; the job
+    stays checkable from channels.csv, meta.toml and uart.csv."""
+    jid, d = _finished_job(env, capsys)
+    write_result(d / "results")
+    for name in TRACE_FILES:
+        (d / "results" / name).unlink()
+    assert ctl.main(["check", jid]) == 0
+    out = capsys.readouterr().out
+    assert "check PASSED" in out and "note: raw trace pruned (trace_retention_days)" in out
+
+
+@pytest.mark.parametrize("gone", TRACE_FILES)
+def test_check_fails_when_one_trace_file_is_missing(env, capsys, gone):
+    jid, d = _finished_job(env, capsys)
+    write_result(d / "results")
+    (d / "results" / gone).unlink()
+    assert ctl.main(["check", jid]) == 1
+    out = capsys.readouterr().out
+    assert f"check FAILED for {jid}:" in out and f"results/{gone} missing" in out
 
 
 def test_check_notes_do_not_fail(env, capsys):

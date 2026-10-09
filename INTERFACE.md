@@ -106,6 +106,11 @@ Kommaseparierte Records mit einem Key als erstem Feld:
 * Alle uebrigen Zeilen sind Ausgabe der Anwendung. Der Host-Parser ist
   tolerant: unbekannte Zeilen werden mitgeschrieben (`uart.csv`), nie
   verworfen, Steuerzeichen gefiltert.
+* Vorbehalten sind nur Zeilen mit `!rig,`. Eine `boot`-Zeile zaehlt nur in
+  der Form des Records (`boot,<name>,...,chip=<c>,sys_clk_khz=<zahl>,...`),
+  `spec,...` und `err,signals,...` nur als erste solche Zeile nach einer
+  frischen `boot`-Zeile. `err,i2c,nack`, `spec,sensor=ok`, `boot,stage2` oder
+  eine zweite spec-Zeile sind gewoehnliche Ausgabe der Anwendung.
 
 ### 3.1 Steuerereignisse
 
@@ -135,7 +140,7 @@ Was der Host mit einem Ereignis macht, haengt vom Zeitpunkt ab:
 | `end` vor `start` | Job scheitert: "end before start" |
 | zweites `start` waehrend der Messung | ignoriert, Warnung |
 | `end` waehrend der Messung | Messung endet, `end_reason = "end"` |
-| `boot`-Zeile waehrend der Messung (DUT-Reset) | Warnung, Messung laeuft weiter, neues Banner wird geprueft |
+| `boot`-Record waehrend der Messung (DUT-Reset) | Warnung, Messung laeuft weiter, neues Banner wird geprueft |
 | `start = "boot"`: jedes `start` | ignoriert, die Messung beginnt beim Einschalten |
 | alles nach dem Ende | nur `uart.csv` (Phase `post`) |
 
@@ -168,6 +173,10 @@ const char *rig_chip_name(void);
   ein zweites `start` oder ein `end` vor `start` sendet nichts. Der Host
   behandelt beide Faelle trotzdem (§3.1), weil eine Anwendung die Woerter auch
   selbst schreiben kann.
+* Auch Firmware fuer `start = "boot"` (§5) ruft erst `rig_measure_start()`
+  und dann `rig_measure_end()`: der Host ignoriert das `start`, aber ohne
+  vorheriges `rig_measure_start()` sendet `rig_measure_end()` nichts, und die
+  Spanne laeuft bis `max_duration_s`.
 * `extra_boot` / `extra_spec`: optionale `key=value,...`, an die Zeile
   angehaengt; ohne CR/LF.
 
@@ -230,7 +239,9 @@ frei.
 Mit `start = "boot"` prueft rig-run nach dem Flashen zuerst das Banner des
 ungemessenen Laufs, schaltet dann aus und wieder ein; die Messung beginnt beim
 Einschalten, der Bootvorgang ist Teil der Spanne. Das Banner dieses Laufs muss
-binnen 5 s kommen. `!rig,start` wird ignoriert, `!rig,end` beendet die Messung.
+binnen 5 s kommen. `!rig,start` wird ignoriert, `!rig,end` beendet die Messung;
+die Firmware ruft trotzdem erst `rig_measure_start()`, sonst sendet
+`rig_measure_end()` nichts (§4).
 
 Ergebnisse unter `<job>/results/`:
 

@@ -13,7 +13,9 @@ from .channels import SCHEMA, read_channels_csv
 from .signals import N_SIGNALS, signal_name
 from .trace import TRACE_FILES, open_trace
 
-REQUIRED_FILES = ("meta.toml", "channels.csv", "uart.csv", *TRACE_FILES)
+# The trace is not required: rigd deletes both files after trace_retention_days
+# (spool.prune_traces), and the verdict rests on these three.
+REQUIRED_FILES = ("meta.toml", "channels.csv", "uart.csv")
 OK_END_REASONS = ("end", "max_duration")
 CLAMP_KEYS = ("start_cut_clamped_ms", "end_cut_clamped_ms")
 # Lost USB samples raise the offset estimate between the two cuts (spec §6).
@@ -115,6 +117,11 @@ def check_results(res: pathlib.Path) -> tuple[list[str], list[str]]:
         notes += n
     if (res / "uart.csv").is_file():
         notes += _event_notes(res / "uart.csv")
-    if all((res / name).is_file() for name in TRACE_FILES):
+    traces = [name for name in TRACE_FILES if (res / name).is_file()]
+    if len(traces) == len(TRACE_FILES):
         notes += open_trace(res)[2]
+    elif traces:                        # retention removes both; one alone is damage
+        problems += [f"results/{name} missing" for name in TRACE_FILES if name not in traces]
+    else:
+        notes.append("raw trace pruned (trace_retention_days)")
     return problems, notes

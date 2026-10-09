@@ -107,7 +107,10 @@ class Job:
         self.session: Session | None = None
         self.meter = self.uart = None
         self.meter_started = self.uart_started = False
-        self._devices = contextlib.ExitStack()
+        # One stack per device: cleanup leaves the meter's (output off) before
+        # it joins the UART reader (§5.3 step 1).
+        self._meter_ctx = contextlib.ExitStack()
+        self._uart_ctx = contextlib.ExitStack()
         self._marked = False
         self._last_poll = self._last_data = 0.0
         self.error: BaseException | None = None
@@ -181,8 +184,8 @@ class Job:
 
     def _measure(self) -> None:
         m, s = self.manifest, self.session
-        self.meter = self._devices.enter_context(self.backend.meter(self.entry))
-        self.uart = self._devices.enter_context(self.backend.uart(self.entry))
+        self.meter = self._meter_ctx.enter_context(self.backend.meter(self.entry))
+        self.uart = self._uart_ctx.enter_context(self.backend.uart(self.entry))
         self.meter.power_off()
         self.uart.drain()                       # stale CDC bytes, before the reader runs
         self.uart.start()                       # the one reader of this job
@@ -352,13 +355,16 @@ class Job:
 
     def _cleanup(self) -> None:
         """Devices off and closed before any slow I/O, then trace, uart.csv,
-        analysis (success only), meta. Each step on its own; the first
-        exception overall is the job's error, cleanup failures go to meta."""
+        analysis (success only), meta. The DUT output goes off first; joining
+        the UART reader (up to its join timeout) comes after. Each step on its
+        own; the first exception overall is the job's error, cleanup failures
+        go to meta."""
         old = _set_handlers(signal.SIG_IGN)     # a second signal must not cut power-off or meta
         try:
             self._cleanup_step("meter", self._stop_meter)
-            self._cleanup_step("uart", self._stop_uart)
-            self._cleanup_step("devices", self._devices.close)    # output off, ports closed
+            self._cleanup_step("meter close", self._meter_ctx.close)   # output off, port closed
+            self._cleanup_step("uart", self._stop_uart)               # joins the reader thread
+            self._cleanup_step("uart close", self._uart_ctx.close)
             if self.session is not None and self.session.writer is not None:
                 self._cleanup_step("trace", self.session.writer.close)
             if self.csv is not None:

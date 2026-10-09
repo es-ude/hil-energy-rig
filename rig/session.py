@@ -33,8 +33,8 @@ from .results import UartCsv, iso_ms
 from .signals import DT_S, SAMPLE_RATE_HZ
 from .sync import OffsetEstimator, tx_time_s
 from .trace import TraceWriter
-from .uart import (CONTROL_END, CONTROL_START, FirmwareSpec, SpecError, UartLine,
-                   clean, control_event, parse_banner)
+from .uart import (CONTROL_END, CONTROL_START, ERR_RECORD, FirmwareSpec, SpecError, UartLine,
+                   clean, control_event, is_boot_record, parse_banner)
 
 EXPECTED_SYS_CLK_KHZ = {"rp2350": 150000, "rp2040": 125000}
 MAX_EVENTS_IN_META = 100        # [[events]] in meta.toml; uart.csv keeps all of them
@@ -98,6 +98,7 @@ class Session:
         # banner of the current fresh boot (§4.3)
         self._boot: str | None = None
         self._reboot = False            # current boot line came while measuring
+        self._await_spec = False        # current fresh boot's spec/err not seen yet
         self.banner_ok = False          # current fresh boot has a valid spec
         self.spec: FirmwareSpec | None = None      # banner of the measured image
         self.measured_banner_ok = False            # boot mode: banner after t_on validated
@@ -146,11 +147,11 @@ class Session:
                     and self.t_on is not None and t >= self.t_on and ev is None):
                 # §5.2: the span ended before the measured banner validated;
                 # rig-run keeps reading until t_on + BOOT_BANNER_S for it
-                key = text.partition(",")[0]
-                if key == "boot":
+                kind = self._record(text)
+                if kind == "boot":
                     self._on_boot(text, reboot=False)
-                elif key in ("spec", "err"):
-                    self._on_spec(text, key)
+                elif kind is not None:
+                    self._on_spec(text, kind)
             return
         if self.t_on is not None and t < self.t_on:
             # the unmeasured post-flash run, read after the power cycle
@@ -158,16 +159,30 @@ class Session:
         phase = "measure" if self.state == MEASURING else "pre"
         if ev is not None:
             return self._control(line, ev, phase)
-        key = text.partition(",")[0]
-        if key == "boot":
+        kind = self._record(text)
+        if kind == "boot":
             reboot = phase == "measure" and self._boot is not None
             self._row(line, phase, "reboot" if reboot else "")
             self._on_boot(text, reboot)
-        elif key in ("spec", "err"):
+        elif kind is not None:
             self._row(line, phase)
-            self._on_spec(text, key)
+            self._on_spec(text, kind)
         else:
             self._row(line, phase)
+
+    def _record(self, text: str) -> str | None:
+        """'boot' / 'spec' / 'err' for a library record, None for application
+        output (INTERFACE.md §3: only '!rig,' lines are reserved). A boot line
+        counts with the boot record's shape; spec and err only as the first
+        such line after a fresh boot -- later ones are the application's."""
+        if is_boot_record(text):
+            return "boot"
+        if self._await_spec:
+            if text.partition(",")[0] == "spec":
+                return "spec"
+            if text.startswith(ERR_RECORD):
+                return "err"
+        return None
 
     def _control(self, line: UartLine, ev: str, phase: str) -> None:
         if self.mode == "boot":
@@ -203,10 +218,10 @@ class Session:
             self.reboots += 1
             self._warn("reboot", "DUT reset during the measurement (boot line); measurement continues")
         self._boot, self._reboot, self.banner_ok = text, reboot, False
+        self._await_spec = True
 
     def _on_spec(self, text: str, key: str) -> None:
-        if self._boot is None:
-            return                      # no fresh boot: e.g. the tail of a cut line
+        self._await_spec = False        # one banner per boot; later spec/err lines are output
         try:
             if key == "err":
                 raise RunError(f"firmware rejected its signal config: {text}")
@@ -267,6 +282,7 @@ class Session:
                            f"cycle (t_on {(t_on - self.deadline) * 1e3:.0f} ms after the deadline)")
         self.t_on = t_on
         self._boot, self._reboot, self.banner_ok = None, False, False
+        self._await_spec = False
         self._begin(t_on, 0.0)
 
     def _request_end(self, line: UartLine) -> None:
