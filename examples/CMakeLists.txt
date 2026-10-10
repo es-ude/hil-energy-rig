@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.13)
 
-# Beispiel-Firmwares fuer die Rig-Pfade, die der Selbsttest nicht erreicht
-# (examples/README.md). Ein Build je DUT:
+# Example firmwares (examples/README.md): a complete benchmark and the test
+# firmwares for rig paths the selftest cannot reach. One build per DUT:
 #   cmake -S examples -B examples/build/rp2040 -G Ninja -DPICO_SDK_PATH=... -DPICO_BOARD=pico
 #   cmake -S examples -B examples/build/rp2350 -G Ninja -DPICO_SDK_PATH=... -DPICO_BOARD=pico2
 set(PICO_BOARD pico CACHE STRING "Board type")
@@ -14,14 +14,14 @@ set(CMAKE_CXX_STANDARD 17)
 
 pico_sdk_init()
 
-# rig_marker aus dem Firmware-Baum, nach pico_sdk_init() (Pico-Backend).
+# rig_marker from the firmware tree, after pico_sdk_init() (Pico backend).
 add_subdirectory(../firmware/rig_marker rig_marker)
 
-foreach(fw rig_no_end rig_no_start)
+foreach(fw bench_crc32 rig_no_end rig_no_start)
     add_executable(${fw} ${fw}.c)
     target_link_libraries(${fw} pico_stdlib rig_marker)
-    # Geflasht wird die .elf per openocd/SWD; stdio bleibt aus, die UART
-    # gehoert dem Protokoll und die USB-Buchse des Pico bleibt leer.
+    # The .elf is flashed via openocd/SWD; stdio stays off, the UART belongs
+    # to the protocol and the Pico's USB socket stays empty.
     pico_enable_stdio_usb(${fw} 0)
     pico_enable_stdio_uart(${fw} 0)
 endforeach()
