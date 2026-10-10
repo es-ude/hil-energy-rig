@@ -211,6 +211,7 @@ def test_claim_run_done(world):
     assert run_until(d, lambda: spool.find(jid).state == "done", timeout=30)
     res = spool.done / jid / "results"
     assert (res / "channels.csv").exists() and (res / "meta.toml").exists()
+    assert not (res / ".measuring").exists()      # watchdog marker is internal (#29)
     assert read_job(spool.done / jid)["wiring"] == 4
     assert d.running == {}
     # the real rig-run's FakeMeter logs its own "off rig-f" on exit; rigd's force_off is last

@@ -98,6 +98,34 @@ def test_finish_failed_writes_error(spool):
     assert (d / "error.txt").read_text() == "watchdog: timeout\n"
 
 
+@pytest.mark.parametrize("ok", [True, False])
+def test_finish_removes_the_measuring_marker(spool, ok):
+    """results/.measuring only feeds the watchdog while rig-run lives; finish
+    removes it so it never reaches done/ or failed/, also when a killed rig-run
+    left it behind (#29)."""
+    jid = spool.submit(make_bundle(spool.root), "leo", NOW)
+    run_dir = spool.claim(jid, "rig-a", wiring=1)
+    (run_dir / "results").mkdir()
+    (run_dir / MEASURING_MARKER).write_text("t_mono = 1.0\n")
+    (run_dir / "results" / "meta.toml").write_text('end_reason = "incomplete"\n')
+    d = spool.finish("rig-a", jid, ok=ok, error=None if ok else "watchdog")
+    assert d == (spool.done if ok else spool.failed) / jid
+    assert not (d / MEASURING_MARKER).exists()
+    assert (d / "results" / "meta.toml").is_file()          # everything else stays
+
+
+def test_finish_removes_a_symlinked_marker_not_its_target(spool, tmp_path):
+    jid = spool.submit(make_bundle(spool.root), "leo", NOW)
+    run_dir = spool.claim(jid, "rig-a", wiring=1)
+    (run_dir / "results").mkdir()
+    target = tmp_path / "outside.txt"
+    target.write_text("keep me\n")
+    (run_dir / MEASURING_MARKER).symlink_to(target)
+    d = spool.finish("rig-a", jid, ok=True)
+    assert not os.path.lexists(d / MEASURING_MARKER)
+    assert target.read_text() == "keep me\n"
+
+
 def test_claim_unknown_or_double(spool):
     jid = spool.submit(make_bundle(spool.root), "leo", NOW)
     spool.claim(jid, "rig-a", wiring=1)
