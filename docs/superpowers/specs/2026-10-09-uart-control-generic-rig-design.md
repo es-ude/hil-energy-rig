@@ -71,7 +71,7 @@ dut = "rp2350"
 # rig_id = "rig-b"
 
 [measurement]
-max_duration_s = 120     # mandatory, number in (0, 14400]; upper bound from measurement start
+max_duration_s = 120     # mandatory, number in [1e-5, 14400]; upper bound from measurement start
 timeout_s      = 60      # mandatory, int in (0, 3600]; rig-run start -> measurement start
 # start        = "uart"  # optional: "uart" (default) | "boot"
 ```
@@ -81,6 +81,10 @@ timeout_s      = 60      # mandatory, int in (0, 3600]; rig-run start -> measure
   `profile` / `n_steps` → "analysis profiles were removed; the rig is generic".
   Any other unknown key in `[measurement]` is rejected (a typo must not silently become a
   default).
+- The span holds at most `floor(max_duration_s · 100 000)` samples (computed after rounding
+  the product to 6 decimals, so float error cannot cost a sample): it never exceeds
+  `max_duration_s`. A value below one sample period (`1e-5` s) is rejected (amended
+  2026-10-10, finishing-gate review).
 
 ## 4. UART control protocol and firmware API
 
@@ -178,6 +182,7 @@ counts only with the record's shape (`boot,<name>,…,chip=<c>,sys_clk_khz=<int>
 | `end` (uart mode) after a fresh banner, before `start` | job fails at once "end before start" | `error:end before start` |
 | boot mode: lines of the unmeasured post-flash run (`t_flash` ≤ t < `t_on`) | banner validated (pre-check, §5.2); control words ignored | `ignored:before measurement` |
 | boot mode: `start` while measuring | ignored, no warning | `ignored:boot mode` |
+| boot mode: the measured boot's `spec`/`err` stamped after `t_on + BOOT_BANNER_S` (also read during the tail, §5.2) | not validated; the job fails with the boot-banner error | `ignored:after BOOT_BANNER_S` |
 | `boot` line while measuring (DUT reset) | warning, measurement continues; the new banner is validated and a mismatch is a warning | `reboot` |
 | anything after the end cut | uart.csv only (phase `post`) | — |
 
@@ -211,7 +216,7 @@ via `Popen`, waited on inside `pump`, killed when its time budget runs out.
    and a provisional `meta.toml` with `end_reason = "incomplete"`. Blocks from the start cut on
    are appended to the trace writer. The end is the earliest of:
    - `end` → end cut (§6);
-   - the sample count reaching `max_duration_s · 100 kS/s` (sample-exact; when both happen in one
+   - the sample count reaching `floor(max_duration_s · 100 kS/s)` (§3; sample-exact; when both happen in one
      iteration, the smaller index wins and names the reason);
    - wall-clock backstop `t_start + max_duration_s + MAX_OVERRUN_S (2 s)` →
      `end_reason = "max_duration"`, `ended_by_wall_clock = true` (the stream lost samples);
@@ -227,9 +232,12 @@ Steps 1–3 as above. Then **pre-check**: wait (within `timeout_s`) for a fresh,
 of the unmeasured post-flash run — a wrong, silent or crashing image fails here without
 spending `max_duration_s`. Then `power_off`, `BOOT_OFF_S = 0.2` via `pump`, `t_on`,
 `power_on` → MEASURING starts at the sample mapped from `t_on` (§6, pending like any cut).
+The trace files are created before `t_on` is taken: nothing but the stamp lies between `t_on`
+and `power_on`.
 `timeout_s` covers everything up to `t_on`. The measured boot's banner must arrive and
 validate within `BOOT_BANNER_S = 5 s` after `t_on`, else the job fails (`job_status = error`,
-the trace kept). This also holds when the span ends earlier: rig-run keeps reading UART until
+the trace kept). The banner's stamp decides, not when it was read: a `spec` stamped after
+`t_on + BOOT_BANNER_S` is logged as `ignored:after BOOT_BANNER_S` and never validates (§4.3). This also holds when the span ends earlier: rig-run keeps reading UART until
 `t_on + BOOT_BANNER_S` before declaring the job successful. Events stamped < `t_on` are `ignored:before measurement`; `end` counts
 from `t_on` on.
 
@@ -327,7 +335,11 @@ t_last_fall_ms) − 50` (signed, positive = cut late) from `channels.csv` and fa
 at start/end and evaluate its edges (documented, no reserved signal).
 
 **Stream continuity.** Lost samples (USB) raise the offset estimate. meta records
-`stream_gap_ms = o_end − o_start` (signed) and the envelope spread; `rigctl check` fails on
+`stream_gap_ms = o_end − o_start` (signed) and the envelope spread; `o_end` is evaluated at the
+monotonic time of the end cut — the `end` line's stamp, the stamp of the read that delivered
+the `max_duration` sample, or the latest read at the wall-clock backstop — never at a time
+rebuilt from the received sample count (that lies early by the lost duration, where the
+envelope still sees the reads before the loss; amended 2026-10-10); `rigctl check` fails on
 `|stream_gap_ms| > max(20 ms, 100 ppm · duration)` (a large negative value is no less suspect)
 and on `ended_by_wall_clock = true`. This cannot resolve gaps below a few ms; the
 statement is documented.

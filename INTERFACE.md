@@ -219,14 +219,16 @@ dut = "rp2350"
 # rig_id = "rig-b"                 # optional: ein bestimmtes Rig
 
 [measurement]
-max_duration_s = 120     # Pflicht, Zahl in (0, 14400]; Obergrenze ab Messbeginn
+max_duration_s = 120     # Pflicht, Zahl in [0.00001, 14400]; Obergrenze ab Messbeginn
 timeout_s      = 60      # Pflicht, ganze Zahl in (0, 3600]; rig-run-Start bis Messbeginn
 # start        = "uart"  # optional: "uart" (Default) | "boot"
 ```
 
 Schluessel frueherer Versionen (`repeats`, `seconds_per_repeat`, `profile`,
 `n_steps`) und jeder unbekannte Schluessel in `[measurement]` werden mit einer
-Meldung abgewiesen.
+Meldung abgewiesen. Die Spanne umfasst hoechstens `floor(max_duration_s *
+100 000)` Samples, ist also nie laenger als `max_duration_s`; weniger als
+eine Sample-Periode (`0.00001` s) wird abgewiesen.
 
 Ablauf mit `start = "uart"`: Versorgung an, Chip erkennen, flashen, die
 Firmware bootet und sendet `boot`/`spec`, dann `!rig,start` -- ab hier wird
@@ -239,7 +241,8 @@ frei.
 Mit `start = "boot"` prueft rig-run nach dem Flashen zuerst das Banner des
 ungemessenen Laufs, schaltet dann aus und wieder ein; die Messung beginnt beim
 Einschalten, der Bootvorgang ist Teil der Spanne. Das Banner dieses Laufs muss
-binnen 5 s kommen. `!rig,start` wird ignoriert, `!rig,end` beendet die Messung;
+binnen 5 s kommen; es zaehlt der Zeitstempel der spec-Zeile, nicht wann sie
+gelesen wurde. `!rig,start` wird ignoriert, `!rig,end` beendet die Messung;
 die Firmware ruft trotzdem erst `rig_measure_start()`, sonst sendet
 `rig_measure_end()` nichts (§4).
 
@@ -316,7 +319,8 @@ Was davon unberuehrt bleibt:
   dafuer ist nicht reserviert.
 
 Verlorene Samples (USB) erhoehen den Versatz: `meta.toml` traegt
-`stream_gap_ms` (Versatz am Ende minus Versatz am Anfang, mit Vorzeichen),
+`stream_gap_ms` (Versatz am Ende minus Versatz am Anfang, mit Vorzeichen;
+der Versatz am Ende gilt zum Zeitpunkt des Endschnitts),
 `rigctl check` scheitert, wenn `|stream_gap_ms|` mehr als
 `max(20 ms, 100 ppm * Dauer)` betraegt, und ebenso, wenn die Spanne von der
 Wanduhr-Notbremse (`max_duration_s + 2 s`) beendet wurde

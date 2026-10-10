@@ -93,7 +93,14 @@ def test_max_duration_bounds_and_type(value):
         parse_manifest(_set("max_duration_s", f"max_duration_s = {value}"))
 
 
-@pytest.mark.parametrize("value,expected", [("14400", 14400.0), ("1e-3", 0.001), ("30", 30.0)])
+@pytest.mark.parametrize("value", ["0.000009", "1e-6", "5e-324"])
+def test_max_duration_below_one_sample_period_is_rejected(value):
+    with pytest.raises(ManifestError, match=r"max_duration_s must be at least one sample "
+                                            r"period \(1e-05 s at 100 kS/s\)"):
+        parse_manifest(_set("max_duration_s", f"max_duration_s = {value}"))
+
+
+@pytest.mark.parametrize("value,expected", [("14400", 14400.0), ("1e-3", 0.001), ("0.00001", 1e-5), ("0.000016", 1.6e-5), ("30", 30.0)])
 def test_max_duration_accepted(value, expected):
     assert parse_manifest(_set("max_duration_s", f"max_duration_s = {value}")).max_duration_s == expected
 

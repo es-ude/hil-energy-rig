@@ -13,6 +13,7 @@ ELF_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")     # plain filename: it is inter
 RESERVED_NAMES = ("results", "job.toml", "error.txt", "cancel.request", "rigd-stdout.log")
 MAX_DURATION_S = 4 * 3600       # upper bound of one span, counted from the measurement start
 MAX_TIMEOUT_S = 3600            # rig-run start -> measurement start (power, flash, boot, wait)
+MIN_DURATION_S = 1e-5           # one sample period at 100 kS/s: the span is floor(max_duration_s * 1e5) samples
 START_MODES = ("uart", "boot")
 MEASUREMENT_KEYS = ("max_duration_s", "timeout_s", "start")
 # Keys of the repeat/profile format (<= 0.4): rejected with the replacement
@@ -85,6 +86,9 @@ def parse_manifest(text: str) -> Manifest:
     # bool is an int subclass; nan and inf fail the range test
     if not isinstance(max_d, (int, float)) or isinstance(max_d, bool) or not 0 < max_d <= MAX_DURATION_S:
         raise ManifestError(f"[measurement] max_duration_s must be a number in (0, {MAX_DURATION_S}]")
+    if max_d < MIN_DURATION_S:
+        raise ManifestError(f"[measurement] max_duration_s must be at least one sample period "
+                            f"({MIN_DURATION_S:g} s at 100 kS/s): {max_d:g}")
     timeout_s = _positive_int(ms, "measurement", "timeout_s")
     if timeout_s > MAX_TIMEOUT_S:
         raise ManifestError(f"[measurement] timeout_s > {MAX_TIMEOUT_S}")

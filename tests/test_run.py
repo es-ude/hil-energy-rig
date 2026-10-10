@@ -459,6 +459,35 @@ def test_boot_mode_measures_the_cold_boot(job, tmp_path):
     assert "reboots" not in m and powered_off(tmp_path)
 
 
+def test_boot_mode_no_file_io_between_t_on_and_power_on(job, monkeypatch):
+    """§5.2: t_on is taken right before the measured power_on(): the trace
+    writer exists before the stamp, nothing creates files in between."""
+    seq = []
+
+    class Writer(TraceWriter):
+        def __init__(self, res_dir):
+            seq.append("writer")
+            super().__init__(res_dir)
+
+    begin_at = RUN.Session.begin_at
+
+    def recording_begin_at(self, t_on):
+        seq.append("begin_at")
+        return begin_at(self, t_on)
+
+    class PowerOn(MeterProxy):
+        def power_on(self):
+            seq.append("power_on")
+            self._inner.power_on()
+
+    monkeypatch.setattr(RUN, "TraceWriter", Writer)
+    monkeypatch.setattr(RUN.Session, "begin_at", recording_begin_at)
+    write_manifest(job, start="boot")
+    run(job, Wrap(meter=PowerOn))
+    assert seq == ["power_on", "writer", "begin_at", "power_on"]
+    assert meta(job)["job_status"] == "ok"
+
+
 def test_boot_mode_silent_image_fails_in_the_pre_check(job, tmp_path, monkeypatch):
     monkeypatch.setenv("RIG_FAKE_MODE", "boot-silent")
     write_manifest(job, timeout_s=1, start="boot")

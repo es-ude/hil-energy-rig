@@ -38,8 +38,9 @@ from .registry import RigEntry, load_registry
 from .results import UartCsv, iso_ms
 # RunError, Canceled and check_spec live in session.py (the state machine
 # raises them) and are re-exported here: rig.run.RunError is the public name.
-from .session import (DONE, DRAIN, MAX_EVENTS_IN_META, MEASURING, WAIT,  # noqa: F401
-                      Canceled, RunError, Session, check_spec, no_start_message)
+from .session import (BOOT_BANNER_S, DONE, DRAIN, MAX_EVENTS_IN_META,  # noqa: F401
+                      MEASURING, WAIT, Canceled, RunError, Session, check_spec,
+                      no_start_message)
 from .signals import N_SIGNALS, SAMPLE_RATE_HZ, VDD_V, signal_name
 from .spool import MEASURING_MARKER, read_job
 from .trace import TraceWriter, open_trace
@@ -55,7 +56,6 @@ STALL_S = 1.0             # no new samples this long = meter stall
 MAX_OVERRUN_S = 2.0       # wall-clock backstop beyond max_duration_s
 SYNC_WINDOW_S = 2.0       # offset estimator window around an event (§6)
 BOOT_OFF_S = 0.2          # boot mode: off time of the power cycle
-BOOT_BANNER_S = 5.0       # boot mode: the measured boot's banner must validate within this
 TRACE_BYTES_PER_SAMPLE = 5            # float32 current + uint8 bits
 DISK_MARGIN = 1.1
 DISK_RESERVE_B = 100_000_000
@@ -176,7 +176,7 @@ class Job:
                            f"{need / 1e6:.0f} MB needed on {self.res}")
         self.session = Session(m, self.entry, self.csv, self.log, lambda: TraceWriter(self.res),
                                pre_start_s=PRE_START_S, sync_window_s=SYNC_WINDOW_S,
-                               deadline=self.deadline)
+                               deadline=self.deadline, boot_banner_s=BOOT_BANNER_S)
         if self.cancel.is_set():
             raise Canceled("canceled before the rig was powered")
 
@@ -314,6 +314,7 @@ class Job:
         self.meter.power_off()
         self._wait(time.monotonic() + BOOT_OFF_S)
         self._check_deadline("boot power cycle")
+        self.session.prepare_writer()           # trace files now: no file I/O after t_on
         t_on = time.monotonic()
         self.session.begin_at(t_on)             # refuses a t_on after the deadline
         self.meter.power_on()

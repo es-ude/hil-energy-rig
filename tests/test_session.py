@@ -10,11 +10,13 @@ import numpy as np
 import pytest
 
 from rig.backends import Block
+from rig.check import stream_gap_problem
 from rig.manifest import Manifest
 from rig.registry import RigEntry
 from rig.results import UartCsv, iso_ms
-from rig.session import (DONE, DRAIN, MAX_EVENTS_IN_META, MAX_WARNINGS_IN_META, MEASURING,
-                         WAIT, WARN_LOG_EVERY, WARN_LOG_FIRST, RunError, Session, check_spec)
+from rig.session import (BOOT_BANNER_S, DONE, DRAIN, MAX_EVENTS_IN_META, MAX_WARNINGS_IN_META,
+                         MEASURING, WAIT, WARN_LOG_EVERY, WARN_LOG_FIRST, RunError, Session,
+                         check_spec)
 from rig.signals import DT_S
 from rig.sync import tx_time_s
 from rig.trace import TraceWriter, open_trace
@@ -66,10 +68,33 @@ class Stream:
             self.k += 1
 
 
-def make(tmp_path, pre_start_s=2.0, deadline=math.inf, **manifest):
+class LossyStream:
+    """Reads every 10 ms, stamped 0.3 ms after their last sample; a read due
+    in [loss_from, loss_to) delivers 1 sample instead of BLOCK, the rest of
+    its samples is lost (USB). Sample i carries the current value i of the
+    delivered stream."""
+
+    def __init__(self, loss_from, loss_to, lag=0.12):
+        self.k, self.n, self.lag, self.loss = 0, 0, lag, (loss_from, loss_to)
+
+    def due(self, now):
+        out = []
+        while True:
+            t_nominal = O + (self.k + 1) * BLOCK * DT_S
+            t_read = t_nominal + 0.0003
+            if t_read + self.lag > now:
+                return out
+            c = 1 if self.loss[0] <= t_nominal < self.loss[1] else BLOCK
+            first, self.n = self.n, self.n + c
+            out.append(Block(np.arange(first, self.n, dtype=np.float32),
+                             np.zeros(c, np.uint8), t_read, self.n))
+            self.k += 1
+
+
+def make(tmp_path, pre_start_s=2.0, deadline=math.inf, new_writer=None, **manifest):
     s = Session(dataclasses.replace(MANIFEST, **manifest), ENTRY,
                 UartCsv(tmp_path / "uart.csv"), logging.getLogger("test-session"),
-                lambda: TraceWriter(tmp_path), pre_start_s=pre_start_s,
+                new_writer or (lambda: TraceWriter(tmp_path)), pre_start_s=pre_start_s,
                 sync_window_s=2.0, deadline=deadline, wall_minus_mono=WALL)
     s.t_flash = O + 0.05
     return s
@@ -194,6 +219,51 @@ def test_wall_clock_backstop_ends_with_what_arrived(tmp_path):
     assert s.writer.n == n and s.meta()["ended_by_wall_clock"] is True
 
 
+# -- stream gap at the real end of the span (§6) ---------------------------
+
+# 3 s of the stream lost from O + 4 s on: 1 sample per read instead of 1000.
+LOSS = (O + 4.0, O + 7.0)
+GAP_MS = 3000.0 - 300 * DT_S * 1e3          # lost duration minus the 300 delivered samples
+
+
+def test_stream_gap_is_evaluated_at_the_end_event(tmp_path):
+    """The end cut maps from the end line's stamp; the offset there includes
+    the loss. A time rebuilt from the received sample count lies 3 s early,
+    where the lower envelope still sees the reads from before the loss."""
+    s = make(tmp_path)
+    lines = banner(O + 0.1) + [L(CONTROL_START, O + 0.5), L(CONTROL_END, O + 9.0)]
+    drive(s, LossyStream(*LOSS), lines, O + 9.5)
+    assert s.state == DONE and s.end_reason == "end"
+    assert s.stream_gap_ms == pytest.approx(GAP_MS, abs=15)
+    assert "lost samples" in stream_gap_problem(s.meta())
+
+
+def test_stream_gap_at_max_duration_uses_the_read_of_the_last_sample(tmp_path):
+    """max_duration_s reached ~2 s after the loss ended: the read that
+    delivered the n_max-th sample sees the loss."""
+    s = make(tmp_path, max_duration_s=5.52)
+    drive(s, LossyStream(*LOSS), banner(O + 0.1) + [L(CONTROL_START, O + 0.5)], O + 9.5)
+    assert s.state == DONE and s.end_reason == "max_duration" and s.writer.n == 552_000
+    assert s.stream_gap_ms == pytest.approx(GAP_MS, abs=15)
+    assert "lost samples" in stream_gap_problem(s.meta())
+
+
+def test_stream_gap_at_the_wall_clock_backstop_uses_the_latest_read(tmp_path):
+    s = make(tmp_path, max_duration_s=5.52)
+    drive(s, LossyStream(*LOSS), banner(O + 0.1) + [L(CONTROL_START, O + 0.5)],
+          O + 0.5 + 5.52 + 2.0)
+    assert s.state == MEASURING
+    s.end_by_wall_clock()
+    assert s.ended_by_wall_clock and s.stream_gap_ms > 1000
+    assert "lost samples" in stream_gap_problem(s.meta())
+
+
+@pytest.mark.parametrize("seconds,n", [(0.000016, 1), (0.00001, 1), (0.7, 70_000),
+                                       (120, 12_000_000), (14400, 1_440_000_000)])
+def test_n_max_never_exceeds_max_duration(tmp_path, seconds, n):
+    assert make(tmp_path, max_duration_s=seconds).n_max == n
+
+
 def test_boot_mode_cut_lands_on_t_on(tmp_path):
     s = make(tmp_path, start="boot", max_duration_s=0.2)
     stream = Stream()
@@ -240,6 +310,61 @@ def test_boot_mode_early_end_without_banner_leaves_it_pending(tmp_path):
     for i, text in enumerate([BOOT, SPEC]):
         s.handle_line(L(text, O + 1.01 + i * 0.01))
     assert s.measured_banner_ok
+
+
+def test_boot_mode_begin_at_does_no_file_io(tmp_path):
+    """§5.2: t_on is taken right before power_on(); the trace files are
+    created before it (prepare_writer), begin_at only records state."""
+    made = []
+
+    def new_writer():
+        made.append(1)
+        return TraceWriter(tmp_path)
+    s = make(tmp_path, start="boot", new_writer=new_writer)
+    for line in banner(O + 0.1):
+        s.handle_line(line)
+    s.prepare_writer()
+    assert made == [1] and s.state == WAIT
+    s.begin_at(O + 0.5)
+    assert made == [1] and s.state == MEASURING
+
+
+def _measured_banner(s, t_spec):
+    s.handle_line(L(BOOT, t_spec - 0.001))
+    s.handle_line(L(SPEC, t_spec))
+
+
+@pytest.mark.parametrize("delta,ok", [(-0.001, True), (0.0, True), (0.001, False)])
+def test_boot_mode_measured_banner_bound_while_measuring(tmp_path, delta, ok):
+    """§5.2/§4.3: the banner's stamp decides, not when it was read: a spec
+    stamped after t_on + BOOT_BANNER_S never validates (rig-run then fails
+    the job with the boot-banner error)."""
+    s = make(tmp_path, start="boot")
+    for line in banner(O + 0.1):
+        s.handle_line(line)
+    t_on = O + 0.5
+    s.begin_at(t_on)
+    _measured_banner(s, t_on + BOOT_BANNER_S + delta)
+    assert s.measured_banner_ok is ok and s.state == MEASURING
+    last = rows(s, tmp_path)[-1]
+    assert (last["phase"], last["line"]) == ("measure", SPEC)
+    assert last["event"] == ("" if ok else "ignored:after BOOT_BANNER_S")
+
+
+@pytest.mark.parametrize("delta,ok", [(-0.001, True), (0.0, True), (0.001, False)])
+def test_boot_mode_measured_banner_bound_after_a_short_span(tmp_path, delta, ok):
+    s = make(tmp_path, start="boot", max_duration_s=0.2)
+    stream = Stream()
+    drive(s, stream, banner(O + 0.1), O + 0.3)
+    t_on = at(40_000)
+    s.begin_at(t_on)
+    drive(s, stream, [], O + 1.0, now=O + 0.3)
+    assert s.state == DONE and not s.measured_banner_ok
+    _measured_banner(s, t_on + BOOT_BANNER_S + delta)
+    assert s.measured_banner_ok is ok
+    last = rows(s, tmp_path)[-1]
+    assert (last["phase"], last["line"]) == ("post", SPEC)
+    assert last["event"] == ("" if ok else "ignored:after BOOT_BANNER_S")
 
 
 # -- §4.3 table -----------------------------------------------------------

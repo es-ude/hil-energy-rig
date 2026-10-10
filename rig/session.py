@@ -41,6 +41,7 @@ MAX_EVENTS_IN_META = 100        # [[events]] in meta.toml; uart.csv keeps all of
 MAX_WARNINGS_IN_META = 20       # distinct warning messages in meta.toml (+ warnings_total)
 WARN_LOG_FIRST = 10             # each warning kind: log the first N occurrences,
 WARN_LOG_EVERY = 1000           # then every Nth with its count
+BOOT_BANNER_S = 5.0             # boot mode: the measured boot's banner must validate within this
 
 # WAIT: before the measurement; MEASURING: span running; DRAIN: end decided,
 # waiting for the end sample; DONE: trace cut, later lines are 'post'.
@@ -82,12 +83,15 @@ class Session:
     def __init__(self, manifest: Manifest, entry: RigEntry, uart_csv: UartCsv,
                  log: logging.Logger, new_writer: Callable[[], TraceWriter], *,
                  pre_start_s: float, sync_window_s: float, deadline: float = math.inf,
-                 wall_minus_mono: float | None = None):
+                 boot_banner_s: float = BOOT_BANNER_S, wall_minus_mono: float | None = None):
         self.manifest, self.entry, self.uart_csv, self.log = manifest, entry, uart_csv, log
         self._new_writer = new_writer
         self.deadline = deadline        # monotonic t0 + timeout_s: last stamp a start / t_on may carry
         self.mode = manifest.start
-        self.n_max = round(manifest.max_duration_s * SAMPLE_RATE_HZ)
+        self.boot_banner_s = boot_banner_s
+        # floor: the span never exceeds max_duration_s; round(.., 6) first so
+        # float error (0.7 * 1e5 = 70000.00000000001) cannot cost a sample
+        self.n_max = math.floor(round(manifest.max_duration_s * SAMPLE_RATE_HZ, 6))
         self.est = OffsetEstimator(DT_S, sync_window_s)
         self._pre_start_n = round(pre_start_s * SAMPLE_RATE_HZ)
         self._wall = (time.time() - time.monotonic()) if wall_minus_mono is None else wall_minus_mono
@@ -110,7 +114,9 @@ class Session:
         self.warnings_total = 0
         # stream
         self.n_seen = 0
-        self._ring: collections.deque[tuple[int, np.ndarray, np.ndarray]] = collections.deque()
+        self._t_read: float | None = None          # stamp of the latest meter read
+        # (first sample, current, bits, read stamp) of the reads before the start cut
+        self._ring: collections.deque[tuple[int, np.ndarray, np.ndarray, float]] = collections.deque()
         self._ring_n = 0
         self.writer: TraceWriter | None = None
         # cuts
@@ -122,6 +128,7 @@ class Session:
         self.start_cut_clamped_ms: float | None = None
         self._end_ev: tuple[float, float] | None = None
         self._end_target: int | None = None        # trace length to cut to
+        self._t_n_max: float | None = None         # stamp of the read that delivered sample n_max
         self.end_reason: str | None = None
         self._drain_t0: float | None = None
         self.end_cut_clamped_ms: float | None = None
@@ -142,16 +149,19 @@ class Session:
             # old image or stale CDC bytes: logged only, never parsed
             return self._row(line, "preflash", "ignored:before flash" if ev else "")
         if self.closed or self.state in (DRAIN, DONE):
-            self._row(line, "post")
+            kind = None
             if (not self.closed and self.mode == "boot" and not self.measured_banner_ok
                     and self.t_on is not None and t >= self.t_on and ev is None):
                 # §5.2: the span ended before the measured banner validated;
                 # rig-run keeps reading until t_on + BOOT_BANNER_S for it
                 kind = self._record(text)
-                if kind == "boot":
-                    self._on_boot(text, reboot=False)
-                elif kind is not None:
-                    self._on_spec(text, kind)
+            if kind in ("spec", "err") and self._banner_late(t):
+                return self._late_banner(line, "post")
+            self._row(line, "post")
+            if kind == "boot":
+                self._on_boot(text, reboot=False)
+            elif kind is not None:
+                self._on_spec(text, kind)
             return
         if self.t_on is not None and t < self.t_on:
             # the unmeasured post-flash run, read after the power cycle
@@ -164,11 +174,25 @@ class Session:
             reboot = phase == "measure" and self._boot is not None
             self._row(line, phase, "reboot" if reboot else "")
             self._on_boot(text, reboot)
+        elif kind is not None and self._banner_late(t):
+            self._late_banner(line, phase)
         elif kind is not None:
             self._row(line, phase)
             self._on_spec(text, kind)
         else:
             self._row(line, phase)
+
+    def _banner_late(self, t: float) -> bool:
+        """Boot mode: the measured boot's spec/err stamped after t_on +
+        BOOT_BANNER_S. The stamp decides, not when the line was read (§5.2)."""
+        return (self.t_on is not None and not self.measured_banner_ok and not self._reboot
+                and t > self.t_on + self.boot_banner_s)
+
+    def _late_banner(self, line: UartLine, phase: str) -> None:
+        """Logged, never validated: measured_banner_ok stays False and rig-run
+        fails the job with the boot-banner error (its bound has passed)."""
+        self._row(line, phase, "ignored:after BOOT_BANNER_S")
+        self._await_spec = False
 
     def _record(self, text: str) -> str | None:
         """'boot' / 'spec' / 'err' for a library record, None for application
@@ -267,16 +291,23 @@ class Session:
 
     # -- measurement boundaries -------------------------------------------
 
+    def prepare_writer(self) -> None:
+        """Create the trace files (idempotent). Boot mode: rig-run calls it
+        before taking t_on, so no file I/O sits between t_on and power_on()."""
+        if self.writer is None:
+            self.writer = self._new_writer()
+
     def _begin(self, t: float, tx: float) -> None:
         self.state = MEASURING
         self.t_start = t
         self._start_ev = (t, tx)
-        self.writer = self._new_writer()
+        self.prepare_writer()           # uart mode: the cut maps from the line's stamp
 
     def begin_at(self, t_on: float) -> None:
         """Boot mode: the measurement starts at the sample mapped from t_on,
-        taken right before the measured power_on() (§5.2). timeout_s covers
-        everything up to t_on, so a t_on after the deadline is refused."""
+        taken right before the measured power_on() (§5.2); call
+        prepare_writer() before taking it. timeout_s covers everything up to
+        t_on, so a t_on after the deadline is refused."""
         if t_on > self.deadline:
             raise RunError(f"timeout_s={self.manifest.timeout_s} exhausted during boot power "
                            f"cycle (t_on {(t_on - self.deadline) * 1e3:.0f} ms after the deadline)")
@@ -296,23 +327,26 @@ class Session:
             k = len(b.current_uA)
             self.est.add(b.t_read, b.n_total)
             self.n_seen = b.n_total
+            self._t_read = b.t_read
             if not k or self.state == DONE:
                 continue
             first = b.n_total - k
             if self.start_sample is not None:
-                self._append(first, b.current_uA, b.bits)
+                self._append(first, b.current_uA, b.bits, b.t_read)
                 continue
-            self._ring.append((first, b.current_uA, b.bits))     # pre-start ring
+            self._ring.append((first, b.current_uA, b.bits, b.t_read))     # pre-start ring
             self._ring_n += k
             while self._ring and self._ring_n - len(self._ring[0][1]) >= self._pre_start_n:
                 self._ring_n -= len(self._ring.popleft()[1])
 
-    def _append(self, first: int, cur: np.ndarray, bits: np.ndarray) -> None:
+    def _append(self, first: int, cur: np.ndarray, bits: np.ndarray, t_read: float) -> None:
         lo = self.start_sample - first
         if lo >= len(cur):
             return                      # still before the start sample: discarded
         lo = max(lo, 0)
         self.writer.append(cur[lo:], bits[lo:])
+        if self._t_n_max is None and self.writer.n >= self.n_max:
+            self._t_n_max = t_read      # when the max_duration end cut was read
 
     def resolve(self, now: float, cut_wait_s: float) -> None:
         """Turn pending cuts into sample indices and end the span once its
@@ -368,8 +402,8 @@ class Session:
         self._start_ev = None
         self.start_sample = s
         ring, self._ring, self._ring_n = self._ring, collections.deque(), 0
-        for first, cur, bits in ring:
-            self._append(first, cur, bits)
+        for first, cur, bits, t_read in ring:
+            self._append(first, cur, bits, t_read)
         self.log.info("measurement start at sample %d", s)
 
     def _set_target(self, rel: int, reason: str) -> None:
@@ -378,14 +412,25 @@ class Session:
             rel, reason = self.n_max, "max_duration"
         self._end_target, self.end_reason = rel, reason
 
-    def _finish(self, n: int) -> None:
+    def _finish(self, n: int, t_end: float | None = None) -> None:
+        """Cut the trace to n samples. t_end: monotonic time of the end cut;
+        default from the end reason -- the end line's stamp, else the read
+        that delivered sample n_max (or the latest read, if it never came)."""
         self.writer.truncate(n)
         self.state = DONE
         self._ring.clear()
-        try:                            # lost samples raise the offset estimate (§6)
-            t_end = self._o_start + (self.start_sample + n) * DT_S
+        if t_end is None:
+            if self.end_reason == "end":
+                t_end = self._end_ev[0]
+            else:
+                t_end = self._t_n_max if self._t_n_max is not None else self._t_read
+        # Lost samples raise the offset estimate (§6). Evaluated at the real
+        # time of the cut: a time rebuilt from the received sample count lies
+        # early by the lost duration, where the envelope still sees the reads
+        # from before the loss.
+        try:
             self.stream_gap_ms = (self.est.offset(t_end) - self._o_start) * 1e3
-        except ValueError:
+        except ValueError:              # no read within the window around t_end
             self.stream_gap_ms = None
         self.log.info("measurement end: %s after %d samples (%.3f s)",
                       self.end_reason, n, n / SAMPLE_RATE_HZ)
@@ -400,7 +445,7 @@ class Session:
         n = min(self.writer.n, self.n_max)
         self._warn("wall clock end",
                    f"max_duration_s ended by the wall clock with {n} of {self.n_max} samples")
-        self._finish(n)
+        self._finish(n, self._t_read)   # now, as far as the meter's reads tell
 
     # -- results ----------------------------------------------------------
 

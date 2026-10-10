@@ -135,7 +135,7 @@ dut = "rp2350"                # matching requirement
 # rig_id = "rig-b"            # optional: pin a specific rig (rig-b = Pico 2)
 
 [measurement]
-max_duration_s = 120          # mandatory, (0, 14400]: upper bound counted from the measurement start
+max_duration_s = 120          # mandatory, [1e-5, 14400]: upper bound counted from the measurement start
 timeout_s      = 60           # mandatory, int (0, 3600]: rig-run start -> measurement start
 # start        = "uart"       # optional: "uart" (default, firmware sends !rig,start) | "boot"
 # note: the PPK2 sample rate is fixed (100 kS/s) and therefore not a job
@@ -320,7 +320,8 @@ the unmeasured post-flash run must arrive and validate within `timeout_s` (a
 wrong, silent or crashing image fails here without spending
 `max_duration_s`). Then power off, 0.2 s pause, power on: the span starts at
 the sample mapped from power-on, so the cold boot is measured. The measured
-boot's banner must validate within 5 s, `!rig,start` is ignored, `!rig,end`
+boot's banner must validate within 5 s (by the spec line's stamp, not when it
+was read), `!rig,start` is ignored, `!rig,end`
 ends the span.
 
 **Time base.** The PPK2 samples at a fixed 100 kS/s without per-sample host
@@ -335,7 +336,8 @@ early, read granularity, drift ≤ 0.2 ms) — to be confirmed on hardware by th
 selftest (`sync_start_error_ms = 50 − t_first_rise_ms`, `sync_end_error_ms =
 (duration_ms − t_last_fall_ms) − 50`, positive = cut late, tolerance ±20 ms). The
 `max_duration_s` end and all signal edges inside the span are sample-exact.
-`stream_gap_ms` (offset at the end minus offset at the start, signed) shows
+`stream_gap_ms` (offset at the time of the end cut minus offset at the start,
+signed) shows
 lost samples; `rigctl check` fails a job when `|stream_gap_ms|` exceeds
 `max(20 ms, 100 ppm · duration)`. Details: `INTERFACE.md` §6.
 
