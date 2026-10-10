@@ -44,7 +44,7 @@ def test_constants():
     assert var("DEST") == "/opt/hil-energy-rig"
     assert var("CONF") == "/etc/hil-energy-rig"
     assert var("REGISTRY") == "/srv/rig/registry/rigs.toml"
-    assert var("REPO") == "git@github.com:es-ude/odt-energy-rig.git"     # repo not renamed
+    assert var("REPO") == "git@github.com:es-ude/hil-energy-rig.git"
     assert var("OLD_DEST") not in ("", var("DEST"))
     assert var("OLD_CONF") not in ("", var("CONF"))
 

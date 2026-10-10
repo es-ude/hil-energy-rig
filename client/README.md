@@ -12,7 +12,7 @@ in a small env file that you never commit, and `rig-remote` never prints it (see
 - **An SSH account on the rig workstation.** A rig admin creates it, together
   with your staging directory, and tells you the workstation's address.
 - **Network access:** the uni network or the VPN.
-- **Read access to this repository** (`es-ude/odt-energy-rig`, private) — ask a
+- **Read access to this repository** (`es-ude/hil-energy-rig`, private) — ask a
   rig admin.
 - `ssh` and `rsync` — preinstalled on macOS and on most Linux distributions.
 - Recommended: an SSH key on the workstation (`ssh-keygen`, then
@@ -23,8 +23,8 @@ in a small env file that you never commit, and `rig-remote` never prints it (see
 1. **Get the script:**
 
    ```sh
-   git clone git@github.com:es-ude/odt-energy-rig.git
-   cd odt-energy-rig
+   git clone git@github.com:es-ude/hil-energy-rig.git
+   cd hil-energy-rig
    mkdir -p ~/.local/bin
    ln -s "$PWD/client/rig-remote" ~/.local/bin/rig-remote
    ```
