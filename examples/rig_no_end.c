@@ -1,24 +1,24 @@
 /*
- * rig_no_end -- startet die Messung und beendet sie nie.
+ * rig_no_end -- starts the measurement and never ends it.
  *
- * Fuer die Pfade, die der Selbsttest nicht erreicht, weil er nach rund 2 s
- * `!rig,end` sendet:
+ * For the paths the selftest cannot reach, because it sends `!rig,end`
+ * after about 2 s:
  *
- *   * Abbruch:      `rigctl cancel <job-id>` waehrend der Messung
- *   * lange Spanne: Ende nur ueber `max_duration_s` (sample-genau)
+ *   * cancel:     `rigctl cancel <job-id>` while measuring
+ *   * long span:  end only through `max_duration_s` (sample-exact)
  *
- * Zeitstruktur:
+ * Time structure:
  *
- *   rig_init | 100 ms | start | 50 ms | Puls alle 100 ms, endlos
+ *   rig_init | 100 ms | start | 50 ms | a pulse every 100 ms, forever
  *
- *   Puls: signal 0 steigt, Last laeuft PULSE_MS lang, signal 0 faellt.
- *   Alle Zeitpunkte absolut (sleep_until), damit sich nichts aufsummiert:
- *   Puls k steigt bei t_start + 50 ms + k * 100 ms.
+ *   Pulse: signal 0 rises, load runs for PULSE_MS, signal 0 falls.
+ *   All points absolute (sleep_until), so nothing accumulates:
+ *   pulse k rises at t_start + 50 ms + k * 100 ms.
  *
- * Damit liefert jede Spanne in channels.csv eine bekannte Pulsdauer
- * (10 ms), eine bekannte Pulszahl (rund 10 je Sekunde Spanne) und einen
- * gleichmaessigen Strom -- eine lange Spanne zeigt so auch Drift oder
- * verlorene Samples. `rig_measure_end()` wird nie gerufen.
+ * Every span thus yields a known pulse duration (10 ms), a known pulse count
+ * (about 10 per second of span) and a steady current in channels.csv -- a
+ * long span also shows drift or lost samples. `rig_measure_end()` is never
+ * called.
  */
 
 #include <stdint.h>
@@ -28,7 +28,7 @@
 #include "rig_marker.h"
 
 #define PRE_START_MS 100   /* rig_init -> start */
-#define SYNC_GAP_MS   50   /* start -> erste Flanke */
+#define SYNC_GAP_MS   50   /* start -> first edge */
 #define PERIOD_MS    100
 #define PULSE_MS      10
 
@@ -38,7 +38,7 @@
 
 static volatile float f_sink;
 
-/* Rechenlast bis `end`, Frist nach jeder Iteration geprueft (wie rig_selftest). */
+/* Compute load until `end`, deadline checked after every iteration (as in rig_selftest). */
 static void work(absolute_time_t end) {
     float a = 1.000001f, b = 0.999999f, acc = 1.0f;
     do { acc = acc * a + b; acc = acc * b + a; } while (!time_reached(end));
@@ -50,7 +50,7 @@ int main(void) {
     cfg.name = "rig_no_end";
     cfg.config_id = "rig_no_end";
     cfg.extra_spec = SPEC_EXTRA;
-    cfg.signals = 0x01;                       /* nur signal 0 */
+    cfg.signals = 0x01;                       /* signal 0 only */
     rig_init(&cfg);
 
     absolute_time_t t_start = delayed_by_ms(get_absolute_time(), PRE_START_MS);

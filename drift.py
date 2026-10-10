@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Langzeitstabilitaet: driftet die Messung ueber eine lange Kampagne?
+"""Long-term stability: does the measurement drift over a long campaign?
 
-Haelt das DUT durchgehend versorgt und misst in festen Abstaenden ein kurzes
-Fenster: Mittelstrom, Energie des Fensters und, fuer die mit --signals
-gewaehlten Signale, die mediane Energie je High-Puls. Eine Drift --
-Erwaermung von Chip, Flash oder PPK2-Shunt -- wuerde in einer Kampagne mit
-vielen Messpunkten hintereinander wie ein Effekt aussehen, obwohl sie nur die
-Reihenfolge der Messungen abbildet.
+Keeps the DUT powered continuously and measures a short window at fixed
+intervals: mean current, energy of the window and, for the signals chosen
+with --signals, the median energy per high pulse. A drift -- heating of the
+chip, flash or PPK2 shunt -- would look like an effect in a campaign with
+many measurement points in a row, although it only reflects the order of
+the measurements.
 
-Laeuft ohne Bundle gegen die Firmware, die gerade auf dem DUT ist (vorher mit
-flash.py flashen). Ergebnis als CSV in logs/, plus eine lineare Regression am
-Ende. CSV-Spalten tragen keine Leerzeichen: `signal_<n>_...` steht fuer
+Runs without a bundle against the firmware currently on the DUT (flash it
+first with flash.py). Result as CSV in logs/, plus a linear regression at
+the end. CSV columns contain no spaces: `signal_<n>_...` stands for
 `signal n`.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ from rig.signals import N_SIGNALS, channel, energy_uJ, high_intervals, signal_na
 
 
 def parse_signals(text: str) -> list[int]:
-    """'0,3,7' -> [0, 3, 7]; 'all' -> alle acht; 'none' oder '' -> []."""
+    """'0,3,7' -> [0, 3, 7]; 'all' -> all eight; 'none' or '' -> []."""
     text = text.strip().lower()
     if text in ("", "none"):
         return []
@@ -41,7 +41,7 @@ def parse_signals(text: str) -> list[int]:
         item = item.strip()
         if not item.isdigit() or int(item) >= N_SIGNALS:
             raise argparse.ArgumentTypeError(
-                f"{item!r}: Signalnummer 0..{N_SIGNALS - 1}, 'all' oder 'none' erwartet")
+                f"{item!r}: expected signal number 0..{N_SIGNALS - 1}, 'all' or 'none'")
         out.add(int(item))
     return sorted(out)
 
@@ -55,8 +55,8 @@ def columns(signals: list[int]) -> list[str]:
 
 def window_row(t_s: float, cur: np.ndarray, bits: np.ndarray,
                signals: list[int]) -> dict:
-    """Kennzahlen einer Stichprobe. Nur vollstaendige High-Pulse zaehlen;
-    am Fensterrand angeschnittene fallen weg (wie in channels.csv)."""
+    """Metrics of one sample window. Only complete high pulses count; those
+    cut off at the window edge are dropped (as in channels.csv)."""
     n = len(cur)
     row: dict = {
         "t_s": round(t_s, 1), "samples": n,
@@ -73,9 +73,9 @@ def window_row(t_s: float, cur: np.ndarray, bits: np.ndarray,
 
 
 def sample(rig: ppk2.Ppk2Rig, seconds: float) -> tuple[np.ndarray, np.ndarray]:
-    """Ein frisches Fenster. Ppk2Rig puffert alles, was der PPK2 liefert, bis
-    stop() es verwirft; liefe das Sampling durch die Pause weiter, laese
-    collect() die Daten der Pause statt des Fensters."""
+    """A fresh window. Ppk2Rig buffers everything the PPK2 delivers until
+    stop() discards it; if sampling kept running through the pause,
+    collect() would read the pause's data instead of the window's."""
     rig.start()
     try:
         return rig.collect(seconds)
@@ -85,21 +85,21 @@ def sample(rig: ppk2.Ppk2Rig, seconds: float) -> tuple[np.ndarray, np.ndarray]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="Langzeitstabilitaet von Strom und Energie bei durchgehend "
-                    "versorgtem DUT (Firmware vorher mit flash.py flashen).")
+        description="Long-term stability of current and energy with a continuously "
+                    "powered DUT (flash the firmware first with flash.py).")
     ap.add_argument("--minutes", type=float, default=10.0)
     ap.add_argument("--every", type=float, default=15.0,
-                    help="Abstand zwischen den Stichproben in Sekunden")
+                    help="Interval between sample windows in seconds")
     ap.add_argument("--window", type=float, default=2.0,
-                    help="Laenge einer Stichprobe in Sekunden")
+                    help="Length of one sample window in seconds")
     ap.add_argument("--signals", type=parse_signals, default="all",
-                    help="Signale, deren mediane Energie je High-Puls mitgeschrieben "
-                         "wird: '0,3,7', 'all' (Default) oder 'none'")
+                    help="Signals whose median energy per high pulse is recorded: "
+                         "'0,3,7', 'all' (default) or 'none'")
     ap.add_argument("--yes-power-on", action="store_true", required=True,
-                    help="Bestaetigt, dass der PPK2 das DUT fuer die ganze Dauer "
-                         "mit 3,3 V versorgen darf")
+                    help="Confirms that the PPK2 may power the DUT with 3.3 V "
+                         "for the whole duration")
     ap.add_argument("--ppk2-serial", default=None,
-                    help="Seriennummer des PPK2; Pflicht, sobald mehrere am Bus haengen")
+                    help="Serial number of the PPK2; required as soon as several are on the bus")
     args = ap.parse_args()
 
     log, _ = setup("drift")
@@ -114,12 +114,12 @@ def main() -> int:
     with ppk2.Ppk2Rig(port, vdd_mv=3300) as rig, out.open("w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=columns(args.signals))
         w.writeheader()
-        log.warning("Schalte 3,3 V EIN fuer %.0f Minuten", args.minutes)
+        log.warning("Switching 3.3 V ON for %.0f minutes", args.minutes)
         rig.power_on()
-        # Erstes Fenster verwerfen: es enthaelt noch den Bootvorgang des DUT
-        # und liefert dadurch weniger Pulse und einen zu niedrigen
-        # Mittelstrom. Ohne dieses Verwerfen taeuscht die Regression eine
-        # Drift von +2 % vor, die in Wirklichkeit eine einzige Stichprobe ist.
+        # Discard the first window: it still contains the DUT's boot and
+        # therefore yields fewer pulses and too low a mean current. Without
+        # this discard the regression fakes a drift of +2 % that is in
+        # reality a single sample window.
         sample(rig, args.window)
         t0 = time.monotonic()
         t_end = t0 + args.minutes * 60
@@ -132,22 +132,22 @@ def main() -> int:
             fh.flush()
             log.info("t=%6.1f s  I=%8.1f uA  E=%9.4f mJ  %s", row["t_s"],
                      row["i_mean_uA"], row["e_window_mJ"],
-                     "  ".join(f"{signal_name(s)}: {row[f'signal_{s}_pulses']} Pulse"
+                     "  ".join(f"{signal_name(s)}: {row[f'signal_{s}_pulses']} pulses"
                                for s in args.signals))
             time.sleep(max(0.0, args.every - args.window))
 
-        log.warning("Schalte 3,3 V wieder AUS")
+        log.warning("Switching 3.3 V OFF again")
         rig.power_off()
 
-    # --- Auswertung -----------------------------------------------------
+    # --- evaluation -----------------------------------------------------
     if not rows:
-        log.error("Keine Stichprobe genommen (--minutes zu kurz?)")
+        log.error("No sample window taken (--minutes too short?)")
         return 1
     t = np.array([r["t_s"] for r in rows])
-    log.info("=== Drift ueber %.1f Minuten, %d Stichproben ===",
+    log.info("=== Drift over %.1f minutes, %d sample windows ===",
              (t[-1] - t[0]) / 60, len(rows))
-    series = [("i_mean_uA", "uA", "Mittelstrom"), ("e_window_mJ", "mJ", "Fensterenergie")]
-    series += [(f"signal_{s}_e_high_uJ", "uJ", f"{signal_name(s)} E/Puls")
+    series = [("i_mean_uA", "uA", "mean current"), ("e_window_mJ", "mJ", "window energy")]
+    series += [(f"signal_{s}_e_high_uJ", "uJ", f"{signal_name(s)} E/pulse")
                for s in args.signals]
     for key, unit, label in series:
         v = np.array([r[key] for r in rows], dtype=float)
@@ -156,12 +156,12 @@ def main() -> int:
             continue
         slope, icept = np.polyfit(t[ok], v[ok], 1)
         span = slope * (t[ok][-1] - t[ok][0])
-        log.info("%-18s start %.4f %s  ende %.4f %s", label, v[ok][0], unit,
+        log.info("%-18s start %.4f %s  end %.4f %s", label, v[ok][0], unit,
                  v[ok][-1], unit)
-        log.info("                   Steigung %+.4f %s/min -> %+.4f %s ueber den Lauf "
-                 "(%+.3f %% vom Mittel)",
+        log.info("                   slope %+.4f %s/min -> %+.4f %s over the run "
+                 "(%+.3f %% of the mean)",
                  slope * 60, unit, span, unit, 100 * span / v[ok].mean())
-        log.info("                   Streuung um die Gerade: %.3f %% ",
+        log.info("                   scatter around the line: %.3f %% ",
                  100 * np.std(v[ok] - (slope * t[ok] + icept)) / v[ok].mean())
     log.info("CSV: %s", out)
     return 0
@@ -171,14 +171,14 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except devices.DeviceNotFound as e:
-        print(f"\nGeraet nicht gefunden:\n{e}\n", file=sys.stderr)
+        print(f"\nDevice not found:\n{e}\n", file=sys.stderr)
         sys.exit(3)
     except serial.SerialException as e:
         # exclusive=True on both sides: while rigd runs a job on this rig, the
         # ports are locked and pyserial reports 'Could not exclusively lock port'.
-        print(f"\nPort belegt oder weg (laeuft gerade ein Messjob? rigctl list):\n{e}\n",
+        print(f"\nPort busy or gone (is a measurement job running? rigctl list):\n{e}\n",
               file=sys.stderr)
         sys.exit(4)
     except KeyboardInterrupt:
-        print("\nAbgebrochen.", file=sys.stderr)
+        print("\nAborted.", file=sys.stderr)
         sys.exit(130)

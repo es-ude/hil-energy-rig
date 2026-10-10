@@ -17,7 +17,7 @@ firmware/rig_*.elf
 # subagent-driven-development scratch
 .superpowers/
 
-# lokale Kopien der Deployment-Beispiele
+# local copies of the deployment examples
 deploy/*.local
 
 # rig-remote: filled-in env files and fetched results (client/README.md)

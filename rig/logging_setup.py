@@ -1,4 +1,4 @@
-"""Einheitliches Logging: Konsole + Zeitstempel-Datei unter logs/."""
+"""Uniform logging: console + timestamped file under logs/."""
 from __future__ import annotations
 
 import datetime as _dt
@@ -13,14 +13,14 @@ def stamp() -> str:
 
 
 def file_logger(name: str, path: pathlib.Path) -> logging.Logger:
-    """Konsole + genau eine Logdatei an `path` (rig-run/rigd: das Log gehoert
-    zum Job bzw. zum Dienst, nicht in logs/)."""
+    """Console + exactly one log file at `path` (rig-run/rigd: the log belongs
+    to the job or the service respectively, not in logs/)."""
     path.parent.mkdir(parents=True, exist_ok=True)
 
     log = logging.getLogger(name)
     log.setLevel(logging.INFO)
-    log.propagate = False               # sonst doppelt, sobald rigd den Root bestueckt
-    for h in log.handlers:              # sonst leckt bei jedem Job ein FileHandler
+    log.propagate = False               # otherwise doubled as soon as rigd populates the root
+    for h in log.handlers:              # otherwise every job leaks a FileHandler
         h.close()
     log.handlers.clear()
 
@@ -46,5 +46,5 @@ def setup(name: str, level: int = logging.INFO) -> tuple[logging.Logger, pathlib
         h.setFormatter(fmt)
         log.addHandler(h)
 
-    log.info("Logdatei: %s", path)
+    log.info("Log file: %s", path)
     return log, path

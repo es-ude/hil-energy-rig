@@ -1,6 +1,6 @@
-# Erzeugt Tag und GitHub-Release aus der Version in pyproject.toml.
-# Release-Mechanik: Version in pyproject.toml und rig/__init__.py bumpen,
-# auf master pushen. Existiert v<version> schon, tut der Lauf nichts.
+# Creates the tag and GitHub release from the version in pyproject.toml.
+# Release mechanics: bump the version in pyproject.toml and rig/__init__.py,
+# push to master. If v<version> already exists, the run does nothing.
 name: release
 
 on:

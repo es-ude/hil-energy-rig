@@ -1,18 +1,18 @@
 /*
- * rig_no_start -- bootet, meldet sich und startet die Messung nie.
+ * rig_no_start -- boots, announces itself and never starts the measurement.
  *
- * Fuer den Pfad "kein Messbeginn binnen timeout_s": die Firmware sendet nur
- * `boot` und `spec` (rig_init), nie `!rig,start`. rig-run muss den Job nach
- * `timeout_s` scheitern lassen, das DUT stromlos schalten und das Rig
- * freigeben. Mit dem Selbsttest ist das nicht verlaesslich erreichbar: dessen
- * `!rig,start` kommt rund 0,1 s nach dem Flashen, `timeout_s` ist eine ganze
- * Zahl und deckt Settle und Flashen mit ab.
+ * For the path "no measurement start within timeout_s": the firmware sends
+ * only `boot` and `spec` (rig_init), never `!rig,start`. rig-run has to fail
+ * the job after `timeout_s`, power the DUT off and release the rig. The
+ * selftest cannot reach this reliably: its `!rig,start` arrives about 0.1 s
+ * after flashing, and `timeout_s` is an integer that also covers settling and
+ * flashing.
  *
- * Danach blinkt signal 0 im Sekundentakt (10 ms high) -- ein Lebenszeichen auf
- * dem Logic-Port, falls jemand mit smoke_ppk2.py --logic nachsieht. Mit
- * `start = "boot"` beginnt die Messung trotzdem beim Einschalten; ohne
- * `rig_measure_start()` sendet die Firmware aber kein `!rig,end`, die Spanne
- * endet also nach `max_duration_s` (INTERFACE.md §5).
+ * Afterwards signal 0 blinks once per second (10 ms high) -- a sign of life on
+ * the logic port for anyone checking with smoke_ppk2.py --logic. With
+ * `start = "boot"` the measurement still starts at power-on; without
+ * `rig_measure_start()` the firmware sends no `!rig,end`, so the span ends
+ * after `max_duration_s` (INTERFACE.md §5).
  */
 
 #include <stdint.h>
@@ -33,7 +33,7 @@ int main(void) {
     cfg.name = "rig_no_start";
     cfg.config_id = "rig_no_start";
     cfg.extra_spec = SPEC_EXTRA;
-    cfg.signals = 0x01;                       /* nur signal 0 */
+    cfg.signals = 0x01;                       /* signal 0 only */
     rig_init(&cfg);
 
     absolute_time_t rise = delayed_by_ms(get_absolute_time(), PERIOD_MS);

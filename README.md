@@ -1,466 +1,470 @@
 # hil-energy-rig
 
-Hardware-in-the-Loop-Rig fuer Energie- und Latenzmessungen an Mikrocontrollern
-(Raspberry Pi Pico / Pico 2, je auch als W-Variante). Die Firmware auf dem DUT
-treibt bis zu acht Signale (`signal 0` .. `signal 7`) und startet und beendet
-die Messung ueber UART; das Rig misst den Strom (PPK2, 100 kS/s) und die
-Signale und liefert je Signal Pulsdauer, Energie und Strom.
+Hardware-in-the-loop rig for energy and latency measurements on microcontrollers
+(Raspberry Pi Pico / Pico 2, each also as the W variant). The firmware on the DUT
+drives up to eight signals (`signal 0` .. `signal 7`) and starts and ends
+the measurement over UART; the rig measures the current (PPK2, 100 kS/s) and the
+signals and reports pulse duration, energy and current per signal.
 
-Dieses Repository enthaelt die Host-Seite (Spooler `rigd`, CLI `rigctl`,
-Executor `rig-run`, Client `rig-remote`), die Firmware-Bibliothek `rig_marker`
-und eine Selbsttest-Firmware. Die zu messende Firmware baut, wer misst; sie
-ist hier NICHT enthalten.
+This repository contains the host side (spooler `rigd`, CLI `rigctl`,
+executor `rig-run`, client `rig-remote`), the firmware library `rig_marker`
+and a selftest firmware. The firmware under test is built by whoever measures; it
+is NOT included here.
 
-## Inhalt
+## Contents
 
-**Teil A -- Fuer Nutzer (wer misst)**
+**Part A -- For users (who measure)**
 
-1. [Was das Rig misst](#was-das-rig-misst)
-2. [Die Rigs](#die-rigs)
-3. [Firmware anbinden: rig_marker](#firmware-anbinden-rig_marker)
-4. [Einen Job einreichen](#einen-job-einreichen)
-5. [Ablauf eines Jobs](#ablauf-eines-jobs)
-6. [Ergebnisse und Pruefung](#ergebnisse-und-pruefung)
-7. [Regeln fuer belastbare Messungen](#regeln-fuer-belastbare-messungen)
+1. [What the rig measures](#what-the-rig-measures)
+2. [The rigs](#the-rigs)
+3. [Connecting firmware: rig_marker](#connecting-firmware-rig_marker)
+4. [Submitting a job](#submitting-a-job)
+5. [Job lifecycle](#job-lifecycle)
+6. [Results and checks](#results-and-checks)
+7. [Rules for reliable measurements](#rules-for-reliable-measurements)
 
-**Teil B -- Messergebnisse des Rigs (was Nutzer wissen sollten)**
+**Part B -- Measurement results of the rig (what users should know)**
 
-8. [Genauigkeit und Streuung (v0.5.0, 2026-10-10)](#genauigkeit-und-streuung-v050-2026-10-10)
-9. [Unterschiede zwischen den Boards](#unterschiede-zwischen-den-boards)
-10. [Befunde aus der Inbetriebnahme (2026-09)](#befunde-aus-der-inbetriebnahme-2026-09)
+8. [Accuracy and spread (v0.5.0, 2026-10-10)](#accuracy-and-spread-v050-2026-10-10)
+9. [Differences between the boards](#differences-between-the-boards)
+10. [Findings from commissioning (2026-09)](#findings-from-commissioning-2026-09)
 
-**Teil C -- Fuer Serveradmins**
+**Part C -- For server admins**
 
-11. [Installation, Upgrade, Versionen](#installation-upgrade-versionen)
-12. [Registry und Selbsttest](#registry-und-selbsttest)
-13. [Betrieb: Speicher, Benachrichtigungen, Uhrzeit](#betrieb-speicher-benachrichtigungen-uhrzeit)
-14. [Toolchain auf diesem Host](#toolchain-auf-diesem-host)
-15. [Entwicklung: Skripte, Tests, Firmware, Release](#entwicklung-skripte-tests-firmware-release)
+11. [Installation, upgrade, versions](#installation-upgrade-versions)
+12. [Registry and selftest](#registry-and-selftest)
+13. [Operations: storage, notifications, clock](#operations-storage-notifications-clock)
+14. [Toolchain on this host](#toolchain-on-this-host)
+15. [Development: scripts, tests, firmware, release](#development-scripts-tests-firmware-release)
 
-Weitere Dokumente:
+Further documents:
 
-| Dokument | Fuer wen | Inhalt |
+| Document | For whom | Content |
 |---|---|---|
-| `INTERFACE.md` | Nutzer | Schnittstelle Firmware <-> Rig: Signale, UART-Protokoll, Manifest, Zeitbasis und Genauigkeit |
-| `client/README.md` | Nutzer | `rig-remote`: Jobs vom eigenen Rechner einreichen und abholen |
-| `WIRING.md` | Admins | Verkabelung eines Rigs, Reihenfolge der Inbetriebnahme |
-| `deploy/INSTALL.md` | Admins | Installation, Upgrade, Benachrichtigungen, Selbsttest |
-| `docs/DESIGN.md` | Entwickler | Aufbau von Spooler, Executor und Spool |
-| `examples/README.md` | Admins, Entwickler | Test-Firmwares fuer Abbruch, lange Spannen und Start-Timeout |
+| `INTERFACE.md` | Users | Firmware <-> rig interface: signals, UART protocol, manifest, time base and accuracy |
+| `client/README.md` | Users | `rig-remote`: submit and fetch jobs from your own machine |
+| `WIRING.md` | Admins | Wiring of a rig, commissioning order |
+| `deploy/INSTALL.md` | Admins | Installation, upgrade, notifications, selftest |
+| `docs/DESIGN.md` | Developers | Structure of spooler, executor and spool |
+| `examples/README.md` | Users, admins | Benchmark template `bench_crc32` with measured results; test firmwares for cancellation, long spans and start timeout |
 
 ---
 
-# Teil A -- Fuer Nutzer
+# Part A -- For users
 
-## Was das Rig misst
+## What the rig measures
 
     PC --USB-- Debug Probe --SWD+UART-- Pico <--3V3(Pin 36)-- PPK2 --USB-- PC
 
-* **Strom** auf der 3V3-Schiene des Pico, 100 kS/s (alle 10 us ein Sample),
-  versorgt vom PPK2. Die USB-Buchse des Pico bleibt leer.
-* **Acht Signale** `signal 0` .. `signal 7` (GP2..GP9 an D0..D7 des PPK2),
-  sample-genau zum Strom.
-* **UART** der Firmware ueber die Debug Probe: Banner, Steuerzeilen
-  `!rig,start` / `!rig,end`, eigene Ausgaben.
+* **Current** on the Pico's 3V3 rail, 100 kS/s (one sample every 10 us),
+  supplied by the PPK2. The Pico's USB socket stays empty.
+* **Eight signals** `signal 0` .. `signal 7` (GP2..GP9 to D0..D7 of the PPK2),
+  sample-accurate relative to the current.
+* **UART** of the firmware via the Debug Probe: banner, control lines
+  `!rig,start` / `!rig,end`, the firmware's own output.
 
-Daraus berechnet das Rig je Signal die Pulsdauer, die Energie je Puls, Summen,
-Strom und Tastgrad, und fuer die ganze Spanne Energie, Dauer und mittleren
-Strom. Die Zuordnung der Energie zur Arbeit laeuft immer ueber die Signale --
-siehe [Regeln](#regeln-fuer-belastbare-messungen).
+From this the rig computes, per signal, the pulse duration, the energy per pulse, totals,
+current and duty cycle, and for the whole span energy, duration and mean
+current. Energy is always attributed to work via the signals --
+see [Rules](#rules-for-reliable-measurements).
 
-## Die Rigs
+## The rigs
 
-| `rig_id` | Board | `dut` | Besonderheit |
+| `rig_id` | Board | `dut` | Notes |
 |---|---|---|---|
 | `rig-a` | Pico | `rp2040` | |
 | `rig-b` | Pico 2 | `rp2350` | |
-| `rig-c` | Pico W | `rp2040` | CYW43-Funkchip auf derselben 3V3-Schiene, zieht messbar mehr |
-| `rig-d` | Pico 2 W | `rp2350` | CYW43-Funkchip auf derselben 3V3-Schiene, zieht messbar mehr |
+| `rig-c` | Pico W | `rp2040` | CYW43 radio chip on the same 3V3 rail, draws measurably more |
+| `rig-d` | Pico 2 W | `rp2350` | CYW43 radio chip on the same 3V3 rail, draws measurably more |
 
-`dut` kennt nur `rp2040` und `rp2350`; die W-Boards teilen sich die `dut` mit
-ihrem Basis-Board. **Ein Job ohne `rig_id` landet auf dem ersten freien Rig
-mit passender `dut` -- also mal auf dem W-, mal auf dem Basis-Board.** Die
-Boards unterscheiden sich um 1 bis 3 % in der Energie
-([Messwerte](#unterschiede-zwischen-den-boards)), und `meta.toml` nennt nur
-`rig_id`, `dut` und Seriennummern, nicht das Board. Fuer vergleichbare
-Messreihen deshalb immer `rig_id` im Manifest pinnen.
+`dut` only knows `rp2040` and `rp2350`; the W boards share the `dut` with
+their base board. **A job without `rig_id` lands on the first free rig
+with a matching `dut` -- so sometimes on the W board, sometimes on the base board.** The
+boards differ by 1 to 3 % in energy
+([measurements](#differences-between-the-boards)), and `meta.toml` only names
+`rig_id`, `dut` and serial numbers, not the board. For comparable
+measurement series, therefore always pin `rig_id` in the manifest.
 
-Die massgebliche Zuordnung steht in `/srv/rig/registry/rigs.toml`.
+The authoritative mapping is in `/srv/rig/registry/rigs.toml`.
 
-## Firmware anbinden: rig_marker
+## Connecting firmware: rig_marker
 
-`firmware/rig_marker/` ist die Bibliothek, mit der eine Firmware an das Rig
-andockt (`INTERFACE.md` §4). Sie treibt `signal 0` .. `signal 7` (GPIO
-`pin_d0` .. `pin_d0+7`, Default GP2; nur die Bits in `cfg.signals`), sendet
-`boot`/`spec` und die Steuerzeilen.
+`firmware/rig_marker/` is the library a firmware uses to attach to the rig
+(`INTERFACE.md` §4). It drives `signal 0` .. `signal 7` (GPIO
+`pin_d0` .. `pin_d0+7`, default GP2; only the bits in `cfg.signals`), sends
+`boot`/`spec` and the control lines.
 
     rig_config_t cfg = { .name = "my_benchmark", .config_id = "my_benchmark",
                          .sys_clk_khz = 150000, .pin_d0 = 2, .signals = 0x01 };
     rig_init(&cfg);
-    rig_measure_start();                          // sendet !rig,start
+    rig_measure_start();                          // sends !rig,start
     rig_signal_set(0, 1); work(); rig_signal_set(0, 0);
-    rig_measure_end();                            // sendet !rig,end
+    rig_measure_end();                            // sends !rig,end
 
-Einbinden per CMake-FetchContent mit gepinntem Release-Tag (`v<version>`).
-Die Selbsttest-Firmware benutzt dieselbe Bibliothek, `rigctl selftest`
-validiert sie also bei jedem Lauf. Ein Host-Backend (`cc`, stdout) fuer Tests
-ohne Hardware: `tests/test_rig_marker_host.py`.
+Include it via CMake FetchContent with a pinned release tag (`v<version>`).
+The selftest firmware uses the same library, so `rigctl selftest`
+validates it on every run. A host backend (`cc`, stdout) for tests
+without hardware: `tests/test_rig_marker_host.py`.
 
-## Einen Job einreichen
+A complete benchmark to start from: `examples/bench_crc32.c` compares two
+implementations in one job, each framed by its own signal, with an idle
+window as the baseline; `examples/bench_crc32_report.py` turns its
+`channels.csv` into time and energy per call (`examples/README.md`).
 
-Ein Bundle ist ein Verzeichnis mit `manifest.toml` und dem `.elf`
-(vollstaendig in `INTERFACE.md` §5):
+## Submitting a job
+
+A bundle is a directory with `manifest.toml` and the `.elf`
+(complete in `INTERFACE.md` §5):
 
 ```toml
 [firmware]
 elf       = "firmware.elf"
 git_sha   = "…"
-config_id = "my_benchmark"          # muss der spec-Zeile entsprechen
+config_id = "my_benchmark"          # must match the spec line
 
 [rig]
 dut    = "rp2350"
-rig_id = "rig-b"                    # empfohlen, siehe "Die Rigs"
+rig_id = "rig-b"                    # recommended, see "The rigs"
 
 [measurement]
-max_duration_s = 120     # Pflicht, Zahl in [0.00001, 14400]; Obergrenze ab Messbeginn
-timeout_s      = 60      # Pflicht, ganze Zahl in (0, 3600]; Start bis Messbeginn
-# start        = "uart"  # optional: "uart" (Default) | "boot"
+max_duration_s = 120     # required, number in [0.00001, 14400]; upper limit from measurement start
+timeout_s      = 60      # required, integer in (0, 3600]; from start until measurement start
+# start        = "uart"  # optional: "uart" (default) | "boot"
 ```
 
-Schluessel frueherer Versionen (`repeats`, `seconds_per_repeat`, `profile`,
-`n_steps`) und unbekannte Schluessel in `[measurement]` werden abgewiesen.
+Keys from earlier versions (`repeats`, `seconds_per_repeat`, `profile`,
+`n_steps`) and unknown keys in `[measurement]` are rejected.
 
-**Vom eigenen Rechner** (empfohlen): `rig-remote run <bundle>` laedt hoch,
-reiht ein, wartet, prueft und holt die Ergebnisse ab -- Einrichtung in
+**From your own machine** (recommended): `rig-remote run <bundle>` uploads,
+enqueues, waits, checks and fetches the results -- setup in
 `client/README.md`.
 
-**Auf der Workstation:** Bundle unter `/srv/rig/spool/staging/$USER/<name>/`
-ablegen, dann
+**On the workstation:** place the bundle under `/srv/rig/spool/staging/$USER/<name>/`,
+then
 
-    rigctl submit <bundle>        # gibt die Job-ID aus
-    rigctl list                   # alle Jobs mit Zustand und Rig
+    rigctl submit <bundle>        # prints the job ID
+    rigctl list                   # all jobs with state and rig
     rigctl status <job-id>
-    rigctl cancel <job-id>        # eigenen Job abbrechen, wartend oder laufend
-    rigctl check <job-id>         # Plausibilitaetspruefung eines fertigen Jobs
+    rigctl cancel <job-id>        # cancel your own job, waiting or running
+    rigctl check <job-id>         # plausibility check of a finished job
 
-## Ablauf eines Jobs
+## Job lifecycle
 
-1. `rigd` reserviert das gepinnte `rig_id` oder das erste freie, gesunde Rig
-   mit passender `dut` und startet `rig-run`.
-2. `rig-run` schaltet die Versorgung ein, erkennt den Chip und flasht; die
-   Firmware bootet, sendet `boot`/`spec` und dann `!rig,start` -- ab hier
-   wird gemessen.
-3. Die Messung endet mit `!rig,end` oder nach `max_duration_s`
-   (sample-genau), je nachdem, was zuerst kommt. `timeout_s` begrenzt alles
-   davor (Versorgung, Flashen, Booten, Warten auf `start`); kommt bis dahin
-   kein `start`, scheitert der Job.
-4. Ergebnisse werden geschrieben, das DUT ist stromlos, das Rig frei -- auf
-   jedem Weg, auch bei Fehlern, Abbruch und Watchdog.
+1. `rigd` reserves the pinned `rig_id` or the first free, healthy rig
+   with a matching `dut` and starts `rig-run`.
+2. `rig-run` switches on the supply, detects the chip and flashes; the
+   firmware boots, sends `boot`/`spec` and then `!rig,start` -- from here on
+   it is measured.
+3. The measurement ends with `!rig,end` or after `max_duration_s`
+   (sample-accurate), whichever comes first. `timeout_s` limits everything
+   before that (supply, flashing, booting, waiting for `start`); if no
+   `start` arrives by then, the job fails.
+4. Results are written, the DUT is unpowered, the rig is free -- on
+   every path, including errors, cancellation and watchdog.
 
-Mit `start = "boot"` beginnt die Messung stattdessen beim Einschalten nach dem
-Flashen; der Bootvorgang ist Teil der Spanne, `!rig,start` wird ignoriert und
-`!rig,end` beendet die Messung (`INTERFACE.md` §5).
+With `start = "boot"` the measurement instead begins at power-on after
+flashing; the boot process is part of the span, `!rig,start` is ignored and
+`!rig,end` ends the measurement (`INTERFACE.md` §5).
 
-## Ergebnisse und Pruefung
+## Results and checks
 
-Ergebnisse liegen unter `/srv/rig/spool/done/<job-id>/results/` (gescheiterte
-Jobs unter `failed/`, mit allem, was bis dahin geschrieben war):
+Results are under `/srv/rig/spool/done/<job-id>/results/` (failed
+jobs under `failed/`, with everything that had been written up to that point):
 
-| Datei | Inhalt |
+| File | Content |
 |---|---|
-| `channels.csv` | Schema 2: je `signal 0` .. `signal 7` Flanken, vollstaendige High-Pulse, Median-Dauer und -Energie je Puls, Summen, Strom, Tastgrad, erste/letzte Flanke; Zeile `total` mit Energie, Dauer und mittlerem Strom der Spanne |
-| `uart.csv` | jede UART-Zeile mit Empfangszeit: `phase,t,line,event` (`preflash`, `pre`, `measure`, `post`) |
-| `meta.toml` | Herkunft (Rig, Chip, Seriennummern, Verdrahtung, Versionen), `start_mode`, `end_reason`, `job_status`, Messbeginn/-ende, Dauer, Energie, `stream_gap_ms`, Steuerereignisse |
-| `trace_current_uA.npy`, `trace_bits.npy` | rohe Samples der Spanne: float32 uA und uint8 (Bit n = `signal n`), 100 kS/s; nach `trace_retention_days` (derzeit 30 Tage) geloescht |
-| `run.log` | Log des Laufs |
+| `channels.csv` | Schema 2: per `signal 0` .. `signal 7` edges, complete high pulses, median duration and energy per pulse, totals, current, duty cycle, first/last edge; row `total` with energy, duration and mean current of the span |
+| `uart.csv` | every UART line with receive time: `phase,t,line,event` (`preflash`, `pre`, `measure`, `post`) |
+| `meta.toml` | provenance (rig, chip, serial numbers, wiring, versions), `start_mode`, `end_reason`, `job_status`, measurement start/end, duration, energy, `stream_gap_ms`, control events |
+| `trace_current_uA.npy`, `trace_bits.npy` | raw samples of the span: float32 uA and uint8 (bit n = `signal n`), 100 kS/s; deleted after `trace_retention_days` (currently 30 days) |
+| `run.log` | log of the run |
 
-Wer die Traces braucht, holt sie innerhalb der Aufbewahrungsfrist ab.
-`rig-analyze` rechnet `channels.csv` aus einem noch vorhandenen Trace neu.
-Ergebnisse aelterer Versionen (`energy.csv`, `trace_<n>.npz`) bleiben lesbar,
-werden aber nicht neu ausgewertet.
+If you need the traces, fetch them within the retention period.
+`rig-analyze` recomputes `channels.csv` from a trace that still exists.
+Results from older versions (`energy.csv`, `trace_<n>.npz`) remain readable,
+but are not re-evaluated.
 
-`rigctl check <job-id>` prueft einen fertigen Job: Dateien vollstaendig,
-`end_reason` `end` oder `max_duration`, `job_status = ok`, kein geklemmter
-Schnitt, kein Ende durch die Wanduhr-Notbremse (`ended_by_wall_clock`),
-`|stream_gap_ms|` hoechstens `max(20 ms, 100 ppm * Dauer)`, Schema 2.
-Getriebene Signale ohne Flanken, ignorierte Ereignisse und Neustarts des DUT
-sind Hinweise, keine Fehler, ebenso ein nach Ablauf der Frist geloeschter
-Trace (beide Dateien weg); fehlt nur eine der beiden Trace-Dateien, scheitert
-der Check.
+`rigctl check <job-id>` checks a finished job: files complete,
+`end_reason` `end` or `max_duration`, `job_status = ok`, no clamped
+cut, no end by the wall-clock emergency brake (`ended_by_wall_clock`),
+`|stream_gap_ms|` at most `max(20 ms, 100 ppm * duration)`, schema 2.
+Driven signals without edges, ignored events and DUT restarts
+are notes, not errors, as is a trace deleted after the retention period
+expired (both files gone); if only one of the two trace files is missing, the
+check fails.
 
-## Regeln fuer belastbare Messungen
+## Rules for reliable measurements
 
-* **Energie ueber Signale zuordnen, nie ueber Stromschwellen.** Der Kontrast
-  zwischen Rechnen und Warten betraegt auf dem RP2040 nur rund 10 %
-  ([Befund](#befunde-aus-der-inbetriebnahme-2026-09)). Die gemessene Arbeit
-  in ein eigenes Signal einrahmen; Flanken und Integrale zwischen Flanken
-  sind sample-genau.
-* **Ruhe auf der Schiene** (`INTERFACE.md` §2): LED aus, waehrend der Spanne
-  nicht ueber UART senden, Peripherie konstant halten statt takten.
-  Fremdverbraucher erscheinen als bimodale Energie, nicht als Streuung.
-* **`rig_id` pinnen**, wenn Messungen verglichen werden
-  ([Die Rigs](#die-rigs)).
-* **Vergleiche moeglichst innerhalb eines Jobs anstellen.** Wiederholungen
-  innerhalb eines Jobs streuen um 0,02 bis 0,03 %, getrennte Jobs (jeweils
-  neu geflasht und neu versorgt) um 0,07 bis 0,32 %
-  ([Messwerte](#genauigkeit-und-streuung-v050-2026-10-10)). Wer ueber Jobs
-  hinweg vergleicht, misst mehrere Jobs je Variante.
-* **Die Summen der Spanne** (Zeile `total`) haengen am UART-Schnitt, der
-  einige Millisekunden genau ist. Wer eine sample-genaue Spanne braucht,
-  wertet ein eigenes Signal aus (`INTERFACE.md` §6).
-* **Wanduhrzeiten** in `meta.toml` und Job-IDs kommen von der Uhr der
-  Workstation; Dauern und Schnittfehler haengen davon nicht ab
-  ([Uhrzeit](#betrieb-speicher-benachrichtigungen-uhrzeit)).
-
----
-
-# Teil B -- Messergebnisse des Rigs
-
-## Genauigkeit und Streuung (v0.5.0, 2026-10-10)
-
-Gemessen mit `rigctl selftest <rig> --runs 5`, zwei Runden auf allen vier
-Rigs, zusammen 40 Jobs, alle bestanden. Die Selbsttest-Firmware hebt 50 ms
-nach `!rig,start` in 20 Rahmen zu 100 ms alle acht Signale und sendet 50 ms
-nach der letzten Flanke `!rig,end`; daraus folgen die Schnittfehler
-(`INTERFACE.md` §6, positiv = Schnitt zu spaet).
-
-| Groesse | RP2040 (rig-a, rig-c) | RP2350 (rig-b, rig-d) | Grenze |
-|---|---|---|---|
-| Startschnitt `sync_start_error_ms` | -3,2 .. -2,0 ms | -3,1 .. -1,9 ms | +-20 ms |
-| Endschnitt `sync_end_error_ms` | -3,1 .. -0,2 ms | -3,1 .. -0,1 ms | +-20 ms |
-| `stream_gap_ms` (Betrag, max.) | 0,17 ms | 0,06 ms | `max(20 ms, 100 ppm * Dauer)` |
-| geklemmte Schnitte | keine | keine | -- |
-| Streuung `signal 7` e_high ueber 5 Jobs | 0,25 .. 0,32 % | 0,07 .. 0,23 % | 0,5 % |
-
-Was das fuer Nutzer heisst:
-
-* **Der UART-Schnitt liegt 0,1 bis 3,2 ms zu frueh**, auf beiden Chips gleich.
-  Das betrifft nur die Summen der Spanne (Zeile `total`), nicht Flanken und
-  Integrale zwischen Flanken.
-* **Keine verlorenen Samples** in 2-s-Spannen: der Versatz des Sample-Stroms
-  aendert sich um weniger als zwei Zehntel Millisekunden.
-* **Streuung zwischen Jobs 0,07 bis 0,32 %** (Standardabweichung durch
-  Median) der Energie je Puls -- rund zehnmal mehr als zwischen Wiederholungen
-  innerhalb eines Jobs (0,02 bis 0,03 %, siehe unten). Unterschiede ab etwa
-  0,1 % sind innerhalb eines Jobs belastbar, ueber getrennte Jobs hinweg
-  erst ab etwa 0,5 % oder mit mehreren Jobs je Variante.
-* **Das Ende nach `max_duration_s` ist sample-genau:** 1 s, 3 s und 3900 s
-  ergaben genau 100 000, 300 000 und 390 000 000 Samples.
-* **Lange Spannen** (3900 s, 2026-10-10, `examples/rig_no_end`): alle 39 000
-  Pulse gezaehlt, `stream_gap_ms` -25 und -37 ms (Grenze 390 ms). Die letzte
-  Flanke lag innerhalb von 1 ppm dort, wo der Takt des DUT sie erwarten
-  laesst -- die Abweichung ist Uhrendrift zwischen PPK2 und Host (6 bis
-  9 ppm), kein Sample-Verlust. Die Auswertung dauert danach wenige Sekunden.
-* **Abbruch** (`rigctl cancel`): die Spanne endet rund 1 s nach dem Request,
-  Trace, `meta.toml` und `uart.csv` bleiben erhalten, ausgewertet wird nicht.
-
-## Unterschiede zwischen den Boards
-
-Energie eines Selbsttest-Rahmens (`signal 7`, `e_high_uJ`, Median ueber 10
-Jobs je Rig, v0.5.0-Selbsttest-Firmware, 2026-10-10):
-
-| Rig | Board | Energie je Rahmen | gegen Basis-Board |
-|---|---|---|---|
-| rig-a | Pico (RP2040) | 636,8 uJ | -- |
-| rig-c | Pico W (RP2040) | 644,4 uJ | **+1,2 %** |
-| rig-b | Pico 2 (RP2350) | 475,3 uJ | -- |
-| rig-d | Pico 2 W (RP2350) | 488,0 uJ | **+2,7 %** |
-
-Die W-Boards ziehen mehr, weil der CYW43-Funkchip an derselben 3V3-Schiene
-haengt -- auch im Power-down (WL_REG_ON bleibt low, `WIRING.md` §6). Die
-beiden Boards einer `dut` sind deshalb **nicht austauschbar**, wenn absolute
-Energien verglichen werden. Der RP2350 braucht fuer denselben Rahmen rund
-25 % weniger als der RP2040; das ist eine Eigenschaft der Chips, kein
-Messfehler.
-
-## Befunde aus der Inbetriebnahme (2026-09)
-
-Gemessen mit der damaligen Selbsttest-Firmware; die Aussagen gelten weiter,
-die absoluten Energien nicht (andere Firmware).
-
-**Zeitbezug und Pulsdauern.** Signal-zu-Strom-Versatz +30 us (3 Samples,
-Halbwert des Stromanstiegs relativ zur Flanke, Pico). Vorgegebene Pulsdauern
-von 500, 2000 und 2500 us wurden auf dem Pico 2 mit 0,00 % Abweichung
-gemessen; die Energiebilanz je Rahmen (gesamt gegen Summe der Pulse) wich um
-0,01 % ab.
-
-**Stromschwellen taugen nicht zur Zuordnung.** Auf dem RP2040 laufen bei
-`sleep_ms()` alle Takte weiter; der Kontrast zwischen Rechnen und Warten
-betraegt nur rund 10 %. Ein Schwellwert auf dem Rohstrom fand 6953 Hz --
-reines Rauschen.
-
-**Fremdverbraucher sind bimodal.** Die Onboard-LED (2,63 mA) verschob die
-Energie je Puls um 10,5 % (4,52 gegen 4,09 mJ), in Bloecken nach ihrem
-1-Hz-Takt. Mittelwert und Standardabweichung lassen das wie Rauschen
-aussehen.
-
-**Keine thermische Drift.** Ueber 10 Minuten (44 Stichproben, `drift.py`)
-drifteten Mittelstrom und Energie je Puls um -0,016 %. Die Reihenfolge der
-Messungen einer Kampagne erzeugt also keinen systematischen Fehler. Die erste
-Stichprobe nach dem Einschalten enthielt noch den Bootvorgang (Mittelstrom
-14289 statt 16965 uA) und haette eine Scheindrift von +35 uA/min erzeugt;
-`rig-run` misst ohnehin erst ab `!rig,start`. Die Energie je Puls war gegen
-den Effekt fast immun (0,16 % gegen 18 % beim Mittelstrom) -- das Argument
-fuer Integrale zwischen Signalflanken.
-
-**Aufloesung innerhalb eines Jobs.** Wiederholstreuung ueber 10
-Wiederholungen 0,02 bis 0,03 % der Energie je Puls; zwei Messpunkte mit
-1,21 % Unterschied lagen rund vierzigfach ueber dem Rauschen.
-
-**Sample-Ausbeute.** Bis v0.5.0 ging am Ende jeder Erfassung der letzte
-0,1-s-Block des PPK2 verloren (96,7 % Ausbeute bei 3 s). Seit v0.5.0 liest
-`Ppk2Rig` mit eigenem Fetch-Thread, stempelt und zaehlt jeden Rohblock und
-verwirft nichts; fuer absolute Energien ganzer Spannen waere der alte Verlust
-ein Fehlbetrag von 3,3 % gewesen, Integrale zwischen Flanken waren nicht
-betroffen.
+* **Attribute energy via signals, never via current thresholds.** The contrast
+  between computing and waiting is only about 10 % on the RP2040
+  ([finding](#findings-from-commissioning-2026-09)). Frame the measured work
+  in its own signal; edges and integrals between edges
+  are sample-accurate.
+* **Quiet on the rail** (`INTERFACE.md` §2): LED off, do not send over UART
+  during the span, keep peripherals constant instead of clocking them.
+  Foreign loads show up as bimodal energy, not as spread.
+* **Pin `rig_id`** when measurements are compared
+  ([The rigs](#the-rigs)).
+* **Make comparisons within one job where possible.** Repetitions
+  within one job spread by 0.02 to 0.03 %, separate jobs (each
+  freshly flashed and freshly powered) by 0.07 to 0.32 %
+  ([measurements](#accuracy-and-spread-v050-2026-10-10)). If you compare across
+  jobs, measure several jobs per variant.
+* **The span totals** (row `total`) depend on the UART cut, which is
+  accurate to a few milliseconds. If you need a sample-accurate span,
+  evaluate your own signal (`INTERFACE.md` §6).
+* **Wall-clock times** in `meta.toml` and job IDs come from the
+  workstation's clock; durations and cut errors do not depend on it
+  ([Clock](#operations-storage-notifications-clock)).
 
 ---
 
-# Teil C -- Fuer Serveradmins
+# Part B -- Measurement results of the rig
 
-## Installation, Upgrade, Versionen
+## Accuracy and spread (v0.5.0, 2026-10-10)
 
-Alles Weitere steht in `deploy/INSTALL.md`. Kurzform:
+Measured with `rigctl selftest <rig> --runs 5`, two rounds on all four
+rigs, 40 jobs in total, all passed. 50 ms after `!rig,start`, the selftest
+firmware raises all eight signals in 20 frames of 100 ms each and sends `!rig,end` 50 ms
+after the last edge; the cut errors follow from this
+(`INTERFACE.md` §6, positive = cut too late).
 
-    sudo rig-install              # neuesten Tag von GitHub nach /opt/hil-energy-rig
-    sudo rig-install v0.5.0       # bestimmten Tag; "master" fuer einen Vorabstand
-    rigctl version                # installierte Version, Firmware-Stempel, neuester Tag
+| Quantity | RP2040 (rig-a, rig-c) | RP2350 (rig-b, rig-d) | Limit |
+|---|---|---|---|
+| Start cut `sync_start_error_ms` | -3.2 .. -2.0 ms | -3.1 .. -1.9 ms | +-20 ms |
+| End cut `sync_end_error_ms` | -3.1 .. -0.2 ms | -3.1 .. -0.1 ms | +-20 ms |
+| `stream_gap_ms` (absolute, max.) | 0.17 ms | 0.06 ms | `max(20 ms, 100 ppm * duration)` |
+| Clamped cuts | none | none | -- |
+| Spread `signal 7` e_high over 5 jobs | 0.25 .. 0.32 % | 0.07 .. 0.23 % | 0.5 % |
 
-* `rig-install` baut die Selbsttest-Firmware je DUT mit pico-sdk und
-  Toolchain des Admins (`PICO_SDK_PATH`, Default `~/work/pico-sdk`) nach
+What this means for users:
+
+* **The UART cut is 0.1 to 3.2 ms early**, the same on both chips.
+  This only affects the span totals (row `total`), not edges and
+  integrals between edges.
+* **No lost samples** in 2 s spans: the offset of the sample stream
+  changes by less than two tenths of a millisecond.
+* **Spread between jobs 0.07 to 0.32 %** (standard deviation divided by
+  median) of the energy per pulse -- about ten times more than between repetitions
+  within one job (0.02 to 0.03 %, see below). Differences from about
+  0.1 % are reliable within one job; across separate jobs only
+  from about 0.5 % or with several jobs per variant.
+* **The end after `max_duration_s` is sample-accurate:** 1 s, 3 s and 3900 s
+  yielded exactly 100 000, 300 000 and 390 000 000 samples.
+* **Long spans** (3900 s, 2026-10-10, `examples/rig_no_end`): all 39 000
+  pulses counted, `stream_gap_ms` -25 and -37 ms (limit 390 ms). The last
+  edge was within 1 ppm of where the DUT's clock predicts
+  it -- the deviation is clock drift between PPK2 and host (6 to
+  9 ppm), not sample loss. Evaluation afterwards takes a few seconds.
+* **Cancellation** (`rigctl cancel`): the span ends about 1 s after the request;
+  trace, `meta.toml` and `uart.csv` are kept, no evaluation is done.
+
+## Differences between the boards
+
+Energy of one selftest frame (`signal 7`, `e_high_uJ`, median over 10
+jobs per rig, v0.5.0 selftest firmware, 2026-10-10):
+
+| Rig | Board | Energy per frame | vs. base board |
+|---|---|---|---|
+| rig-a | Pico (RP2040) | 636.8 uJ | -- |
+| rig-c | Pico W (RP2040) | 644.4 uJ | **+1.2 %** |
+| rig-b | Pico 2 (RP2350) | 475.3 uJ | -- |
+| rig-d | Pico 2 W (RP2350) | 488.0 uJ | **+2.7 %** |
+
+The W boards draw more because the CYW43 radio chip is on the same 3V3 rail
+-- even in power-down (WL_REG_ON stays low, `WIRING.md` §6). The
+two boards of one `dut` are therefore **not interchangeable** when absolute
+energies are compared. The RP2350 needs about 25 % less than the RP2040
+for the same frame; that is a property of the chips, not a
+measurement error.
+
+## Findings from commissioning (2026-09)
+
+Measured with the selftest firmware of that time; the statements still hold,
+the absolute energies do not (different firmware).
+
+**Time reference and pulse durations.** Signal-to-current offset +30 us (3 samples,
+half-value of the current rise relative to the edge, Pico). Specified pulse durations
+of 500, 2000 and 2500 us were measured on the Pico 2 with 0.00 % deviation;
+the energy balance per frame (total vs. sum of the pulses) deviated by
+0.01 %.
+
+**Current thresholds are unsuitable for attribution.** On the RP2040 all clocks
+keep running during `sleep_ms()`; the contrast between computing and waiting
+is only about 10 %. A threshold on the raw current found 6953 Hz --
+pure noise.
+
+**Foreign loads are bimodal.** The onboard LED (2.63 mA) shifted the
+energy per pulse by 10.5 % (4.52 vs. 4.09 mJ), in blocks following its
+1 Hz cycle. Mean and standard deviation make this look like noise.
+
+**No thermal drift.** Over 10 minutes (44 samples, `drift.py`)
+mean current and energy per pulse drifted by -0.016 %. The order of the
+measurements in a campaign therefore does not introduce a systematic error. The first
+sample after power-on still contained the boot process (mean current
+14289 instead of 16965 uA) and would have produced a spurious drift of +35 uA/min;
+`rig-run` only measures from `!rig,start` anyway. The energy per pulse was
+almost immune to the effect (0.16 % vs. 18 % for the mean current) -- the argument
+for integrals between signal edges.
+
+**Resolution within one job.** Repetition spread over 10
+repetitions 0.02 to 0.03 % of the energy per pulse; two measurement points with
+1.21 % difference were about forty times above the noise.
+
+**Sample yield.** Before v0.5.0, the last 0.1 s block of the PPK2 was lost
+at the end of every acquisition (96.7 % yield at 3 s). Since v0.5.0
+`Ppk2Rig` reads with its own fetch thread, timestamps and counts every raw block and
+discards nothing; for absolute energies of whole spans the old loss
+would have been a shortfall of 3.3 %; integrals between edges were not
+affected.
+
+---
+
+# Part C -- For server admins
+
+## Installation, upgrade, versions
+
+Everything else is in `deploy/INSTALL.md`. Short version:
+
+    sudo rig-install              # latest tag from GitHub to /opt/hil-energy-rig
+    sudo rig-install v0.5.0       # specific tag; "master" for a pre-release state
+    rigctl version                # installed version, firmware stamp, latest tag
+
+* `rig-install` builds the selftest firmware per DUT with the admin's pico-sdk and
+  toolchain (`PICO_SDK_PATH`, default `~/work/pico-sdk`) to
   `/opt/hil-energy-rig/firmware/build/rig_selftest-<dut>.elf` (+ `.stamp`).
-* **Jede Installation startet `rigd` neu, auch eine Wiederholung mit
-  demselben Tag; ein laufender Job wird dabei abgebrochen.** Vorher
-  `rigctl list` pruefen.
-* Ein taeglicher Timer (`rig-version-check.timer`) meldet neue Tags per
-  `notify_hook`, installiert aber nie selbst.
-* **Upgrade von 0.4.x** (`deploy/INSTALL.md`, "Upgrading from 0.4.x"): der
-  Installer zieht von den alten Pfaden (Tabelle dort) nach
-  `/opt/hil-energy-rig` und `/etc/hil-energy-rig/` um, kopiert `rigd.toml`
-  und `telegram.token`, ersetzt die udev-Regel und das profile.d-Skript und
-  kommentiert `selftest_e_step_uJ` in der Registry aus (Original als
-  `rigs.toml.bak-<datum>`). Die alten Verzeichnisse bleiben stehen. Danach
-  neu kalibrieren (naechster Abschnitt) -- dabei auch `selftest_spread_pct`
-  pruefen: Werte aus 0.4.x passen nicht zur neuen Firmware.
+* **Every installation restarts `rigd`, even a repeat with
+  the same tag; a running job is cancelled in the process.** Check
+  `rigctl list` beforehand.
+* A daily timer (`rig-version-check.timer`) reports new tags via
+  `notify_hook`, but never installs anything itself.
+* **Upgrade from 0.4.x** (`deploy/INSTALL.md`, "Upgrading from 0.4.x"): the
+  installer moves from the old paths (table there) to
+  `/opt/hil-energy-rig` and `/etc/hil-energy-rig/`, copies `rigd.toml`
+  and `telegram.token`, replaces the udev rule and the profile.d script and
+  comments out `selftest_e_step_uJ` in the registry (original as
+  `rigs.toml.bak-<date>`). The old directories are left in place. Afterwards
+  recalibrate (next section) -- also check `selftest_spread_pct`
+  while doing so: values from 0.4.x do not fit the new firmware.
 
-Konfiguration: `/etc/hil-energy-rig/rigd.toml` (Spool, Registry, Log,
-`trace_retention_days`, `notify_hook`, `rig_run`; Vorlage
-`deploy/rigd.toml.example`). `rigd` liest Config und Registry **nur beim
-Start**: nach Aenderungen `sudo systemctl restart rigd`.
+Configuration: `/etc/hil-energy-rig/rigd.toml` (spool, registry, log,
+`trace_retention_days`, `notify_hook`, `rig_run`; template
+`deploy/rigd.toml.example`). `rigd` reads config and registry **only at
+startup**: after changes, `sudo systemctl restart rigd`.
 
-## Registry und Selbsttest
+## Registry and selftest
 
-`/srv/rig/registry/rigs.toml` (Vorlage `deploy/rigs.toml.example`) beschreibt
-je Rig `dut`, `probe_serial`, `ppk2_serial`, `wiring`, `logic_map`, `notes`
-und die Selbsttest-Grenzen. Weicht eine Seriennummer ab, bricht `rig-run` den
-Job ab. Unbekannte Schluessel werden ohne Meldung ignoriert -- ein Feld fuer
-die Board-Variante (W oder nicht) gibt es nicht, sie steht nur in `notes`.
+`/srv/rig/registry/rigs.toml` (template `deploy/rigs.toml.example`) describes
+per rig `dut`, `probe_serial`, `ppk2_serial`, `wiring`, `logic_map`, `notes`
+and the selftest limits. If a serial number differs, `rig-run` aborts the
+job. Unknown keys are silently ignored -- there is no field for
+the board variant (W or not); it is only in `notes`.
 
-**Abnahme nach jeder Neuverdrahtung** (vorher `wiring` erhoehen):
+**Acceptance after every rewiring** (increment `wiring` first):
 
     rigctl selftest <rig> --runs 5
 
-Fuenf Selbsttest-Jobs, an das Rig gepinnt. Geprueft werden je Job alle acht
-Signale mit eigener Pulsbreite (`signal n` faellt nach (n+1) ms, eine
-Vertauschung faellt auf), die gemeinsame steigende Flanke, die Genauigkeit des
-UART-Schnitts (+-20 ms) und ueber die Jobs die Energie von `signal 7`:
+Five selftest jobs, pinned to the rig. Each job checks all eight
+signals with their own pulse width (`signal n` falls after (n+1) ms, so a
+swap is noticed), the common rising edge, the accuracy of the
+UART cut (+-20 ms), and across the jobs the energy of `signal 7`:
 
-| Schluessel | Bedeutung | Stand 2026-10-10 |
+| Key | Meaning | As of 2026-10-10 |
 |---|---|---|
-| `selftest_e_frame_uJ = [lo, hi]` | Band fuer den Median von `signal 7` e_high (optional) | +-1,5 % um den Median der Kalibrierung, je Rig |
-| `selftest_spread_pct` | Grenze fuer die Streuung ueber die Jobs (Default 0,5 %) | 0,5 % auf allen Rigs |
+| `selftest_e_frame_uJ = [lo, hi]` | Band for the median of `signal 7` e_high (optional) | +-1.5 % around the calibration median, per rig |
+| `selftest_spread_pct` | Limit for the spread across the jobs (default 0.5 %) | 0.5 % on all rigs |
 
-Die Bands gelten nur fuer die Selbsttest-Firmware des jeweiligen Stands
-(`.stamp`); nach einer neuen Selbsttest-Firmware neu kalibrieren. Mehrere
-`rigctl selftest` gleichzeitig zu starten (zum Beispiel per Skript) scheitert,
-wenn sie in derselben Sekunde starten (`File exists` beim Bundle-Namen in
-`staging/`); einige Sekunden Abstand genuegen.
+The bands only apply to the selftest firmware of the respective version
+(`.stamp`); recalibrate after a new selftest firmware. Starting several
+`rigctl selftest` at the same time (for example from a script) fails
+if they start in the same second (`File exists` for the bundle name in
+`staging/`); a few seconds apart is enough.
 
-## Betrieb: Speicher, Benachrichtigungen, Uhrzeit
+## Operations: storage, notifications, clock
 
-* **Speicher:** ein Trace braucht rund 1,8 GB je Stunde Spanne (bis 7,2 GB
-  bei 4 h). `trace_retention_days` loescht Traces aus `done/` und `failed/`;
-  CSVs, `meta.toml` und `run.log` bleiben. Auch nach einem abgebrochenen Job
-  ist der Trace lesbar (`end_reason = "incomplete"`).
-* **Benachrichtigungen:** `rigd` ruft `notify_hook` mit
-  `<event> <rig> <text>` (Ereignisse `unhealthy`, `healthy`, `failures`,
-  `daemon-down`). Mitgeliefert: `rig-telegram` (Token in
-  `/etc/hil-energy-rig/telegram.token`, nur fuer `rigd` lesbar) und
-  `rig-mail`. Einrichtung und Test in `deploy/INSTALL.md`, "Notifications".
-* **Benutzer:** `deploy/add-rig-user.sh` legt Konto und Staging-Verzeichnis
-  fuer Einreichende an.
-* **Uhrzeit:** diese Workstation erreicht keinen NTP-Server (UDP 123 nach
-  aussen gesperrt; der Gateway `192.168.202.1` antwortet, ist aber selbst
-  seit 2024 nicht synchronisiert). Ohne Korrektur laeuft die Uhr davon
-  (2026-10-10: 10 min vor). Wanduhrzeiten in `meta.toml`, Job-IDs und Logs
-  sind dann verschoben; Messwerte nicht. Abhilfe ist ein erreichbarer
-  NTP-Server (IT) oder eine Zeitquelle ueber HTTPS; die Uhr nicht waehrend
-  eines laufenden Jobs stellen.
+* **Storage:** a trace needs about 1.8 GB per hour of span (up to 7.2 GB
+  at 4 h). `trace_retention_days` deletes traces from `done/` and `failed/`;
+  CSVs, `meta.toml` and `run.log` are kept. Even after a cancelled job
+  the trace is readable (`end_reason = "incomplete"`).
+* **Notifications:** `rigd` calls `notify_hook` with
+  `<event> <rig> <text>` (events `unhealthy`, `healthy`, `failures`,
+  `daemon-down`). Included: `rig-telegram` (token in
+  `/etc/hil-energy-rig/telegram.token`, readable only by `rigd`) and
+  `rig-mail`. Setup and testing in `deploy/INSTALL.md`, "Notifications".
+* **Users:** `deploy/add-rig-user.sh` creates an account and staging directory
+  for submitters.
+* **Clock:** this workstation cannot reach any NTP server (outbound UDP 123
+  blocked; the gateway `192.168.202.1` responds, but has itself
+  not been synchronized since 2024). Without correction the clock drifts away
+  (2026-10-10: 10 min ahead). Wall-clock times in `meta.toml`, job IDs and logs
+  are then shifted; measured values are not. The remedy is a reachable
+  NTP server (IT) or a time source over HTTPS; do not set the clock during
+  a running job.
 
-## Toolchain auf diesem Host
+## Toolchain on this host
 
-| Werkzeug | Version / Ort |
+| Tool | Version / location |
 |----------|---------------|
-| openocd  | 0.12.0+dev-gacff23f (Fork raspberrypi/openocd, Branch `rpi-common`), gebaut nach `~/.local/opt/openocd`, Symlink in `~/.local/bin`; fuer `rigd` nach `/opt/openocd` kopiert |
-| arm-none-eabi-gcc | 10.3.1 (Ubuntu-Paket) -- reicht fuer Cortex-M33 / FPv5-SP-D16 |
-| pico-sdk | 2.3.0 unter `~/work/pico-sdk` |
+| openocd  | 0.12.0+dev-gacff23f (fork raspberrypi/openocd, branch `rpi-common`), built into `~/.local/opt/openocd`, symlink in `~/.local/bin`; copied to `/opt/openocd` for `rigd` |
+| arm-none-eabi-gcc | 10.3.1 (Ubuntu package) -- sufficient for Cortex-M33 / FPv5-SP-D16 |
+| pico-sdk | 2.3.0 under `~/work/pico-sdk` |
 | uv       | 0.5.20 |
-| nRF Connect for Desktop | 5.4.0 AppImage unter `~/.local/opt`, Start via `nrfconnect` |
+| nRF Connect for Desktop | 5.4.0 AppImage under `~/.local/opt`, start via `nrfconnect` |
 
-Ubuntus openocd-Paket (0.11) bringt **kein** `target/rp2350.cfg` mit, das
-Upstream-0.12.0 ebenfalls nicht -- deshalb der Raspberry-Pi-Fork. Der Build
-brauchte `--enable-internal-jimtcl` (jimtcl kommt als Submodul mit) und
-`git submodule update --init --recursive`. Gegenprobe:
+Ubuntu's openocd package (0.11) does **not** ship `target/rp2350.cfg`, and
+upstream 0.12.0 does not either -- hence the Raspberry Pi fork. The build
+needed `--enable-internal-jimtcl` (jimtcl comes along as a submodule) and
+`git submodule update --init --recursive`. Cross-check:
 
     $ openocd -c "puts [find target/rp2350.cfg]; shutdown"
     /home/leo/.local/opt/openocd/bin/../share/openocd/scripts/target/rp2350.cfg
 
-## Entwicklung: Skripte, Tests, Firmware, Release
+## Development: scripts, tests, firmware, release
 
-| Datei              | Zweck |
+| File               | Purpose |
 |--------------------|-------|
-| `rigd` / `rigctl` / `rig-run` | Spooler, CLI und Executor -- siehe `docs/DESIGN.md` |
-| `rig-analyze`      | `channels.csv` eines fertigen Jobs aus dem gespeicherten Trace neu rechnen |
-| `client/rig-remote` | Client fuer Einreichende -- siehe `client/README.md` |
-| `examples/`        | Beispiel-Firmwares `rig_no_end` / `rig_no_start` (Quelle und Binaries je DUT) fuer Abbruch, lange Spannen und Start-Timeout -- siehe `examples/README.md` |
-| `smoke_ppk2.py`    | PPK2-Smoke-Test; Ausgang bleibt aus, ausser mit `--power-on`. `--logic` wertet `signal 0` .. `signal 7` aus |
-| `flash.py`         | `.elf` per openocd/CMSIS-DAP ueber die Probe flashen, Chip-Erkennung, `--power` |
-| `uart_collect.py`  | UART-Zeilen von der Probe-Bruecke einsammeln; zeigt Banner und `!rig,start`/`!rig,end` |
-| `drift.py`         | Langzeitstabilitaet: Mittelstrom, Fensterenergie, Energie je Puls fuer `--signals`, lineare Regression |
-| `rig/`             | gemeinsame Module: Geraetesuche per VID/PID, PPK2 mit eigenem Fetch-Thread, UART-Protokoll, Analyse, Logging |
+| `rigd` / `rigctl` / `rig-run` | Spooler, CLI and executor -- see `docs/DESIGN.md` |
+| `rig-analyze`      | Recompute `channels.csv` of a finished job from the stored trace |
+| `client/rig-remote` | Client for submitters -- see `client/README.md` |
+| `examples/`        | Example firmwares (source and binaries per DUT): the benchmark template `bench_crc32` with `bench_crc32_report.py`, and `rig_no_end` / `rig_no_start` for cancellation, long spans and start timeout -- see `examples/README.md` |
+| `smoke_ppk2.py`    | PPK2 smoke test; output stays off unless `--power-on` is given. `--logic` evaluates `signal 0` .. `signal 7` |
+| `flash.py`         | Flash an `.elf` via openocd/CMSIS-DAP through the probe, chip detection, `--power` |
+| `uart_collect.py`  | Collect UART lines from the probe bridge; shows banner and `!rig,start`/`!rig,end` |
+| `drift.py`         | Long-term stability: mean current, window energy, energy per pulse for `--signals`, linear regression |
+| `rig/`             | Shared modules: device discovery via VID/PID, PPK2 with its own fetch thread, UART protocol, analysis, logging |
 
-Logs und CSVs der Handwerkzeuge landen mit Zeitstempel in `logs/`. Die
-Reihenfolge der Handwerkzeuge bei der Inbetriebnahme eines Rigs steht in
+Logs and CSVs of the manual tools land with a timestamp in `logs/`. The
+order of the manual tools when commissioning a rig is given in
 `WIRING.md` §7.
 
 **Tests:**
 
-    uv run pytest -q                  # ohne Hardware, inkl. Fake-Backend-End-to-End durch rigd
-    rigctl selftest rig-a --runs 5    # mit Hardware
+    uv run pytest -q                  # without hardware, incl. fake-backend end-to-end through rigd
+    rigctl selftest rig-a --runs 5    # with hardware
 
-Zwei Tests brauchen `shellcheck` und werden ohne ihn uebersprungen.
+Two tests need `shellcheck` and are skipped without it.
 
-**Firmware bauen** (nur fuer die Entwicklung; fuer das Deployment baut
-`deploy/install.sh` selbst):
+**Building firmware** (only for development; for deployment
+`deploy/install.sh` builds it itself):
 
     cd firmware
     cmake -S . -B build -G Ninja -DPICO_SDK_PATH=/home/leo/work/pico-sdk
     cmake --build build
-    # -> build/rig_selftest.elf (PICO_BOARD=pico; -DPICO_BOARD=pico2 fuer den RP2350)
-    # Handbauten laufen ueber rigctl selftest <rig> --elf <pfad>
+    # -> build/rig_selftest.elf (PICO_BOARD=pico; -DPICO_BOARD=pico2 for the RP2350)
+    # Hand-built firmware runs via rigctl selftest <rig> --elf <path>
 
-**Konventionen:**
+**Conventions:**
 
-* Python ausschliesslich ueber `uv` (`uv run python <skript>.py`).
-* Serielle Geraete werden ueber USB-VID/PID gesucht, nie ueber `ttyACM0`:
-  Probe (`2e8a:000c`) und PPK2 (`1915:c00a`) enumerieren beide als CDC-ACM.
-* Der PPK2-Ausgang startet immer aus; `Ppk2Rig` schaltet ihn auf jedem
-  Exit-Pfad wieder ab.
-* Ergebnisformate bleiben stabil (`channels.csv` traegt die Schemanummer);
-  Plots gehoeren zum jeweiligen Benchmark, nicht hierher.
+* Python exclusively via `uv` (`uv run python <script>.py`).
+* Serial devices are found via USB VID/PID, never via `ttyACM0`:
+  probe (`2e8a:000c`) and PPK2 (`1915:c00a`) both enumerate as CDC-ACM.
+* The PPK2 output always starts off; `Ppk2Rig` switches it off again on every
+  exit path.
+* Result formats stay stable (`channels.csv` carries the schema number);
+  plots belong to the respective benchmark, not here.
 
-**Release:** Version in `pyproject.toml` und `rig/__init__.py` bumpen (ein
-Test haelt beide gleich), `uv lock`, auf `master` pushen. Der Workflow
-`.github/workflows/release.yml` laesst die Tests laufen und legt dann Tag
-`v<version>` und ein GitHub-Release an, falls der Tag noch fehlt. Firmware,
-die `rig_marker` per FetchContent einbindet, pinnt diesen Tag.
+**Release:** bump the version in `pyproject.toml` and `rig/__init__.py` (a
+test keeps both in sync), `uv lock`, push to `master`. The workflow
+`.github/workflows/release.yml` runs the tests and then creates tag
+`v<version>` and a GitHub release if the tag does not exist yet. Firmware
+that includes `rig_marker` via FetchContent pins this tag.

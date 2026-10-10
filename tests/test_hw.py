@@ -6,7 +6,7 @@ from rig.registry import RigEntry
 
 
 def test_ppk2_backend_shape():
-    """Strukturtest ohne Hardware: der Name und die fuenf Backend-Methoden."""
+    """Structural test without hardware: the name and the five backend methods."""
     assert Ppk2Backend.name == "ppk2"
     for method in ("health", "force_off", "meter", "flasher", "uart"):
         assert callable(getattr(Ppk2Backend, method)), method
@@ -17,7 +17,7 @@ ENTRY = RigEntry(rig_id="rig-a", dut="rp2350", probe_serial="P", ppk2_serial="K"
 
 
 class FakeRig:
-    """Ppk2Rig-Ersatz: zeichnet die Reihenfolge auf, power_off kann scheitern."""
+    """Ppk2Rig stand-in: records the call order, power_off can fail."""
 
     def __init__(self, port, off_raises=False):
         self.port = port
@@ -52,10 +52,10 @@ def test_force_off_switches_off_and_closes(rigs):
 
 
 def test_force_off_reports_a_stuck_output(rigs, monkeypatch):
-    """close() schluckt ein fehlgeschlagenes OFF (der Abbau muss weiterlaufen), also
-    muss der Notausschalter selbst schalten -- sonst meldet er nie einen Fehler."""
+    """close() swallows a failed OFF (teardown must continue), so the emergency
+    switch must switch itself -- otherwise it never reports an error."""
     monkeypatch.setattr(hw, "Ppk2Rig",
                         lambda port: rigs.append(FakeRig(port, off_raises=True)) or rigs[-1])
     with pytest.raises(OSError, match="device gone"):
         Ppk2Backend().force_off(ENTRY)
-    assert rigs[0].calls == ["open", "power_off", "close"]     # Port trotzdem zu
+    assert rigs[0].calls == ["open", "power_off", "close"]     # port closed anyway
