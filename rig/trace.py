@@ -100,12 +100,20 @@ class TraceWriter:
 
     def close(self) -> None:
         """Cut both files to n and rewrite the headers with the final length.
+        Never grows a file: after a partly failed truncate() one file may hold
+        fewer than n samples, so both are cut to the prefix both still hold.
         Idempotent; both files are closed even if one fails, the first error
         is raised."""
         if self._closed:
             return
         self._closed = True
         first: BaseException | None = None
+        for fh, dt in zip(self._files, _DTYPES):
+            try:
+                held = (os.fstat(fh.fileno()).st_size - HEADER_LEN) // dt.itemsize
+                self.n = max(0, min(self.n, held))
+            except BaseException as exc:
+                first = first or exc
         for fh, dt in zip(self._files, _DTYPES):
             try:
                 fh.truncate(HEADER_LEN + self.n * dt.itemsize)

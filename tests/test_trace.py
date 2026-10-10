@@ -148,6 +148,38 @@ def test_failed_write_poisons_writer_and_close_cuts_back(tmp_path):
     assert np.load(tmp_path / TRACE_FILES[1]).shape == (10,)
 
 
+def test_failed_truncate_never_lets_close_grow_a_file(tmp_path):
+    """truncate() cut file 0, then file 1 failed: n is still the old length.
+    close() must cut both to the prefix both files still hold, never extend
+    file 0 with zeros to the old n (open_trace would then see consistent
+    lengths and the zeros as samples)."""
+    w = TraceWriter(tmp_path)
+    w.append(np.arange(100, dtype=np.float32), np.full(100, 3, np.uint8))
+
+    class FailOnce:
+        def __init__(self, fh):
+            self.fh, self.failed = fh, False
+
+        def truncate(self, size):
+            if not self.failed:
+                self.failed = True
+                raise OSError(5, "Input/output error")
+            return self.fh.truncate(size)
+
+        def __getattr__(self, name):
+            return getattr(self.fh, name)
+
+    w._files[1] = FailOnce(w._files[1])
+    with pytest.raises(OSError):
+        w.truncate(40)
+    assert w.n == 100
+    w.close()
+    cur, bits, notes = open_trace(tmp_path)
+    assert notes == []
+    assert cur.tolist() == list(range(40)) and bits.tolist() == [3] * 40
+    assert np.load(tmp_path / TRACE_FILES[0]).shape == (40,)
+
+
 def test_unclosed_trace_is_readable_by_size(tmp_path):
     blocks = _blocks(seed=4)
     w = TraceWriter(tmp_path)
