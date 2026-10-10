@@ -150,6 +150,7 @@ Was der Host mit einem Ereignis macht, haengt vom Zeitpunkt ab:
 | `end` waehrend der Messung | Messung endet, `end_reason = "end"` |
 | `boot`-Record waehrend der Messung (DUT-Reset) | Warnung, Messung laeuft weiter, neues Banner wird geprueft |
 | `start = "boot"`: jedes `start` | ignoriert, die Messung beginnt beim Einschalten |
+| `start = "boot"`: spec-Zeile des gemessenen Boots mit Zeitstempel nach Einschalten + 5 s | nicht geprueft (`ignored:after BOOT_BANNER_S`), Job scheitert am fehlenden Banner |
 | alles nach dem Ende | nur `uart.csv` (Phase `post`) |
 
 Jedes Ereignis steht mit Zeit, Phase und Wirkung in `uart.csv` (Spalte
