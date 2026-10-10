@@ -1,5 +1,5 @@
 [Unit]
-Description=ODT energy rig: compare installed version with newest GitHub tag
+Description=hil-energy-rig: compare installed version with newest GitHub tag
 After=network-online.target
 Wants=network-online.target
 

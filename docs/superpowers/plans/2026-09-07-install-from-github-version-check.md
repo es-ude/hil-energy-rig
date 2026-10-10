@@ -1,12 +1,14 @@
 # Install from GitHub, version visibility, update reminder
 
+> Names and paths updated to the 0.5.0 naming on 2026-10-09 (spec `docs/superpowers/specs/2026-10-09-uart-control-generic-rig-design.md` §11.3); otherwise this document is historical.
+
 Status: approved in conversation 2026-09-07 (Leo: "Stufe 1 und 2 umsetzen und
 installiere bitte immer von github und nicht dem lokalen checkout").
 
 ## Goal
 
 Three places can drift from the newest release: the deployment under
-`/opt/odt-energy-rig` (rigd, rig-run and every user's `rigctl` share its venv),
+`/opt/hil-energy-rig` (rigd, rig-run and every user's `rigctl` share its venv),
 the selftest elfs copied into it, and the tag the base project pins. Today
 none of them shows whether it is current, and `deploy/install.sh` installs
 whatever the admin's checkout holds, elfs included. After this change:
@@ -32,8 +34,8 @@ checking the base project's pin (after the first HAR run, #10).
   pico-sdk 2.3.0 at `/home/leo/work/pico-sdk` (README "Firmware bauen").
   `firmware/CMakeLists.txt` takes `PICO_SDK_PATH` and `PICO_BOARD` (pico | pico2).
 - `rig-telegram <chat_id> <event> <rig> <text...>` exits 0 only on delivery;
-  `notify_hook = "/usr/local/bin/rig-telegram 447016169"` in `/etc/odt-rig/rigd.toml`.
-  `/etc/odt-rig/telegram.token` is `0640 root:rigd`, so the checker runs as root.
+  `notify_hook = "/usr/local/bin/rig-telegram 447016169"` in `/etc/hil-energy-rig/rigd.toml`.
+  `/etc/hil-energy-rig/telegram.token` is `0640 root:rigd`, so the checker runs as root.
 - `rig.__version__` and `pyproject.toml` are kept equal by a test; tags are
   `v<version>` (release workflow).
 
@@ -51,7 +53,7 @@ sudo rig-install [ref]                 # afterwards; symlink to $DEST/deploy/ins
   ref is accepted for testing a pre-release.
 - `$DEST` is owned by `$ADMIN` (`chown -R` on first run), so every git
   command runs as `sudo -u "$ADMIN" git -C "$DEST" ...`. Root does the rest.
-  First run: `git clone git@github.com:LeoBuron/odt-energy-rig.git $DEST`
+  First run: `git clone $REPO $DEST`
   as `$ADMIN`. Update: `git fetch --tags --prune origin`, then
   `git checkout --detach $REF` (a tag) or `git checkout -B master origin/master`
   (branch) so the working tree is exactly the ref. `git status --porcelain`
@@ -60,7 +62,7 @@ sudo rig-install [ref]                 # afterwards; symlink to $DEST/deploy/ins
   script sets it to 2 and `exec`s `$DEST/deploy/install.sh "$REF"` so the
   rest of the run uses the fetched version of the script and of every file
   it installs (`SRC=$DEST`). Stage 2 skips fetch and checkout.
-- Persist for the checker: `/etc/odt-rig/install.env` with `ADMIN=`, `DEST=`,
+- Persist for the checker: `/etc/hil-energy-rig/install.env` with `ADMIN=`, `DEST=`,
   `REF=` (0644 root).
 - Firmware: for `pico:rp2040` and `pico2:rp2350`, as `$ADMIN`:
   `cmake -S $DEST/firmware -B $DEST/firmware/build-<dut> -G Ninja
@@ -103,7 +105,7 @@ sudo rig-install [ref]                 # afterwards; symlink to $DEST/deploy/ins
 
 ### C. `deploy/rig-version-check` (bash, root, daily)
 
-- Sources `/etc/odt-rig/install.env`. Newest tag: `sudo -u $ADMIN git ls-remote
+- Sources `/etc/hil-energy-rig/install.env`. Newest tag: `sudo -u $ADMIN git ls-remote
   --tags origin` in `$DEST`, filter `refs/tags/v[0-9]*`, strip `^{}`, sort -V,
   last. Installed: `v$($DEST/.venv/bin/python -c 'import rig; print(rig.__version__)')`.
 - Writes the state file atomically (tmp + mv, 0644) with `checked = now`,

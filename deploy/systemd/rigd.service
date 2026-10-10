@@ -1,5 +1,5 @@
 [Unit]
-Description=ODT energy rig job spooler
+Description=hil-energy-rig job spooler
 After=network.target
 OnFailure=rig-notify@%n.service
 StartLimitIntervalSec=600
@@ -10,15 +10,20 @@ Type=simple
 User=rigd
 Group=rigusers
 # Group= replaces the user's primary group (rigd), so it has to be listed here:
-# /etc/odt-rig/telegram.token is root:rigd 0640 and the notify hook needs it.
+# /etc/hil-energy-rig/telegram.token is root:rigd 0640 and the notify hook needs it.
 SupplementaryGroups=rig rigd
-Environment=RIG_CONFIG=/etc/odt-rig/rigd.toml
-WorkingDirectory=/opt/odt-energy-rig
-ExecStart=/opt/odt-energy-rig/.venv/bin/rigd
+Environment=RIG_CONFIG=/etc/hil-energy-rig/rigd.toml
+WorkingDirectory=/opt/hil-energy-rig
+ExecStart=/opt/hil-energy-rig/.venv/bin/rigd
 Restart=on-failure
 RestartSec=5
 KillMode=mixed
-TimeoutStopSec=30
+# Covers rigd's shutdown() until every rig is off and every reaped job filed: SIGTERM
+# to every rig-run, one shared TERM_GRACE_S (5 s), SIGKILL, KILL_WAIT_S (5 s), then
+# force_off per rig, serially (PPK2 open + output off, <= 10 s each, 4 rigs: 40 s)
+# = 50 s, plus 10 s margin. Failure notifications come last and are not counted: if
+# this timeout cuts them short, only the message is lost. Keep in step with rig/daemon.py.
+TimeoutStopSec=60
 
 [Install]
 WantedBy=multi-user.target

@@ -13,7 +13,7 @@
 # (rig/notify.py) remembers rc 0 as "delivered" and stays quiet for an hour.
 #
 # Setup (once): create a bot with @BotFather (/newbot) and put its token into
-# $RIG_TELEGRAM_TOKEN_FILE (default /etc/odt-rig/telegram.token, 0640
+# $RIG_TELEGRAM_TOKEN_FILE (default /etc/hil-energy-rig/telegram.token, 0640
 # root:rigd). Open a chat with the bot and send it any message, then
 # `rig-telegram --chat-ids` prints the chat id(s) the bot has seen; that id is
 # the first argument in rigd.toml. The token never appears on a command line
@@ -21,7 +21,7 @@
 # leak it.
 set -u
 
-token_file=${RIG_TELEGRAM_TOKEN_FILE:-/etc/odt-rig/telegram.token}
+token_file=${RIG_TELEGRAM_TOKEN_FILE:-/etc/hil-energy-rig/telegram.token}
 api=https://api.telegram.org
 
 token=$(cat "$token_file" 2>/dev/null | tr -d '[:space:]') || true

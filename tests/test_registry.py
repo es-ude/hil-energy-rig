@@ -20,8 +20,9 @@ ppk2_serial  = "AAAA"
 wiring       = 3
 logic_map    = { d0 = "GP2" }
 backend      = "fake"
-selftest_e_step_uJ = [100.0, 200.0]
+selftest_e_frame_uJ = [100.0, 200.0]
 '''
+EXAMPLE = pathlib.Path(__file__).resolve().parent.parent / "deploy" / "rigs.toml.example"
 
 
 def test_parse_two_rigs():
@@ -29,15 +30,48 @@ def test_parse_two_rigs():
     a = reg.get("rig-a")
     assert a.dut == "rp2040" and a.wiring == 1 and a.backend == "ppk2"
     assert a.logic_map["d1"] == "GP3"
-    assert a.selftest_e_step_uJ is None and a.selftest_spread_pct == 0.5
+    assert a.selftest_e_frame_uJ is None and a.selftest_spread_pct == 0.5
     b = reg.get("rig-b")
-    assert b.backend == "fake" and b.selftest_e_step_uJ == (100.0, 200.0)
+    assert b.backend == "fake" and b.selftest_e_frame_uJ == (100.0, 200.0)
     assert b.selftest_spread_pct is None
 
 
-def test_bad_spread_raises():
-    with pytest.raises(RegistryError, match="selftest_spread_pct"):
-        parse_registry(GOOD.replace("selftest_spread_pct = 0.5", "selftest_spread_pct = 0"))
+def test_old_band_key_is_rejected():
+    """The band of the previous selftest firmware (energy per step) does not
+    carry over to the frame energy of signal 7: refuse it, never reinterpret it."""
+    with pytest.raises(RegistryError, match="renamed selftest_e_frame_uJ; recalibrate"):
+        parse_registry(GOOD.replace("selftest_e_frame_uJ", "selftest_e_step_uJ"))
+
+
+@pytest.mark.parametrize("band", ["[100.0]", "150.0", "[200.0, 100.0]", '["a", "b"]',
+                                  '["x", 200.0]', "[nan, 200.0]", "[100.0, inf]", "[-inf, 200.0]",
+                                  "[nan, nan]"])
+def test_bad_frame_band_raises(band):
+    with pytest.raises(RegistryError, match="selftest_e_frame_uJ"):
+        parse_registry(GOOD.replace("[100.0, 200.0]", band))
+
+
+@pytest.mark.parametrize("spread", ["0", "-0.5", '"x"', "nan", "inf", "-inf", "[0.5]"])
+def test_bad_spread_raises(spread):
+    """A RegistryError naming rig and key, never a bare ValueError; NaN would
+    silently disable the spread check (spread > nan is always False)."""
+    with pytest.raises(RegistryError, match=r"\[rig-a\] selftest_spread_pct"):
+        parse_registry(GOOD.replace("selftest_spread_pct = 0.5", f"selftest_spread_pct = {spread}"))
+
+
+def test_bad_band_names_rig_and_key():
+    with pytest.raises(RegistryError, match=r"\[rig-b\] selftest_e_frame_uJ"):
+        parse_registry(GOOD.replace("[100.0, 200.0]", "[nan, 200.0]"))
+
+
+def test_example_registry_parses_without_bands():
+    """deploy/rigs.toml.example is what install.sh copies to a fresh rig: it
+    must load, and carry no selftest numbers until measured on the new firmware."""
+    reg = load_registry(EXAMPLE)
+    assert sorted(reg.rigs) == ["rig-a", "rig-b", "rig-c", "rig-d"]
+    for r in reg.rigs.values():
+        assert r.selftest_e_frame_uJ is None and r.selftest_spread_pct is None
+        assert r.logic_map["d0"] == "GP2" and r.logic_map["d7"] == "GP9"
 
 
 def test_duts_and_matching():

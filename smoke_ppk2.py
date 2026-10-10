@@ -5,9 +5,10 @@ Ohne Argumente (6a): Ausgang bleibt AUS, es wird nur geprueft, dass der PPK2
 ansprechbar ist und ohne Last samplet.
 
 Mit --power-on (6b, NUR nach ausdruecklicher Freigabe): 3,3 V an, Stromaufnahme
-des Pico 2 messen und plausibilisieren.
+des DUT messen und plausibilisieren.
 
-Mit --logic (6e): zusaetzlich die PPK2-Logic-Kanaele D0..D7 auswerten.
+Mit --logic (6e): zusaetzlich die Signale signal 0..7 (PPK2-Logic D0..D7)
+auswerten.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import serial
 
 from rig import devices, ppk2
 from rig.logging_setup import setup
+from rig.signals import N_SIGNALS, SAMPLE_RATE_HZ, channel, edges, energy_uJ, signal_name
 
 
 def main() -> int:
@@ -27,7 +29,7 @@ def main() -> int:
                     help="3,3 V einschalten (nur nach Freigabe!)")
     ap.add_argument("--seconds", type=float, default=2.0)
     ap.add_argument("--logic", action="store_true",
-                    help="Logic-Kanaele D0..D7 auswerten (Gate 6e)")
+                    help="Signale signal 0..7 (PPK2-Logic D0..D7) auswerten (Gate 6e)")
     ap.add_argument("--ppk2-serial", default=None,
                     help="Seriennummer des PPK2; Pflicht, sobald mehrere am Bus haengen")
     args = ap.parse_args()
@@ -58,11 +60,13 @@ def main() -> int:
             log.info("Ausgang bleibt AUS (Stufe 6a)")
 
         rig.start()
-        cur, bits = rig.collect(args.seconds)
-        rig.stop()
+        try:
+            cur, bits = rig.collect(args.seconds)
+        finally:
+            rig.stop()
 
         n = len(cur)
-        expect = int(args.seconds * ppk2.SAMPLE_RATE_HZ)
+        expect = int(args.seconds * SAMPLE_RATE_HZ)
         log.info("Samples: %d in %.2f s (erwartet ~%d, Ausbeute %.1f %%)",
                  n, args.seconds, expect, 100.0 * n / max(expect, 1))
         if n == 0:
@@ -72,24 +76,23 @@ def main() -> int:
         log.info("Strom: mean=%.2f uA  median=%.2f uA  min=%.2f uA  max=%.2f uA",
                  float(np.mean(cur)), float(np.median(cur)),
                  float(np.min(cur)), float(np.max(cur)))
-        log.info("Energie ueber das Fenster: %.4f mJ",
-                 ppk2.energy_mJ(cur, 3.3))
+        log.info("Energie ueber das Fenster: %.4f mJ", energy_uJ(cur) / 1e3)
 
         if args.logic:
-            log.info("--- Gate 6e: Logic-Kanaele ---")
+            log.info("--- Gate 6e: Signale ---")
             log.info("digital-bits Samples: %d, distinkte Werte: %s",
                      len(bits), sorted(set(bits.tolist()))[:16])
-            for ch in range(8):
-                c = ppk2.channel(bits, ch)
-                rise, fall = ppk2.edges(c)
+            for s in range(N_SIGNALS):
+                c = channel(bits, s)
+                rise, fall = edges(c)
                 if len(rise) or len(fall):
-                    log.info("  D%d: high-Anteil %.1f %%, %d steigende / "
+                    log.info("  %s (D%d): high-Anteil %.1f %%, %d steigende / "
                              "%d fallende Flanken -> ~%.2f Hz",
-                             ch, 100.0 * float(np.mean(c)), len(rise), len(fall),
-                             len(rise) / args.seconds)
+                             signal_name(s), s, 100.0 * float(np.mean(c)),
+                             len(rise), len(fall), len(rise) / args.seconds)
                 else:
-                    log.info("  D%d: konstant %d (keine Flanken)",
-                             ch, int(c[0]) if len(c) else -1)
+                    log.info("  %s (D%d): konstant %d (keine Flanken)",
+                             signal_name(s), s, int(c[0]) if len(c) else -1)
 
         if rig.output_on:
             log.warning("Schalte 3,3 V wieder AUS")

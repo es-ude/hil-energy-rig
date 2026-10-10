@@ -3,6 +3,7 @@ import sys
 
 import pytest
 
+from rig import config
 from rig.config import ConfigError, load_config, parse_config
 
 TEXT = '''
@@ -30,6 +31,20 @@ def test_parse_rig_run_override():
 def test_missing_spool():
     with pytest.raises(ConfigError, match="spool"):
         parse_config('registry = "x"\nlog = "y"\n')
+
+
+@pytest.mark.parametrize("key,value", [("spool", "spool"), ("registry", "registry/rigs.toml"),
+                                       ("log", "logs/rigd.log"), ("spool", "~/x")])
+def test_relative_path_is_rejected(key, value):
+    text = TEXT.replace(next(l for l in TEXT.splitlines() if l.startswith(key + " ")),
+                        f'{key} = "{value}"')
+    with pytest.raises(ConfigError, match="absolute"):
+        parse_config(text)
+
+
+def test_non_string_path_is_a_config_error():
+    with pytest.raises(ConfigError, match="absolute"):
+        parse_config(TEXT.replace('spool = "/srv/rig/spool"', "spool = 5"))
 
 
 def test_load_from_env(tmp_path, monkeypatch):
@@ -74,3 +89,22 @@ def test_trace_retention_default_and_override():
     assert parse_config(TEXT + "\ntrace_retention_days = 0\n").trace_retention_days == 0.0
     with pytest.raises(ConfigError, match="trace_retention_days"):
         parse_config(TEXT + "\ntrace_retention_days = -1\n")
+
+
+def test_default_config_path():
+    assert config.DEFAULT_CONFIG == "/etc/hil-energy-rig/rigd.toml"
+
+
+def test_load_without_env_uses_the_default(tmp_path, monkeypatch):
+    p = tmp_path / "rigd.toml"
+    p.write_text(TEXT)
+    monkeypatch.delenv("RIG_CONFIG", raising=False)
+    monkeypatch.setattr(config, "DEFAULT_CONFIG", str(p))
+    assert load_config().poll_s == 0.5
+
+
+def test_missing_default_names_the_path(tmp_path, monkeypatch):
+    monkeypatch.delenv("RIG_CONFIG", raising=False)
+    monkeypatch.setattr(config, "DEFAULT_CONFIG", str(tmp_path / "nope.toml"))
+    with pytest.raises(ConfigError, match="nope.toml"):
+        load_config()

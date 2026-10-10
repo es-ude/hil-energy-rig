@@ -1,18 +1,20 @@
+# Paths are absolute: rigd, rig-run and rigctl run from different directories.
 spool = "/srv/rig/spool"
 registry = "/srv/rig/registry/rigs.toml"
 log = "/srv/rig/logs/rigd.log"
 poll_s = 2.0
 health_retry_s = 180
 fail_streak = 3
-# Raw PPK2 traces (results/trace_<n>.npz, ~100 MB per minute of capture) are
-# deleted from done/ and failed/ after this many days; energy.csv, meta.toml,
-# uart.csv and run.log stay. 0 keeps everything.
+# Raw PPK2 traces (results/trace_*.npy, ~1.8 GB per hour of measured span;
+# results/trace_*.npz of older versions too) are deleted from done/ and failed/
+# after this many days; channels.csv, meta.toml, uart.csv and run.log stay.
+# 0 keeps everything.
 trace_retention_days = 30
 # The hook gets: <event> <rig> <text> as arguments and RIG_EVENT/RIG_RIG/RIG_TEXT
 # in the environment. Events: unhealthy, healthy, failures, daemon-down.
-# Telegram (deploy/rig-telegram): bot token in /etc/odt-rig/telegram.token,
+# Telegram (deploy/rig-telegram): bot token in /etc/hil-energy-rig/telegram.token,
 # first argument is the chat id from `rig-telegram --chat-ids`.
 notify_hook = "/usr/local/bin/rig-telegram 123456789"
 # Mail alternative (deploy/rig-mail, needs a sendmail/msmtp on the host):
 # notify_hook = "/usr/local/bin/rig-mail leo@example.org"
-rig_run = ["/opt/odt-energy-rig/.venv/bin/rig-run"]
+rig_run = ["/opt/hil-energy-rig/.venv/bin/rig-run"]

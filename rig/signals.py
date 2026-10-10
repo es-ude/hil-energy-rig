@@ -1,5 +1,5 @@
-"""Sample constants and channel/edge/energy helpers shared by the core and
-every profile. Nothing here knows what a channel means."""
+"""Sample constants and signal/edge/energy helpers. Eight equal signals,
+named `signal 0` ... `signal 7`; nothing here knows what a signal means."""
 from __future__ import annotations
 
 import numpy as np
@@ -7,6 +7,14 @@ import numpy as np
 SAMPLE_RATE_HZ = 100_000          # PPK2, fixed
 DT_S = 1.0 / SAMPLE_RATE_HZ
 VDD_V = 3.3
+N_SIGNALS = 8                     # PPK2 logic port D0..D7 = bit n of the bits byte
+
+
+def signal_name(n: int) -> str:
+    """The visible name of signal n (CSV, meta, CLI output)."""
+    if not 0 <= n < N_SIGNALS:
+        raise ValueError(f"signal index {n} outside 0..{N_SIGNALS - 1}")
+    return f"signal {n}"
 
 
 def channel(bits: np.ndarray, n: int) -> np.ndarray:
@@ -26,17 +34,10 @@ def energy_mJ(current_uA: np.ndarray, vdd_v: float = VDD_V, dt_s: float = DT_S) 
     return energy_uJ(current_uA, vdd_v, dt_s) / 1e3
 
 
-def has_activity(bits: np.ndarray, ch: int) -> bool:
-    """Start guard: a channel stuck at 0 OR 1 means no logic-port VCC."""
-    rise, fall = edges(channel(bits, ch))
-    return len(rise) + len(fall) > 0
-
-
 def high_intervals(chan: np.ndarray, offset: int = 0) -> list[tuple[int, int]]:
     """(start, end) of complete high phases; clipped ones are dropped."""
     rise, fall = edges(chan)
-    # First fall after each rise; linear, the core runs this on all eight
-    # channels of every repeat (a fast channel has 10^5+ pulses).
+    # First fall after each rise; linear (a fast signal has 10^5+ pulses).
     idx = np.searchsorted(fall, rise, side="right")
     ok = idx < len(fall)
     return [(offset + int(r), offset + int(f)) for r, f in zip(rise[ok], fall[idx[ok]])]

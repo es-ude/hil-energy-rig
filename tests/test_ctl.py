@@ -1,17 +1,17 @@
 import os
 import pathlib
-import sys
 import pwd
 
 import numpy as np
 import pytest
 
-from rig.profiles.train_steps import analysis as A
 from rig import ctl
-from rig import results as R
-from rig.profiles.train_steps import energy as E
-from rig.spool import Spool, read_job
-from rig.synth import MARKERS, build_period
+from rig.channels import read_channels_csv, write_channels_csv
+from rig.check import stream_gap_tol_ms
+from rig.manifest import load_manifest
+from rig.spool import Spool
+from rig.trace import TRACE_FILES
+from tests._results import span, write_result
 
 REG = '''
 [rig-f]
@@ -29,8 +29,7 @@ config_id = "c"
 [rig]
 dut = "rp2350"
 [measurement]
-n_steps = 10
-repeats = 1
+max_duration_s = 10
 timeout_s = 60
 '''
 
@@ -108,38 +107,17 @@ def test_status_unknown(env, capsys):
     assert ctl.main(["status", "nope"]) == 1
 
 
-def _write_energy_csv(path: pathlib.Path, repeats=2):
-    """A synthetic trace that hits the selftest bands exactly (see test_results)."""
-    cur, bits = build_period()
-    idle = np.zeros(5000, dtype=np.uint8)
-    cur = np.concatenate([np.full(5000, 20000.0), cur])
-    bits = np.concatenate([idle, bits])
-    cur, bits = np.tile(cur, 3), np.tile(bits, 3)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    E.write_energy_csv(path, [A.analyze_repeat(cur, bits, MARKERS, 10, i, 50000)
-                              for i in range(repeats)])
-
-
-def _write_channels_csv(path: pathlib.Path, repeats=2):
-    """channels.csv of the same synthetic trace: D0..D7 signatures (synth)."""
-    from rig.channels import aggregate_rows, channel_rows, write_channels_csv
-    from rig.synth import NAMES
-    cur, bits = build_period()
-    cur, bits = np.tile(cur, 4), np.tile(bits, 4)
-    rows = [r for i in range(repeats) for r in channel_rows(cur, bits, NAMES, i)]
-    write_channels_csv(path, rows + aggregate_rows(rows))
-
-
-def _fake_daemon(spool: Spool, ok=True):
-    """One spool transition per (monkeypatched) sleep: claim, then finish."""
+def _fake_daemon(spool: Spool, ok=True, results=write_result):
+    """One spool transition per (monkeypatched) sleep, one job at a time like
+    rigd on a single rig: finish the running job, else claim the next."""
     def step(_seconds):
-        if queued := spool.queued():
-            spool.claim(queued[0].job_id, "rig-f", wiring=1)
-        elif running := spool.running_jobs():
+        if running := spool.running_jobs():
+            job = running[0]
             if ok:
-                _write_energy_csv(running[0].path / "results" / "energy.csv")
-                _write_channels_csv(running[0].path / "results" / "channels.csv")
-            spool.finish("rig-f", running[0].job_id, ok, None if ok else "flash failed")
+                results(job.path / "results")
+            spool.finish("rig-f", job.job_id, ok, None if ok else "flash failed")
+        elif queued := spool.queued():
+            spool.claim(queued[0].job_id, "rig-f", wiring=1)
     return step
 
 
@@ -151,20 +129,55 @@ def _elf(tmp_path) -> str:
 
 def test_selftest_passes(env, tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
-    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--repeats", "2"]) == 0
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--runs", "3"]) == 0
     out = capsys.readouterr().out
     assert "PASSED" in out and "rig-f" in out
+    assert "run 3/3" in out and out.count("sync start ") == 3
+    assert "positive = the cut lies later" in out
+    assert len(list(env.done.iterdir())) == 3
 
 
-def test_selftest_reports_failed_job(env, tmp_path, capsys, monkeypatch):
+def test_selftest_default_is_five_runs(env, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path)]) == 0
+    assert len(list(env.done.iterdir())) == 5
+
+
+def test_selftest_runs_are_pinned_single_span_jobs(env, tmp_path, capsys):
+    """--wait 0: nothing runs; the queue shows what was submitted."""
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--runs", "2",
+                     "--wait", "0"]) == 1
+    assert "gave up after 0s" in capsys.readouterr().err
+    queued = env.queued()
+    assert len(queued) == 2
+    for info in queued:
+        m = load_manifest(info.path)
+        assert m.rig_id == "rig-f" and m.max_duration_s == 10 and m.timeout_s == 60
+
+
+def test_selftest_reports_failed_jobs(env, tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env, ok=False))
-    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path)]) == 1
-    assert "flash failed" in capsys.readouterr().err
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--runs", "2"]) == 1
+    out = capsys.readouterr().out
+    assert "FAILED" in out and "job failed: flash failed" in out
+    assert "no run delivered a signal 7 energy" in out
 
 
-def test_selftest_rejects_bad_repeats(env, tmp_path, capsys):
-    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--repeats", "0"]) == 2
-    assert "--repeats" in capsys.readouterr().err
+def test_selftest_rejects_bad_runs(env, tmp_path, capsys):
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--runs", "0"]) == 2
+    assert "--runs" in capsys.readouterr().err
+
+
+def test_selftest_repeats_option_is_gone(env, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--repeats", "2"])
+    assert e.value.code == 2
+
+
+def test_selftest_single_run_skips_the_spread(env, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--runs", "1"]) == 0
+    assert "spread not checked" in capsys.readouterr().out
 
 
 def test_selftest_unknown_rig_and_missing_elf(env, tmp_path, capsys):
@@ -181,6 +194,52 @@ def test_selftest_unwritable_staging_is_refused(env, tmp_path, capsys):
     finally:
         env.staging.chmod(0o700)
     assert "refused" in capsys.readouterr().err
+
+
+def test_selftest_aborted_submit_cancels_queued_runs(env, tmp_path, capsys, monkeypatch):
+    """All runs or none: a failure on run 2 takes run 1 back out of the queue."""
+    real = ctl.write_selftest_bundle
+    calls = []
+
+    def flaky(dest, elf, entry):
+        calls.append(dest)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return real(dest, elf, entry)
+    monkeypatch.setattr(ctl, "write_selftest_bundle", flaky)
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--runs", "3"]) == 2
+    assert "disk full" in capsys.readouterr().err
+    assert env.queued() == []
+    failed = list(env.failed.iterdir())
+    assert len(failed) == 1
+    assert "selftest submit aborted" in (failed[0] / "error.txt").read_text()
+
+
+def test_selftest_fails_on_a_swapped_wire(env, tmp_path, capsys, monkeypatch):
+    """channels.csv decides: signal 5 and 6 widths swapped -> FAILED naming both."""
+    def swapped(res):
+        write_result(res)
+        rows = read_channels_csv(res / "channels.csv")
+        by = {r["signal"]: r for r in rows}
+        by["signal 5"]["t_high_us"], by["signal 6"]["t_high_us"] = (
+            by["signal 6"]["t_high_us"], by["signal 5"]["t_high_us"])
+        write_channels_csv(res / "channels.csv", rows)
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env, results=swapped))
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--runs", "2"]) == 1
+    out = capsys.readouterr().out
+    assert "FAILED" in out and "signal 5: pulse" in out and "signal 6: pulse" in out
+
+
+def test_selftest_fails_on_spread_across_runs(env, tmp_path, capsys, monkeypatch):
+    factors = iter([1.0, 1.02, 0.98])
+    cur, bits = span()
+
+    def scaled(res):
+        write_result(res, cur=cur * np.float32(next(factors)), bits=bits)
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env, results=scaled))
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--runs", "3"]) == 1
+    out = capsys.readouterr().out
+    assert "FAILED" in out and "signal 7 e_high spread" in out
 
 
 def test_current_user_ignores_spoofed_environment(monkeypatch):
@@ -231,11 +290,12 @@ def test_selftest_default_elf_is_per_dut(env, tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
     (build / "rig_selftest-rp2350.elf").write_bytes(b"\x7fELF2")
     (build / "rig_selftest-rp2350.elf.stamp").write_text("v0.2.9 2026-09-15T12:00:00\n")
-    assert ctl.main(["selftest", "rig-f", "--repeats", "2"]) == 0
+    assert ctl.main(["selftest", "rig-f", "--runs", "2"]) == 0
     out = capsys.readouterr().out
     assert "selftest elf " in out and "v0.2.9 2026-09-15T12:00:00" in out
-    jid = out.split("selftest job ")[1].split()[0]
-    assert (env.done / jid / "rig_selftest.elf").read_bytes() == b"\x7fELF2"
+    done = list(env.done.iterdir())
+    assert len(done) == 2
+    assert all((d / "rig_selftest.elf").read_bytes() == b"\x7fELF2" for d in done)
 
 
 def test_spool_permission_error_is_a_message_not_a_traceback(env, capsys):
@@ -248,92 +308,124 @@ def test_spool_permission_error_is_a_message_not_a_traceback(env, capsys):
     assert "rigusers" in capsys.readouterr().err
 
 
-META_TOML = ('steps_per_window = 10\nsys_clk_khz = 150000\nbatch = 1\n'
-             '[markers]\nwindow = "D0"\nforward = "D1"\nbackward = "D2"\noptim = "D3"\n')
+def _finished_job(env, capsys, name="b", ok=True) -> tuple[str, pathlib.Path]:
+    ctl.main(["submit", str(bundle(env, name))])
+    jid = capsys.readouterr().out.strip()
+    env.claim(jid, "rig-f", wiring=1)
+    return jid, env.finish("rig-f", jid, ok=ok, error=None if ok else "x")
 
 
 def test_check_passes_on_done_job(env, capsys):
-    ctl.main(["submit", str(bundle(env))])
-    jid = capsys.readouterr().out.strip()
-    env.claim(jid, "rig-f", wiring=1)
-    d = env.finish("rig-f", jid, ok=True)
-    _write_energy_csv(d / "results" / "energy.csv")
-    (d / "results" / "meta.toml").write_text(META_TOML)
-    (d / "results" / "uart.csv").write_text("repeat,line\n")
+    jid, d = _finished_job(env, capsys)
+    write_result(d / "results")
     assert ctl.main(["check", jid]) == 0
-    assert "check PASSED" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "check PASSED" in out and "note:" not in out
 
 
 def test_check_reports_problems_and_unknown(env, capsys):
     assert ctl.main(["check", "nope"]) == 2
-    ctl.main(["submit", str(bundle(env))])
-    jid = capsys.readouterr().out.strip()
-    env.claim(jid, "rig-f", wiring=1)
-    env.finish("rig-f", jid, ok=False, error="x")
+    jid, _ = _finished_job(env, capsys, ok=False)
     assert ctl.main(["check", jid]) == 1
     assert "job is failed" in capsys.readouterr().out
 
 
-def _done_job_with_results(env, capsys, name, meta: str) -> tuple[str, pathlib.Path]:
-    ctl.main(["submit", str(bundle(env, name))])
-    jid = capsys.readouterr().out.strip()
-    env.claim(jid, "rig-f", wiring=1)
-    d = env.finish("rig-f", jid, ok=True)
-    _write_energy_csv(d / "results" / "energy.csv")
-    (d / "results" / "meta.toml").write_text(meta)
-    return jid, d
-
-
-def test_check_lists_problems_of_an_implausible_job(env, capsys):
-    """batch = 8 wants 80 forward passes per window, the trace has 10."""
-    jid, _ = _done_job_with_results(env, capsys, "b8", META_TOML.replace("batch = 1", "batch = 8"))
+def test_check_incomplete_failed_job_names_the_readable_length(env, capsys):
+    jid, d = _finished_job(env, capsys, ok=False)
+    write_result(d / "results", meta={"end_reason": "incomplete", "job_status": "error"})
     assert ctl.main(["check", jid]) == 1
     out = capsys.readouterr().out
-    assert f"check FAILED for {jid}:" in out and "forward: 10 per window, expected 80" in out
+    assert "job is failed" in out
+    assert f"incomplete (process killed); trace readable up to {len(span()[0])} samples" in out
+
+
+def test_check_earlier_version_is_not_checkable(env, capsys):
+    jid, d = _finished_job(env, capsys)
+    (d / "results").mkdir(exist_ok=True)
+    (d / "results" / "meta.toml").write_text('profile = "none"\nsteps_per_window = 10\n')
+    assert ctl.main(["check", jid]) == 1
+    assert "result from an earlier rig version; not checkable" in capsys.readouterr().out
+
+
+def test_check_lists_problems_of_a_bad_span(env, capsys):
+    jid, d = _finished_job(env, capsys)
+    write_result(d / "results", meta={"end_reason": "error", "job_status": "error",
+                                      "error": "meter stalled", "start_cut_clamped_ms": 3.5,
+                                      "stream_gap_ms": 25.0})
+    assert ctl.main(["check", jid]) == 1
+    out = capsys.readouterr().out
+    assert f"check FAILED for {jid}:" in out
+    for msg in ("end_reason = error: meter stalled", "job_status = error",
+                "start cut clamped by 3.5 ms", "stream gap +25.0 ms"):
+        assert msg in out
+
+
+def test_check_stream_gap_tolerance_grows_with_the_span(env, capsys):
+    assert stream_gap_tol_ms(2.0) == 20.0 and stream_gap_tol_ms(3600.0) == pytest.approx(360.0)
+    jid, d = _finished_job(env, capsys)
+    write_result(d / "results", meta={"stream_gap_ms": -25.0})
+    assert ctl.main(["check", jid]) == 1
+    assert "stream gap -25.0 ms" in capsys.readouterr().out
+
+
+def test_check_missing_files_and_old_channels_schema(env, capsys):
+    jid, d = _finished_job(env, capsys)
+    res = d / "results"
+    write_result(res)
+    (res / "uart.csv").unlink()
+    rows = read_channels_csv(res / "channels.csv")
+    for r in rows:
+        r["schema"] = 1
+    write_channels_csv(res / "channels.csv", rows)
+    assert ctl.main(["check", jid]) == 1
+    out = capsys.readouterr().out
+    assert "results/uart.csv missing" in out and "channels.csv schema 1, expected 2" in out
+
+
+def test_check_passes_after_retention_pruned_the_trace(env, capsys):
+    """rigd's trace_retention_days deletes both trace files of old jobs; the job
+    stays checkable from channels.csv, meta.toml and uart.csv."""
+    jid, d = _finished_job(env, capsys)
+    write_result(d / "results")
+    for name in TRACE_FILES:
+        (d / "results" / name).unlink()
+    assert ctl.main(["check", jid]) == 0
+    out = capsys.readouterr().out
+    assert "check PASSED" in out and "note: raw trace pruned (trace_retention_days)" in out
+
+
+@pytest.mark.parametrize("gone", TRACE_FILES)
+def test_check_fails_when_one_trace_file_is_missing(env, capsys, gone):
+    jid, d = _finished_job(env, capsys)
+    write_result(d / "results")
+    (d / "results" / gone).unlink()
+    assert ctl.main(["check", jid]) == 1
+    out = capsys.readouterr().out
+    assert f"check FAILED for {jid}:" in out and f"results/{gone} missing" in out
+
+
+def test_check_notes_do_not_fail(env, capsys):
+    """A driven signal without edges, an ignored duplicate start and a reboot
+    are worth a look, not a failed check (spec §8.1, §9)."""
+    jid, d = _finished_job(env, capsys)
+    cur, bits = span()
+    write_result(d / "results", cur=cur, bits=bits & np.uint8(0xFF ^ (1 << 3)),
+                 events=(("pre", "!rig,start", "start"),
+                         ("measure", "!rig,start", "ignored:duplicate start"),
+                         ("measure", "boot,rig_selftest,chip=rp2350", "reboot"),
+                         ("measure", "!rig,end", "end")))
+    assert ctl.main(["check", jid]) == 0
+    out = capsys.readouterr().out
+    assert "check PASSED" in out
+    assert "note: signal 3: driven but no edges" in out
+    assert "note: uart: ignored:duplicate start x1" in out and "note: uart: reboot x1" in out
 
 
 def test_check_on_corrupt_results_is_a_message_not_a_traceback(env, capsys):
     """Same norm as the spool permission error: a broken results file must not
-    escape as a traceback. An empty repeat cell used to reach sorted()."""
-    jid, d = _done_job_with_results(env, capsys, "bad", META_TOML)
-    energy = d / "results" / "energy.csv"
-    energy.write_text(energy.read_text() + "2,,window,3,1,1,1,1,,\n")
-    (d / "results" / "uart.csv").write_text('repeat,line\n0,"win,0,10,1,2"\n0\n')
+    escape as a traceback."""
+    jid, d = _finished_job(env, capsys)
+    write_result(d / "results")
+    (d / "results" / "meta.toml").write_text("end_reason = \n")
     assert ctl.main(["check", jid]) == 1
     assert "cannot read results" in capsys.readouterr().err
-
-
-def test_check_dispatches_on_profile_none(env, capsys):
-    """profile none: only channels.csv is judged; no energy.csv needed."""
-    from rig.channels import aggregate_rows, channel_rows, write_channels_csv
-    ctl.main(["submit", str(bundle(env))])
-    jid = capsys.readouterr().out.strip()
-    env.claim(jid, "rig-f", wiring=1)
-    d = env.finish("rig-f", jid, ok=True)
-    (d / "results").mkdir(exist_ok=True)
-    (d / "results" / "meta.toml").write_text('profile = "none"\n')
-    assert ctl.main(["check", jid]) == 1
-    assert "channels.csv missing" in capsys.readouterr().out
-    cur, bits = build_period()
-    rows = channel_rows(cur, bits, {}, 0)
-    write_channels_csv(d / "results" / "channels.csv", rows + aggregate_rows(rows))
-    assert ctl.main(["check", jid]) == 0
-
-
-def test_selftest_fails_on_a_swapped_wire(env, tmp_path, capsys, monkeypatch):
-    """channels.csv decides too: D5 and D6 swapped -> FAILED naming both."""
-    orig = _write_channels_csv
-
-    def swapped(path, repeats=2):
-        orig(path, repeats)
-        text = path.read_text().splitlines()
-        rows = [l.split(",") for l in text]
-        for r in rows[1:]:
-            if r[2] in ("D5", "D6"):
-                r[6] = {"D5": "3000.0", "D6": "2000.0"}[r[2]]
-        path.write_text("\n".join(",".join(r) for r in rows) + "\n")
-    monkeypatch.setattr(sys.modules[__name__], "_write_channels_csv", swapped)
-    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
-    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--repeats", "2"]) == 1
-    out = capsys.readouterr().out
-    assert "FAILED" in out and "D5" in out and "D6" in out

@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily check for a newer odt-energy-rig release
+Description=Daily check for a newer hil-energy-rig release
 
 [Timer]
 OnCalendar=daily

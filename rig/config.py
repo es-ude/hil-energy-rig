@@ -7,7 +7,7 @@ import pathlib
 import sys
 import tomllib
 
-DEFAULT_CONFIG = "/etc/odt-rig/rigd.toml"
+DEFAULT_CONFIG = "/etc/hil-energy-rig/rigd.toml"
 
 
 class ConfigError(ValueError):
@@ -39,6 +39,9 @@ def parse_config(text: str) -> Config:
     for key in ("spool", "registry", "log"):
         if key not in d:
             raise ConfigError(f"rigd.toml: missing {key}")
+        if not isinstance(d[key], str) or not pathlib.Path(d[key]).is_absolute():
+            raise ConfigError(f"rigd.toml: {key} must be an absolute path (rigd, rig-run and "
+                              f"rigctl run from different directories): {d[key]!r}")
     if "rig_run" in d:
         rig_run = d["rig_run"]
         if not isinstance(rig_run, list) or not rig_run or not all(isinstance(x, str) for x in rig_run):

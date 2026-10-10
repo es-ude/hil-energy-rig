@@ -1,35 +1,34 @@
-/* Host backend: markers are no-ops, records go to stdout. Exists so
- * base-project examples run under HOST-Debug; the rig never sees it. */
-#define _POSIX_C_SOURCE 200809L   /* -std=c11 hides clock_gettime otherwise */
-
+/* Host backend: signals are no-ops, records go to stdout. Exists so
+ * application code runs on the host and tests can check the exact bytes;
+ * the rig never sees it. */
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 
 #include "rig_hw.h"
 
-void rig_hw_init(const rig_config_t *cfg) { (void)cfg; }
-/* RIG_HOST_TRACE set: every channel write as "chan,<mask>,<value>,<level>"
- * (hex), so tests can see that each marker is one masked write. */
+/* RIG_HOST_TRACE set: GPIO setup as "sig_init,<pin_d0>,<mask>" and every
+ * signal write as "sig,<mask>,<value>,<level>" (hex), so tests can see which
+ * pins are configured and that each call is one masked write. */
 static uint8_t g_level;
 
-void rig_hw_chan_init(uint8_t pin_d0) { (void)pin_d0; g_level = 0; }
+void rig_hw_init(const rig_config_t *cfg) { (void)cfg; }
 
-void rig_hw_chan_put(uint8_t mask, uint8_t value) {
-    g_level = (uint8_t)((g_level & ~mask) | (value & mask));
+void rig_hw_signal_init(uint8_t pin_d0, uint8_t mask) {
+    g_level = 0;
     if (getenv("RIG_HOST_TRACE")) {
-        printf("chan,%02x,%02x,%02x\r\n", mask, value & mask, g_level);
+        printf("sig_init,%u,%02x\r\n", (unsigned)pin_d0, mask);
         fflush(stdout);
     }
 }
 
-uint64_t rig_hw_now_us(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+void rig_hw_signal_put(uint8_t mask, uint8_t value) {
+    g_level = (uint8_t)((g_level & ~mask) | (value & mask));
+    if (getenv("RIG_HOST_TRACE")) {
+        printf("sig,%02x,%02x,%02x\r\n", mask, value & mask, g_level);
+        fflush(stdout);
+    }
 }
 
-uint32_t rig_hw_cycles(void) { return 0; }
 int rig_hw_dwt_available(void) { return 0; }
 uint32_t rig_hw_sys_clk_khz(void) { return 0; }
 const char *rig_hw_chip_name(void) { return "host"; }

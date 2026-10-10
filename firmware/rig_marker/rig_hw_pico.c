@@ -12,7 +12,7 @@
 #define UART_BAUD   115200
 
 /* Absolute addresses instead of the CMSIS structs: the DWT definitions differ
- * between ARMv6-M and ARMv8-M, the addresses do not (INTERFACE-419.md §4). */
+ * between ARMv6-M and ARMv8-M, the addresses do not (INTERFACE.md §4). */
 #define DEMCR       (*(volatile uint32_t *)0xE000EDFCu)
 #define DWT_CTRL    (*(volatile uint32_t *)0xE0001000u)
 #define DWT_CYCCNT  (*(volatile uint32_t *)0xE0001004u)
@@ -45,10 +45,10 @@ void rig_hw_init(const rig_config_t *cfg) {
 
 #ifdef PICO_DEFAULT_LED_PIN
     /* One 200 ms sign of life, then off for good: measured on the Pico 1 on
-     * 2026-09-01 the onboard LED draws 2.63 mA and shifts the energy per
-     * marker window by 10.5 %. In the trace that looks like scatter but is a
-     * bimodal distribution -- every consumer that switches independently of
-     * the measurement windows corrupts the mJ/step. */
+     * 2026-09-01 the onboard LED draws 2.63 mA and shifted the energy of a
+     * measured interval by 10.5 %. In the trace that looks like scatter but
+     * is a bimodal distribution -- every consumer that switches independently
+     * of the measured work corrupts the energy figures. */
     gpio_init(PICO_DEFAULT_LED_PIN);
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
     gpio_put(PICO_DEFAULT_LED_PIN, 1);
@@ -60,20 +60,19 @@ void rig_hw_init(const rig_config_t *cfg) {
 
 static uint8_t g_pin_d0;
 
-void rig_hw_chan_init(uint8_t pin_d0) {
-    uint32_t m = 0xFFu << pin_d0;          /* rig_init checked pin_d0 <= 22 */
+/* Only the pins of the driven signals: the application may use the others. */
+void rig_hw_signal_init(uint8_t pin_d0, uint8_t mask) {
+    uint32_t m = (uint32_t)mask << pin_d0;   /* rig_init checked pin_d0 <= 22 */
     g_pin_d0 = pin_d0;
     gpio_init_mask(m);
     gpio_clr_mask(m);
     gpio_set_dir_out_masked(m);
 }
 
-/* One write to GPIO_OUT: every channel in mask switches in the same cycle. */
-void rig_hw_chan_put(uint8_t mask, uint8_t value) {
+/* One write to GPIO_OUT: every signal in mask switches in the same cycle. */
+void rig_hw_signal_put(uint8_t mask, uint8_t value) {
     gpio_put_masked((uint32_t)mask << g_pin_d0, (uint32_t)value << g_pin_d0);
 }
-uint64_t rig_hw_now_us(void) { return time_us_64(); }
-uint32_t rig_hw_cycles(void) { return g_dwt ? DWT_CYCCNT : 0u; }
 int rig_hw_dwt_available(void) { return g_dwt; }
 uint32_t rig_hw_sys_clk_khz(void) { return clock_get_hz(clk_sys) / 1000u; }
 
