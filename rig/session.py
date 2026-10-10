@@ -60,7 +60,7 @@ def check_spec(spec: FirmwareSpec, manifest: Manifest, entry: RigEntry) -> None:
     """Manifest = submitter's claim; spec line = flashed firmware's truth."""
     if spec.chip != entry.dut:
         raise RunError(f"firmware reports chip {spec.chip}, rig {entry.rig_id} is {entry.dut}")
-    if spec.config is not None and spec.config != manifest.config_id:
+    if spec.config != manifest.config_id:
         raise RunError(f"firmware config {spec.config} but manifest config_id "
                        f"{manifest.config_id}: wrong or stale .elf?")
     exp = EXPECTED_SYS_CLK_KHZ.get(entry.dut)

@@ -57,6 +57,20 @@ def _kv(fields: list[str]) -> dict[str, str]:
     return {k: v for k, _, v in (f.partition("=") for f in fields) if v != ""}
 
 
+def _kv_unique(fields: list[str], raw: str) -> dict[str, str]:
+    """_kv for a banner record: a key given twice is an error. extra_boot /
+    extra_spec could otherwise override what the library emits (the last
+    value would win: 'signals=none' after 'signals=0' hides a driven signal)."""
+    seen: set[str] = set()
+    for k, sep, _ in (f.partition("=") for f in fields):
+        if not sep:
+            continue
+        if k in seen:
+            raise SpecError(f"duplicate key {k}= in the banner: {raw}")
+        seen.add(k)
+    return _kv(fields)
+
+
 _RESERVED = {"signals", "config", "chan", "markers"}
 
 
@@ -70,7 +84,7 @@ class FirmwareSpec:
     dwt_cyccnt: bool
     signals: frozenset[int]        # signals the firmware drives; empty for signals=none
     fields: dict[str, str]         # every other spec key=value
-    config: str | None = None      # firmware's config id (spec line), None if unreported
+    config: str                    # firmware's config id (spec line, mandatory)
 
 
 def _parse_signals(text: str) -> frozenset[int]:
@@ -109,25 +123,31 @@ def is_boot_record(line: str) -> bool:
 
 
 def parse_banner(lines: list[str]) -> FirmwareSpec:
-    """Firmware self-description: the LAST 'boot' line and the 'spec' after it."""
+    """Firmware self-description: the LAST boot record and the 'spec' after it.
+    A 'boot,...' line without the record's shape (is_boot_record) is
+    application output, e.g. 'boot,stage2' after the banner; only when no line
+    has the shape is the last 'boot' line parsed, for its error message."""
     parsed, _ = parse_tolerant(lines)
     boot_idx = [i for i, p in enumerate(parsed) if p["key"] == "boot"]
     if not boot_idx:
         raise SpecError("no 'boot' line from the firmware")
-    i = boot_idx[-1]
+    shaped = [i for i in boot_idx if is_boot_record(parsed[i]["raw"])]
+    i = (shaped or boot_idx)[-1]
     boot = parsed[i]
     spec = next((p for p in parsed[i + 1:] if p["key"] in ("spec", "err")), None)
     if spec is None:
         raise SpecError("no 'spec' line after the last 'boot' line")
     if spec["key"] == "err":                        # rig_init refused its config
         raise SpecError(f"firmware reports an invalid config: {spec['raw']}")
-    b = _kv(boot["fields"][1:])
-    s = _kv(spec["fields"])
+    b = _kv_unique(boot["fields"][1:], boot["raw"])
+    s = _kv_unique(spec["fields"], spec["raw"])
     if "signals" not in s:
         if "chan" in s or "markers" in s:
             raise SpecError("firmware built against an older rig_marker; rebuild "
                             f"(spec line has chan=/markers= but no signals=: {spec['raw']})")
         raise SpecError(f"no signals= in the spec line: {spec['raw']}")
+    if "config" not in s:
+        raise SpecError(f"no config= in the spec line: {spec['raw']}")
     try:
         return FirmwareSpec(
             name=boot["fields"][0],
@@ -136,7 +156,7 @@ def parse_banner(lines: list[str]) -> FirmwareSpec:
             dwt_cyccnt=b.get("dwt_cyccnt") == "yes",
             signals=_parse_signals(s["signals"]),
             fields={k: v for k, v in s.items() if k not in _RESERVED},
-            config=s.get("config"),
+            config=s["config"],
         )
     except (KeyError, ValueError) as e:
         if isinstance(e, SpecError):

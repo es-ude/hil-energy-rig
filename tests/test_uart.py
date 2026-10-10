@@ -62,7 +62,7 @@ def test_parse_banner_signals_none_is_pure_power_capture():
 
 def test_parse_banner_uses_last_boot():
     old = B.replace("rp2350", "rp2040")
-    spec = parse_banner([old, "spec,signals=0", B, "spec,signals=7"])
+    spec = parse_banner([old, "spec,config=c,signals=0", B, "spec,config=c,signals=7"])
     assert spec.chip == "rp2350" and spec.signals == frozenset({7})
 
 
@@ -73,7 +73,7 @@ def test_parse_banner_missing_spec():
 
 def test_parse_banner_missing_boot():
     with pytest.raises(SpecError, match="boot"):
-        parse_banner(["spec,signals=0"])
+        parse_banner(["spec,config=c,signals=0"])
 
 
 @pytest.mark.parametrize("spec", ["spec,chan=D0:window|D6:dataload",
@@ -85,7 +85,7 @@ def test_old_chan_or_markers_spec_is_refused(spec):
 
 
 def test_chan_next_to_signals_is_not_a_field():
-    s = parse_banner([B, "spec,signals=3,chan=D3:x"])
+    s = parse_banner([B, "spec,config=c,signals=3,chan=D3:x"])
     assert s.signals == frozenset({3}) and s.fields == {}
 
 
@@ -99,7 +99,7 @@ def test_missing_signals_is_a_spec_error(spec):
                                      "NONE", "none|1", " 1"])
 def test_bad_signals_are_spec_errors(signals):
     with pytest.raises(SpecError):
-        parse_banner([B, f"spec,signals={signals}"])
+        parse_banner([B, f"spec,config=c,signals={signals}"])
 
 
 def test_err_record_instead_of_spec():
@@ -108,13 +108,41 @@ def test_err_record_instead_of_spec():
 
 
 def test_control_lines_in_the_banner_are_ignored_by_the_parser():
-    spec = parse_banner([B, "spec,signals=0", "!rig,start"])
+    spec = parse_banner([B, "spec,config=c,signals=0", "!rig,start"])
     assert spec.signals == frozenset({0})
 
 
 def test_parse_banner_malformed_boot():
     with pytest.raises(SpecError, match="malformed banner"):
-        parse_banner(["boot,fw,chip=rp2350,sys_clk_khz=fast", "spec,signals=0"])
+        parse_banner(["boot,fw,chip=rp2350,sys_clk_khz=fast", "spec,config=c,signals=0"])
+
+
+def test_missing_config_is_a_spec_error():
+    """config= is mandatory: check_spec always compares it with the manifest."""
+    for spec in ("spec,signals=0", "spec,config=,signals=0"):
+        with pytest.raises(SpecError, match="no config="):
+            parse_banner([B, spec])
+
+
+@pytest.mark.parametrize("boot,spec,key", [
+    (B, "spec,config=c,signals=0,signals=none", "signals"),       # extra_spec = "signals=none"
+    (B, "spec,config=c,signals=0,config=other", "config"),
+    (B, "spec,config=c,signals=0,k=1,k=2", "k"),
+    (B + ",chip=rp2040", "spec,config=c,signals=0", "chip"),      # extra_boot = "chip=rp2040"
+    (B + ",sys_clk_khz=125000", "spec,config=c,signals=0", "sys_clk_khz"),
+])
+def test_duplicate_keys_are_spec_errors(boot, spec, key):
+    """extra_boot / extra_spec must not override what the library emits: the
+    last value would win and hide the real one (signals=none would skip the
+    wiring check of a driven signal)."""
+    with pytest.raises(SpecError, match=f"duplicate key {key}="):
+        parse_banner([boot, spec])
+
+
+def test_banner_is_read_from_the_last_boot_record_not_a_lookalike():
+    """Application output 'boot,stage2' after the banner is not a boot record."""
+    spec = parse_banner([B, "spec,config=c,signals=0", "boot,stage2", "out,1"])
+    assert spec.name == "fw" and spec.signals == frozenset({0}) and spec.config == "c"
 
 
 # -- serial reader ----------------------------------------------------------
@@ -222,13 +250,13 @@ def test_lines_are_stamped_when_their_newline_arrives(port):
 
 def test_chunk_with_several_lines_shares_its_read_stamp(port):
     with SerialUart("/dev/x") as u:
-        port[0].feed(101.0, b"\r\nboot,x\r\n\r\nspec,signals=0\r\n\x00\r\n\r\n!rig,start\r\n")
+        port[0].feed(101.0, b"\r\nboot,x\r\n\r\nspec,config=c,signals=0\r\n\x00\r\n\r\n!rig,start\r\n")
         u.start()
         lines = collect(u, 3)
         u.stop()
     # the records' leading \r\n and a lone garbage byte give no lines
     assert [(l.text, l.t_mono) for l in lines] == [
-        ("boot,x", 101.0), ("spec,signals=0", 101.0), ("!rig,start", 101.0)]
+        ("boot,x", 101.0), ("spec,config=c,signals=0", 101.0), ("!rig,start", 101.0)]
     assert control_event(lines[2].text) == "start"
 
 
@@ -463,4 +491,4 @@ def test_partial_last_line_returned_by_stop(port):
 def test_is_boot_record_matches_what_parse_banner_reads(line, ok):
     assert rig.uart.is_boot_record(line) is ok
     if ok:
-        parse_banner([line, "spec,signals=none"])
+        parse_banner([line, "spec,config=c,signals=none"])

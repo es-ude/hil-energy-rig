@@ -91,7 +91,8 @@ Kommaseparierte Records mit einem Key als erstem Feld:
   Der Host ignoriert leere Zeilen.
 * `signals=` listet die Signale, die die Firmware treibt, z. B. `0|1|4`;
   `none` fuer eine reine Strommessung. Namen werden nie uebertragen.
-* `config` muss dem `config_id` des Manifests entsprechen, `chip` der `dut`
+* `config=` ist Pflicht und muss dem `config_id` des Manifests entsprechen
+  (eine spec-Zeile ohne `config=` bricht den Job ab), `chip` der `dut`
   des Rigs und `sys_clk_khz` dem Nenntakt des Chips (150 MHz RP2350,
   125 MHz RP2040); jedes Signal aus `signals=` muss in der Registry verdrahtet
   sein. Sonst bricht rig-run den Job ab -- das Manifest ist die Behauptung des
@@ -103,14 +104,21 @@ Kommaseparierte Records mit einem Key als erstem Feld:
   ist nicht darstellbar. Kein Pin wird getrieben, der Host bricht den Job ab.
 * Eine spec-Zeile mit `chan=` / `markers=` und ohne `signals=` stammt von einer
   aelteren `rig_marker`: "firmware built against an older rig_marker; rebuild".
+* Jeder Schluessel steht in `boot` und in `spec` hoechstens einmal. Ein
+  doppelter Schluessel (etwa `signals=none` aus `extra_spec` hinter dem
+  `signals=` der Bibliothek) bricht den Job ab: sonst gaelte der letzte Wert.
 * Alle uebrigen Zeilen sind Ausgabe der Anwendung. Der Host-Parser ist
   tolerant: unbekannte Zeilen werden mitgeschrieben (`uart.csv`), nie
   verworfen, Steuerzeichen gefiltert.
 * Vorbehalten sind nur Zeilen mit `!rig,`. Eine `boot`-Zeile zaehlt nur in
   der Form des Records (`boot,<name>,...,chip=<c>,sys_clk_khz=<zahl>,...`),
   `spec,...` und `err,signals,...` nur als erste solche Zeile nach einer
-  frischen `boot`-Zeile. `err,i2c,nack`, `spec,sensor=ok`, `boot,stage2` oder
-  eine zweite spec-Zeile sind gewoehnliche Ausgabe der Anwendung.
+  frischen `boot`-Zeile. `rig_init` sendet `boot` und `spec` direkt
+  hintereinander, eine Anwendung kann nicht dazwischen schreiben. Gewoehnliche
+  Ausgabe der Anwendung sind daher `boot,stage2` und `err,i2c,nack` (nie die
+  Form eines Records) sowie `spec,sensor=ok` oder eine zweite spec-Zeile,
+  solange sie nicht die erste solche Zeile nach einer frischen `boot`-Zeile
+  sind.
 
 ### 3.1 Steuerereignisse
 
@@ -178,7 +186,9 @@ const char *rig_chip_name(void);
   vorheriges `rig_measure_start()` sendet `rig_measure_end()` nichts, und die
   Spanne laeuft bis `max_duration_s`.
 * `extra_boot` / `extra_spec`: optionale `key=value,...`, an die Zeile
-  angehaengt; ohne CR/LF.
+  angehaengt; ohne CR/LF, ohne die Schluessel der Bibliothek (`chip`,
+  `sys_clk_khz`, `dwt_cyccnt` bzw. `config`, `signals`) und ohne doppelte
+  Schluessel: der Host weist ein Banner mit doppeltem Schluessel ab (§3).
 
 Beispiel: zwei Signale, Messung um die eigentliche Arbeit.
 

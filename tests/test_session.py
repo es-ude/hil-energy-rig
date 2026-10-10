@@ -437,6 +437,9 @@ def test_protocol_errors_fail_at_once(tmp_path, lines, msg, event):
     (BOOT, "spec,config=other,signals=0", "invalid banner.*config other"),
     (BOOT, "err,signals,range", "invalid banner.*rejected its signal config"),
     (BOOT, "spec,config=c,chan=D0:window", "older rig_marker"),
+    (BOOT, "spec,signals=0|1", "invalid banner.*no config="),
+    (BOOT, "spec,config=c,signals=0|1,signals=none", "invalid banner.*duplicate key signals="),
+    (BOOT + ",chip=rp2040", SPEC, "invalid banner.*duplicate key chip="),
 ])
 def test_invalid_fresh_banner_fails_at_once(tmp_path, boot, spec, msg):
     s = make(tmp_path)
@@ -581,8 +584,15 @@ def test_check_spec_signal_outside_logic_map():
         check_spec(_spec(), MANIFEST, entry)
 
 
-def test_check_spec_accepts_unreported_config_and_empty_logic_map():
-    check_spec(_spec(config=None), MANIFEST, dataclasses.replace(ENTRY, logic_map={}))
+def test_check_spec_accepts_an_empty_logic_map():
+    check_spec(_spec(), MANIFEST, dataclasses.replace(ENTRY, logic_map={}))
+
+
+def test_firmware_spec_requires_config():
+    """config= is mandatory (parse_banner refuses a spec line without it)."""
+    with pytest.raises(TypeError):
+        FirmwareSpec(name="fw", chip="rp2350", sys_clk_khz=150000, dwt_cyccnt=True,
+                     signals=frozenset(), fields={})
 
 
 # -- application output that looks like a record (INTERFACE.md §3) ----------

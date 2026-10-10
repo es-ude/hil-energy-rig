@@ -106,6 +106,11 @@ err,signals,<pin_d0|long>                   instead of spec when the config is i
   away); the host names signal *n* `signal n`.
 - A spec line with `chan=` / `markers=` and no `signals=` is refused with "firmware built
   against an older rig_marker; rebuild".
+- `config=` is mandatory (a spec line without it is refused; `check_spec` always compares it
+  with the manifest's `config_id`), and a key that appears twice in the boot or the spec
+  record is refused: `extra_boot` / `extra_spec` must not repeat a key the library emits
+  (`chip`, `sys_clk_khz`, `dwt_cyccnt`, `config`, `signals`), else the last value would win
+  (amended 2026-10-10, finishing-gate review).
 - **Every record the library emits starts with `\r\n`** (boot, spec, err, control lines). The
   leading CRLF terminates any partial line — an application `printf` without newline, a line
   cut by the SWD halt, a garbage byte at power-on — so records always stand on their own line.
@@ -165,9 +170,12 @@ A banner is **fresh** iff its `boot` line is stamped ≥ `t_flash` (boot mode: �
 measured boot). Banner validation (`parse_banner` + `check_spec`) runs on each fresh `spec`;
 each fresh `boot` resets the banner state. Only `!rig,` lines are reserved: a `boot` line
 counts only with the record's shape (`boot,<name>,…,chip=<c>,sys_clk_khz=<int>`), `spec` and
-`err,signals,…` only as the first such line after a fresh boot; `err,i2c,nack`,
-`spec,sensor=ok`, `boot,stage2` or a second spec line are application output (amended
-2026-10-09, review F1).
+`err,signals,…` only as the first such line after a fresh boot (amended 2026-10-09, review F1).
+`rig_init` sends boot and spec back to back, so an application cannot print between them:
+`boot,stage2` and `err,i2c,nack` never count (wrong shape), `spec,sensor=ok` or a second spec
+line are application output as long as they are not the first such line after a fresh boot
+record (wording amended 2026-10-10). `parse_banner` likewise reads the last line with the
+boot record's shape, not the last line keyed `boot`.
 
 | Situation | Action | `event` / meta action |
 |---|---|---|

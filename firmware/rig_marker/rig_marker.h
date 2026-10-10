@@ -45,8 +45,12 @@ extern "C" {
 typedef struct {
     const char *name;        /* boot line: firmware name */
     const char *config_id;   /* spec line: "my_benchmark", "rig_selftest", ... */
-    const char *extra_boot;  /* optional "key=value,..." appended to the boot line, or NULL */
-    const char *extra_spec;  /* optional "key=value,..." appended to the spec line, or NULL */
+    /* extra_boot / extra_spec: optional "key=value,..." appended to the boot /
+     * spec line, or NULL. No CR/LF, no key the library emits itself (chip,
+     * sys_clk_khz, dwt_cyccnt / config, signals) and no key twice: the host
+     * refuses a banner with a duplicate key. */
+    const char *extra_boot;
+    const char *extra_spec;
     uint32_t    sys_clk_khz; /* rig_init calls set_sys_clock_khz(sys_clk_khz, true) if != 0 */
     uint8_t     pin_d0;      /* signal n = GPIO pin_d0 + n = PPK2 Dn; 2..22 */
     uint8_t     signals;     /* bit n: firmware drives signal n; default 0xFF */
