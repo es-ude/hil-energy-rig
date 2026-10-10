@@ -306,8 +306,8 @@ wenn das nicht binnen 1 s gelingt, wird geklemmt (`start_cut_clamped_ms` /
 | Restfehler aus der Granularitaet der Rohblocks | beide | wenige ms |
 | Drift PPK2 gegen Host im Fenster | beide | <= 100 ppm * 2 s = 0,2 ms |
 
-Erwartet: einige Millisekunden. **Auf Hardware noch zu messen** (RP2040 und
-RP2350): der Selbsttest hebt seine erste Flanke genau 50 ms nach `!rig,start`
+Erwartet: einige Millisekunden. Gemessen wird mit dem Selbsttest (RP2040 und
+RP2350): er hebt seine erste Flanke genau 50 ms nach `!rig,start`
 und sendet `!rig,end` genau 50 ms nach seiner letzten Flanke; `rigctl
 selftest` leitet daraus die Schnittfehler ab und scheitert ausserhalb von
 +-20 ms:
@@ -317,8 +317,26 @@ selftest` leitet daraus die Schnittfehler ab und scheitert ausserhalb von
 
 `t_first_rise_ms` ist die frueheste erste, `t_last_fall_ms` die spaeteste
 letzte Flanke ueber alle Signale (`channels.csv`), `duration_ms` die Dauer der
-Spanne. Positiv heisst: der Schnitt liegt zu spaet. Die gemessenen Werte
-werden hier nachgetragen.
+Spanne. Positiv heisst: der Schnitt liegt zu spaet.
+
+**Gemessen** (2026-10-10, v0.5.0, `rigctl selftest --runs 5`, zwei Runden je
+Rig, 40 Jobs, Spannen von 2 s):
+
+| DUT | Rigs | Jobs | `sync_start_error_ms` | `sync_end_error_ms` | `stream_gap_ms` (Betrag, max.) |
+|---|---|---|---|---|---|
+| RP2040 | rig-a (Pico), rig-c (Pico W) | 20 | -3,2 .. -2,0 | -3,1 .. -0,2 | 0,17 |
+| RP2350 | rig-b (Pico 2), rig-d (Pico 2 W) | 20 | -3,1 .. -1,9 | -3,1 .. -0,1 | 0,06 |
+
+Beide Schnitte liegen also 0,1 bis 3,2 ms zu frueh, auf beiden Chips gleich
+und weit innerhalb von +-20 ms; kein Schnitt wurde geklemmt. Das Vorzeichen
+passt zur Tabelle oben: die minimale Lese-Latenz des PPK2 (Schnitt zu frueh)
+ueberwiegt die CDC-Latenz der Probe.
+
+Ueber lange Spannen (3900 s, `examples/rig_no_end`, rig-a und rig-b) lag
+`stream_gap_ms` bei -25 und -37 ms, also 6 bis 9 ppm -- Uhrendrift zwischen
+PPK2 und Host, kein Sample-Verlust: alle 39 000 Pulse wurden gezaehlt, und die
+letzte Flanke lag innerhalb von etwa 1 ppm dort, wo der Takt des DUT sie
+erwarten laesst.
 
 Was davon unberuehrt bleibt:
 

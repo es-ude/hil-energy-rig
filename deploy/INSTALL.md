@@ -176,7 +176,9 @@ Before upgrading:
    (below). v0.5.0 refuses the key `selftest_e_step_uJ` ("renamed
    selftest_e_frame_uJ; recalibrate"); the old bands belong to the old selftest
    firmware and do not carry over, so you recalibrate after the upgrade.
-   `selftest_spread_pct` stays as it is.
+   Check `selftest_spread_pct` too: values tuned for the old in-job repeats
+   (0.1-0.2 %) are too tight. Separate selftest jobs spread 0.07-0.32 %
+   (2026-10-10, all four rigs), so the default 0.5 % fits.
 
 Then `sudo rig-install` (the existing symlink still points into
 `/opt/odt-energy-rig`). What happens:

@@ -39,9 +39,9 @@ WIDTH_TOL_PCT = 1.0
 WIDTH_TOL_MIN_US = 20.0       # two samples at 100 kHz
 COMMON_EDGE_US = 10.0         # one sample: all eight rise in one register write
 FRAME_SIGNAL = 7              # high exactly while the frame's load runs
-# Default; the registry overrides it per rig (selftest_spread_pct). The spread
-# across separate jobs (reflash and power cycle each) is still to be measured
-# on hardware (spec §12.4); in-job repeats of the previous firmware spread
+# Default; the registry overrides it per rig (selftest_spread_pct). Separate
+# jobs (reflash and power cycle each) spread 0.07-0.32 % on all four rigs
+# (2026-10-10, two rounds of 5); in-job repeats of the previous firmware spread
 # 0.03-0.20 %.
 SPREAD_TOL_PCT = 0.5
 
