@@ -275,7 +275,7 @@ def test_migration_on_a_fresh_host_is_quiet(tmp_path):
 PREFIX = "# removed in v0.5.0, recalibrate: "
 
 OLD_REGISTRY = """\
-# selftest_e_step_uJ stammt aus den ersten rigctl-selftest-Laeufen je Rig
+# selftest_e_step_uJ comes from the first rigctl selftest runs per rig
 [rig-a]
 dut          = "rp2040"
 probe_serial = "P1"

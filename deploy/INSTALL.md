@@ -28,8 +28,8 @@ sudo chown rigd:rigd /srv/rig/logs
 sudo install -m 644 -o root deploy/rigs.toml.example /srv/rig/registry/rigs.toml   # then edit
 sudo mkdir -p /etc/hil-energy-rig && sudo install -m 644 deploy/rigd.toml.example /etc/hil-energy-rig/rigd.toml
 
-# code + venv -- uv liegt meist in ~/.local/bin und damit ausserhalb von
-# root's secure_path, deshalb der absolute Pfad
+# code + venv -- uv usually lives in ~/.local/bin and thus outside
+# root's secure_path, hence the absolute path
 sudo git clone <repo> /opt/hil-energy-rig && cd /opt/hil-energy-rig
 # Python 3.13 must be readable by the rigd user: not under /root (203/EXEC otherwise)
 sudo env UV_PYTHON_INSTALL_DIR=/opt/uv-python "$(command -v uv)" python install 3.13
@@ -176,7 +176,9 @@ Before upgrading:
    (below). v0.5.0 refuses the key `selftest_e_step_uJ` ("renamed
    selftest_e_frame_uJ; recalibrate"); the old bands belong to the old selftest
    firmware and do not carry over, so you recalibrate after the upgrade.
-   `selftest_spread_pct` stays as it is.
+   Check `selftest_spread_pct` too: values tuned for the old in-job repeats
+   (0.1-0.2 %) are too tight. Separate selftest jobs spread 0.07-0.32 %
+   (2026-10-10, all four rigs), so the default 0.5 % fits.
 
 Then `sudo rig-install` (the existing symlink still points into
 `/opt/odt-energy-rig`). What happens:

@@ -1,7 +1,7 @@
-"""Geraetesuche ueber USB-VID/PID.
+"""Device discovery via USB VID/PID.
 
-Regel: niemals /dev/ttyACM0 hartkodieren. Debug Probe und PPK2 enumerieren
-beide als CDC-ACM, die Reihenfolge haengt an der Einsteck-Reihenfolge.
+Rule: never hard-code /dev/ttyACM0. Debug Probe and PPK2 both enumerate
+as CDC-ACM; the order depends on the order they were plugged in.
 """
 from __future__ import annotations
 
@@ -13,13 +13,13 @@ import serial.tools.list_ports
 PPK2_VID = 0x1915
 PPK2_PID = 0xC00A
 
-# Raspberry Pi / Debug Probe (CMSIS-DAP).  Das Geraet stellt zwei Interfaces
-# bereit: CMSIS-DAP (vendor, fuer openocd) und CDC-ACM (die UART-Bruecke).
+# Raspberry Pi / Debug Probe (CMSIS-DAP).  The device provides two interfaces:
+# CMSIS-DAP (vendor, for openocd) and CDC-ACM (the UART bridge).
 PROBE_VID = 0x2E8A
 PROBE_PID = 0x000C
 
-# RP2350 im BOOTSEL-Massenspeichermodus -- taucht hier nur auf, wenn jemand
-# entgegen der Rig-Regel das USB-Kabel in den Pico gesteckt hat.
+# RP2350 in BOOTSEL mass-storage mode -- only shows up here if someone
+# plugged the USB cable into the Pico against the rig rule.
 RP2350_BOOTSEL_VID = 0x2E8A
 RP2350_BOOTSEL_PID = 0x000F
 
@@ -66,7 +66,7 @@ def _all_ports() -> list[Port]:
 
 
 def list_ports() -> list[Port]:
-    """Alle CDC-ACM-Ports mit VID/PID -- fuer Diagnose-Ausgaben."""
+    """All CDC-ACM ports with VID/PID -- for diagnostic output."""
     return _all_ports()
 
 
@@ -75,9 +75,9 @@ def _match(vid: int, pid: int) -> list[Port]:
 
 
 def _interface_num(p: Port) -> int:
-    """USB-bInterfaceNumber aus dem pyserial-location-String ("1-6.1:1.1").
+    """USB bInterfaceNumber from the pyserial location string ("1-6.1:1.1").
 
-    Rueckgabe 99, wenn nicht ermittelbar -- solche Ports sortieren nach hinten.
+    Returns 99 if it cannot be determined -- such ports sort last.
     """
     if not p.location or ":" not in p.location:
         return 99
@@ -88,33 +88,33 @@ def _interface_num(p: Port) -> int:
 
 
 def find_ppk2(serial_number: str | None = None) -> str:
-    """Mess-Port des PPK2.
+    """Measurement port of the PPK2.
 
-    Der PPK2 meldet fuenf USB-Interfaces, darunter ZWEI vollstaendige
-    CDC-ACM-Funktionen -- es entstehen also zwei ttyACM-Knoten mit derselben
-    Seriennummer. Nur der mit der niedrigeren bInterfaceNumber ist der
-    Mess-Port; der zweite antwortet nicht auf GET_META_DATA.
+    The PPK2 reports five USB interfaces, among them TWO complete CDC-ACM
+    functions -- so two ttyACM nodes appear with the same serial number.
+    Only the one with the lower bInterfaceNumber is the measurement port;
+    the second does not answer GET_META_DATA.
 
-    Empirisch bestaetigt am 2026-09-01 (Seriennummer E0BC5A859854):
-        ttyACM1 (Interface 1) -> get_modifiers() liefert den Kalibriersatz
-        ttyACM2 (Interface 3) -> get_modifiers() liefert None
+    Confirmed empirically on 2026-09-01 (serial number E0BC5A859854):
+        ttyACM1 (interface 1) -> get_modifiers() returns the calibration set
+        ttyACM2 (interface 3) -> get_modifiers() returns None
     """
     hits = _match(PPK2_VID, PPK2_PID)
     if serial_number:
         hits = [p for p in hits if p.serial_number == serial_number]
     if not hits:
         raise DeviceNotFound(
-            f"Kein PPK2 (VID:PID {PPK2_VID:04x}:{PPK2_PID:04x}"
-            + (f", Seriennummer {serial_number}" if serial_number else "")
-            + ") gefunden. Haengt er am USB, ist der Schalter an, und steckt "
-            "das Kabel in der Daten-Buchse? Sichtbare Ports:\n  "
+            f"No PPK2 (VID:PID {PPK2_VID:04x}:{PPK2_PID:04x}"
+            + (f", serial number {serial_number}" if serial_number else "")
+            + ") found. Is it connected to USB, is the switch on, and is "
+            "the cable in the data socket? Visible ports:\n  "
             + "\n  ".join(str(p) for p in _all_ports())
         )
 
     serials = {p.serial_number for p in hits}
     if len(serials) > 1:
         raise DeviceNotFound(
-            "Mehrere verschiedene PPK2 am Bus -- bitte serial_number angeben:\n  "
+            "Several different PPK2s on the bus -- please specify serial_number:\n  "
             + "\n  ".join(str(p) for p in hits)
         )
     return min(hits, key=_interface_num).device
@@ -128,34 +128,34 @@ def _probe_ports(serial_number: str | None) -> list[Port]:
 
 
 def find_probe_uart(serial_number: str | None = None) -> str:
-    """CDC-ACM-Port der Debug-Probe-UART-Bruecke (GP0/GP1 des DUT), per Seriennummer."""
+    """CDC-ACM port of the Debug Probe UART bridge (GP0/GP1 of the DUT), by serial number."""
     hits = _probe_ports(serial_number)
     if not hits:
         raise DeviceNotFound(
-            f"Keine Debug Probe (VID:PID {PROBE_VID:04x}:{PROBE_PID:04x}"
-            + (f", Seriennummer {serial_number}" if serial_number else "")
-            + ") gefunden. Sichtbare Ports:\n  "
+            f"No Debug Probe (VID:PID {PROBE_VID:04x}:{PROBE_PID:04x}"
+            + (f", serial number {serial_number}" if serial_number else "")
+            + ") found. Visible ports:\n  "
             + "\n  ".join(str(p) for p in _all_ports())
         )
     if len({p.serial_number for p in hits}) > 1:
         raise DeviceNotFound(
-            "Mehrere Debug Probes am Bus -- bitte serial_number angeben:\n  "
+            "Several Debug Probes on the bus -- please specify serial_number:\n  "
             + "\n  ".join(str(p) for p in hits)
         )
-    # Die Probe kann mehrere CDC-Funktionen anmelden.  Der UART-Bridge-Port
-    # traegt "CDC" im Interface-String; sonst nehmen wir den einzigen Treffer.
+    # The probe may register several CDC functions.  The UART bridge port
+    # carries "CDC" in its interface string; otherwise we take the only match.
     cdc = [p for p in hits if p.interface and "cdc" in p.interface.lower()]
     chosen = cdc or hits
     if len(chosen) > 1:
         raise DeviceNotFound(
-            "Mehrdeutige Probe-Ports -- bitte manuell waehlen:\n  "
+            "Ambiguous probe ports -- please choose manually:\n  "
             + "\n  ".join(str(p) for p in chosen)
         )
     return chosen[0].device
 
 
 def probe_present(serial_number: str) -> bool:
-    if not serial_number:      # sonst wuerde _probe_ports() gar nicht filtern
+    if not serial_number:      # otherwise _probe_ports() would not filter at all
         return False
     return bool(_probe_ports(serial_number))
 
@@ -166,11 +166,11 @@ def ppk2_present(serial_number: str) -> bool:
 
 
 def warn_if_pico_usb_connected() -> str | None:
-    """Rig-Regel 2: die USB-Buchse des Pico bleibt leer (Backpowering!)."""
+    """Rig rule 2: the Pico's USB socket stays empty (backpowering!)."""
     if _match(RP2350_BOOTSEL_VID, RP2350_BOOTSEL_PID):
         return (
-            "WARNUNG: Ein RP2350 im BOOTSEL-Modus haengt am USB. Die USB-Buchse "
-            "des Pico MUSS leer bleiben -- sonst speist USB 5V zurueck und die "
-            "PPK2-Messung ist wertlos. Kabel abziehen."
+            "WARNING: An RP2350 in BOOTSEL mode is connected to USB. The Pico's USB "
+            "socket MUST stay empty -- otherwise USB feeds 5V back and the "
+            "PPK2 measurement is worthless. Unplug the cable."
         )
     return None

@@ -111,7 +111,7 @@ class _FakeSerial:
 
 
 @pytest.mark.parametrize("tail,expected", [
-    (b"\x8f\xfe!rig,end", "��!rig,end [ohne Zeilenende]"),
+    (b"\x8f\xfe!rig,end", "��!rig,end [no line ending]"),
     (b"", None),
     (b"\r\n  \r", None),
 ])
@@ -134,4 +134,4 @@ def test_uart_collect_caps_the_unterminated_tail(monkeypatch):
     monkeypatch.setattr(uc, "drain", lambda ser: 0)
     monkeypatch.setattr(uc.serial, "Serial", _FakeSerial([b"x" * (3 * MAX_LINE_BYTES)]))
     (line,) = uc.read_lines("/dev/null", 115200, 0.05, logging.getLogger("t"))
-    assert line == "x" * MAX_LINE_BYTES + " [ohne Zeilenende, gekuerzt]"
+    assert line == "x" * MAX_LINE_BYTES + " [no line ending, truncated]"

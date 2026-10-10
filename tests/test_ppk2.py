@@ -95,7 +95,7 @@ def test_open_failure_powers_down_and_closes_the_port(fake):
     FakeDev.modifiers = None
     try:
         rig = ppk2.Ppk2Rig("/dev/fake")
-        with pytest.raises(RuntimeError, match="Kalibrierdaten"):
+        with pytest.raises(RuntimeError, match="calibration data"):
             rig.open()
     finally:
         FakeDev.modifiers = True
@@ -362,7 +362,7 @@ def test_close_stops_the_fetch_thread_before_the_port_closes(live):
     rig.close()
     assert not fetch_threads()
     assert ser.closed is True
-    assert ser.writes.index(AVERAGE_STOP) < ser.writes.index(POWER_OFF)   # sampling stops, then Regel 1
+    assert ser.writes.index(AVERAGE_STOP) < ser.writes.index(POWER_OFF)   # sampling stops, then rule 1
     assert rig.dev is None
 
 

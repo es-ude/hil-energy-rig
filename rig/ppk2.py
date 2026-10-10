@@ -1,13 +1,13 @@
-"""Duenner Wrapper um ppk2-api mit den Sicherheitsregeln dieses Rigs.
+"""Thin wrapper around ppk2-api with this rig's safety rules.
 
-Regel 1: Der PPK2-Ausgang startet IMMER aus und wird nur explizit
-eingeschaltet; der Context-Manager schaltet ihn auf jedem Pfad wieder ab.
+Rule 1: The PPK2 output ALWAYS starts off and is only switched on
+explicitly; the context manager switches it off again on every path.
 
-Sampling (Spec §6, §7.1): ein eigener Fetch-Thread liest roh mit
-PPK2_API.get_data() und stempelt jeden nicht-leeren Read sofort mit
-time.monotonic(); poll() dekodiert im aufrufenden Thread. PPK_Fetch aus
-PPK2_MP wird bewusst NICHT benutzt: er gibt Daten nur in 0,1-s-Bloecken
-ohne Zeitstempel heraus und verwirft still alles, was aelter als 10 s ist.
+Sampling (spec §6, §7.1): a dedicated fetch thread reads raw with
+PPK2_API.get_data() and stamps every non-empty read immediately with
+time.monotonic(); poll() decodes in the calling thread. PPK_Fetch from
+PPK2_MP is deliberately NOT used: it only hands out data in 0.1 s blocks
+without timestamps and silently discards everything older than 10 s.
 """
 from __future__ import annotations
 
@@ -26,21 +26,20 @@ from .signals import DT_S, SAMPLE_RATE_HZ, channel, edges, energy_mJ  # noqa: F4
 
 log = logging.getLogger(__name__)
 
-SAMPLE_BYTES = 4          # ein PPK2-Sample: 32 Bit little endian (ADC, Range, Logic)
-FETCH_IDLE_S = 0.001      # Pause des Fetch-Threads nach einem leeren Read
-JOIN_S = 2.0              # Obergrenze fuer das Beenden des Fetch-Threads
+SAMPLE_BYTES = 4          # one PPK2 sample: 32 bits little endian (ADC, range, logic)
+FETCH_IDLE_S = 0.001      # pause of the fetch thread after an empty read
+JOIN_S = 2.0              # upper bound for stopping the fetch thread
 
 
 class _PPK2(PPK2_MP):
-    """PPK2_MP ohne Destruktor.
+    """PPK2_MP without a destructor.
 
-    PPK2_MP.__del__ ruft stop_measuring() auf, was auf den seriellen Port
-    schreibt. Laeuft der Destruktor nach unserem close(), schreibt er auf einen
-    geschlossenen Port und die Bibliothek loggt einen Fehler auf den
-    root-Logger. In einem Messrig ist so eine Meldung schaedlich: sie sieht aus
-    wie ein echter Fehler und kann einen verdecken. Der Abbau gehoert
-    vollstaendig in Ppk2Rig.close(), das ihn deterministisch und in der
-    richtigen Reihenfolge macht.
+    PPK2_MP.__del__ calls stop_measuring(), which writes to the serial port.
+    If the destructor runs after our close(), it writes to a closed port and
+    the library logs an error on the root logger. In a measurement rig such a
+    message is harmful: it looks like a real error and can mask one. Teardown
+    belongs entirely in Ppk2Rig.close(), which does it deterministically and
+    in the right order.
     """
 
     def __del__(self):
@@ -48,50 +47,50 @@ class _PPK2(PPK2_MP):
 
 
 class Ppk2Rig:
-    """Source-Meter-Betrieb mit garantiert abgeschaltetem Ausgang beim Start."""
+    """Source-meter operation with the output guaranteed off at start."""
 
     def __init__(self, port: str | None = None, vdd_mv: int = 3300):
         self.port = port or devices.find_ppk2()
         self.vdd_mv = vdd_mv
         self.dev: PPK2_MP | None = None
         self._output_on = False
-        # Fetch-Thread (start() .. stop()): er liest nur Bytes; Dekodieren,
-        # Ausrichten und Zaehlen passieren in poll() im Thread des Aufrufers.
+        # Fetch thread (start() .. stop()): it only reads bytes; decoding,
+        # alignment and counting happen in poll() in the caller's thread.
         self._q: queue.Queue[tuple[float, bytes]] = queue.Queue()
         self._quit = threading.Event()
         self._thread: threading.Thread | None = None
         self._error: BaseException | None = None
-        self._carry = b""                 # angefangenes Sample aus dem letzten Read
-        self._n_total = 0                 # dekodierte Samples seit start()
+        self._carry = b""                 # partial sample from the last read
+        self._n_total = 0                 # decoded samples since start()
 
-    # -- Lebenszyklus ----------------------------------------------------
+    # -- lifecycle -------------------------------------------------------
 
     def open(self) -> "Ppk2Rig":
         self.dev = _PPK2(self.port, timeout=1, write_timeout=1, exclusive=True)
         try:
             self._drain()
-            # Regel 1 zuerst: das DUT kann aus einer abgebrochenen Sitzung noch
-            # versorgt sein. Alles danach (Kalibrierdaten!) darf scheitern, ohne
-            # dass es angeschaltet bleibt.
+            # Rule 1 first: the DUT may still be powered from an aborted
+            # session. Everything after this (calibration data!) may fail
+            # without the DUT staying on.
             self.dev.toggle_DUT_power("OFF")
             self._output_on = False
-            self._read_modifiers()            # Kalibrierdaten aus dem Geraet holen
-            self.dev.use_source_meter()       # Topologie-Entscheidung: Source Meter
-            self.dev.toggle_DUT_power("OFF")  # Regel 1: nach dem Topologiewechsel erneut
+            self._read_modifiers()            # fetch calibration data from the device
+            self.dev.use_source_meter()       # topology decision: source meter
+            self.dev.toggle_DUT_power("OFF")  # rule 1: again after the topology switch
             self._output_on = False
             self.dev.set_source_voltage(self.vdd_mv)
-        except BaseException:                 # auch KeyboardInterrupt: kein offener Port,
-            self.close()                      # kein versorgtes DUT, kein __exit__ noetig
+        except BaseException:                 # KeyboardInterrupt too: no open port,
+            self.close()                      # no powered DUT, no __exit__ needed
             raise
         return self
 
     def _drain(self) -> None:
-        """Geraet anhalten und den seriellen Puffer leerraeumen.
+        """Stop the device and flush the serial buffer.
 
-        Bricht eine Sitzung ab, ohne stop_measuring() erreicht zu haben,
-        streamt der PPK2 weiter Messwerte. Die naechste Sitzung liest diese
-        Binaerbytes dann als Metadaten und stirbt an einem UnicodeDecodeError.
-        Deshalb: erst stoppen, dann alles wegwerfen, was noch unterwegs ist.
+        If a session aborts without reaching stop_measuring(), the PPK2 keeps
+        streaming measurements. The next session then reads these binary
+        bytes as metadata and dies of a UnicodeDecodeError. Hence: stop
+        first, then throw away everything still in flight.
         """
         with contextlib.suppress(Exception):
             PPK2_MP.stop_measuring(self.dev)
@@ -106,35 +105,35 @@ class Ppk2Rig:
             self.dev.ser.reset_input_buffer()
 
     def _read_modifiers(self, attempts: int = 3) -> None:
-        """Kalibrierdaten lesen, mit erneutem Leerraeumen bei Muell im Puffer."""
+        """Read calibration data, flushing again if there is garbage in the buffer."""
         last = None
         for i in range(attempts):
             try:
                 if self.dev.get_modifiers():
                     return
-                last = RuntimeError("get_modifiers() lieferte nichts")
+                last = RuntimeError("get_modifiers() returned nothing")
             except (UnicodeDecodeError, ValueError) as e:
                 last = e
             self._drain()
             time.sleep(0.2)
         raise RuntimeError(
-            f"Kalibrierdaten des PPK2 auf {self.port} nicht lesbar "
-            f"(nach {attempts} Versuchen): {last}")
+            f"calibration data of the PPK2 on {self.port} not readable "
+            f"(after {attempts} attempts): {last}")
 
     def close(self) -> None:
         if self.dev is None:
             return
-        # Reihenfolge zaehlt: erst den eigenen Fetch-Thread beenden (er liest
-        # sonst vom gleich geschlossenen Port) und das Sampling anhalten, dann
-        # den Ausgang abschalten, dann den Port zu.
+        # Order matters: first end our own fetch thread (otherwise it reads
+        # from the port about to be closed) and stop sampling, then switch
+        # the output off, then close the port.
         self._stop_fetch()
         with contextlib.suppress(Exception):
             self.dev.stop_measuring()
         try:
             self.dev.toggle_DUT_power("OFF")
-        except Exception as e:                # noqa: BLE001 - Abbau laeuft weiter,
-            # aber lautlos darf das nicht sein: beim handgestarteten rig-run merkt
-            # sonst niemand, dass das DUT versorgt bleibt. _output_on bleibt stehen.
+        except Exception as e:                # noqa: BLE001 - teardown continues,
+            # but this must not be silent: with a hand-started rig-run nobody
+            # would otherwise notice that the DUT stays powered. _output_on stays as is.
             log.warning("PPK2 output OFF failed: %s -- DUT may still be powered", e)
         else:
             self._output_on = False
@@ -148,14 +147,14 @@ class Ppk2Rig:
     def __exit__(self, *exc) -> None:
         self.close()
 
-    # -- Ausgang ---------------------------------------------------------
+    # -- output ----------------------------------------------------------
 
     @property
     def output_on(self) -> bool:
         return self._output_on
 
     def power_on(self) -> None:
-        """NUR nach ausdruecklicher Freigabe des Nutzers aufrufen."""
+        """Call ONLY after the user has explicitly given the go-ahead."""
         self.dev.toggle_DUT_power("ON")
         self._output_on = True
 
@@ -163,19 +162,19 @@ class Ppk2Rig:
         self.dev.toggle_DUT_power("OFF")
         self._output_on = False
 
-    # -- Sampling --------------------------------------------------------
+    # -- sampling --------------------------------------------------------
 
     def start(self) -> None:
-        """Sampling starten und den eigenen Fetch-Thread anwerfen.
+        """Start sampling and spin up our own fetch thread.
 
-        Bewusst PPK2_API.start_measuring (schreibt nur AVERAGE_START), nicht
-        PPK2_MP.start_measuring: das startete PPK_Fetch, der mit unserem
-        Thread um denselben Port konkurriert. n_total zaehlt ab hier von 0.
+        Deliberately PPK2_API.start_measuring (only writes AVERAGE_START), not
+        PPK2_MP.start_measuring: that would start PPK_Fetch, which competes
+        with our thread for the same port. n_total counts from 0 from here on.
         """
         if self._thread is not None:
             raise RuntimeError("PPK2 sampling already started")
         with contextlib.suppress(Exception):
-            self.dev.ser.reset_input_buffer()     # Reste einer frueheren Messung
+            self.dev.ser.reset_input_buffer()     # leftovers of an earlier measurement
         self._reset_stream()
         PPK2_API.start_measuring(self.dev)
         self._quit = threading.Event()
@@ -185,32 +184,32 @@ class Ppk2Rig:
         self._thread.start()
 
     def _fetch(self, dev: PPK2_API, q: queue.Queue, quit_evt: threading.Event) -> None:
-        """Fetch-Thread: rohe Reads, gestempelt direkt nach dem Read.
+        """Fetch thread: raw reads, stamped right after the read.
 
-        Die Queue ist unbegrenzt: der Verbraucher pollt alle 20 ms, ein
-        Stillstand wird dort erkannt (Spec §5.1). Leere Reads landen nie in
-        der Queue. Eine Exception (Port weg, USB getrennt) wird gemerkt und
-        von poll() als MeterError gemeldet.
+        The queue is unbounded: the consumer polls every 20 ms, a stall is
+        detected there (spec §5.1). Empty reads never end up in the queue.
+        An exception (port gone, USB disconnected) is remembered and
+        reported by poll() as MeterError.
         """
         try:
             while not quit_evt.is_set():
-                buf = PPK2_API.get_data(dev)          # ser.read(in_waiting), blockiert nicht
+                buf = PPK2_API.get_data(dev)          # ser.read(in_waiting), does not block
                 if buf:
                     q.put((time.monotonic(), buf))
                 else:
                     time.sleep(FETCH_IDLE_S)
-        except BaseException as e:                    # noqa: BLE001 - poll() meldet ihn
+        except BaseException as e:                    # noqa: BLE001 - poll() reports it
             self._error = e
 
     def poll(self) -> list[Block]:
-        """Alles seit dem letzten Aufruf Gelesene, dekodiert; blockiert nicht.
+        """Everything read since the last call, decoded; does not block.
 
-        Ein Block je rohem Read. Ist der Fetch-Thread gestorben, kommen erst
-        die Daten, die er vorher noch gelesen hat; der naechste Aufruf ohne
-        neue Daten wirft MeterError. Ohne laufende Messung: [].
+        One block per raw read. If the fetch thread has died, the data it
+        read before still comes first; the next call without new data raises
+        MeterError. Without a running measurement: [].
         """
-        # Den Fehler VOR dem Leeren lesen: was der Thread vor dem Fehler
-        # gelesen hat, steckt dann sicher schon in der Queue.
+        # Read the error BEFORE draining: whatever the thread read before
+        # the error is then guaranteed to be in the queue already.
         err = self._error
         blocks: list[Block] = []
         while True:
@@ -226,13 +225,13 @@ class Ppk2Rig:
         return blocks
 
     def _decode(self, t_read: float, buf: bytes) -> Block | None:
-        """Einen Read dekodieren, nur ganze Samples.
+        """Decode one read, whole samples only.
 
-        get_samples(b'') erfindet ein Sample aus dem leeren Puffer, und ein Rest
-        unter 4 Bytes (mit dem gemerkten Rest der Bibliothek) ergibt ebenfalls
-        ein falsches Sample. Deshalb bekommt get_samples nur 4-Byte-ausgerichtete,
-        nicht-leere Puffer; ein angefangenes Sample wartet in _carry auf den
-        naechsten Read.
+        get_samples(b'') invents a sample from the empty buffer, and a
+        remainder under 4 bytes (with the library's remembered remainder)
+        also yields a bogus sample. Hence get_samples only gets 4-byte
+        aligned, non-empty buffers; a partial sample waits in _carry for the
+        next read.
         """
         data = self._carry + buf
         n = len(data) - len(data) % SAMPLE_BYTES
@@ -248,13 +247,13 @@ class Ppk2Rig:
                      t_read=t_read, n_total=self._n_total)
 
     def stop(self) -> None:
-        """Sampling anhalten. Noch nicht abgeholte Daten werden verworfen."""
+        """Stop sampling. Data not yet fetched is discarded."""
         self._stop_fetch()
         if self.dev is None:
             return
         PPK2_API.stop_measuring(self.dev)
-        # Nach AVERAGE_STOP koennen noch Bytes unterwegs sein; start() raeumt
-        # den Port vor der naechsten Messung ein zweites Mal leer.
+        # After AVERAGE_STOP bytes may still be in flight; start() flushes
+        # the port a second time before the next measurement.
         with contextlib.suppress(Exception):
             self.dev.ser.reset_input_buffer()
         self._reset_stream()
@@ -265,37 +264,37 @@ class Ppk2Rig:
             return
         self._quit.set()
         thread.join(JOIN_S)
-        if thread.is_alive():             # read() mit in_waiting blockiert nicht; nur zur Sicherheit
+        if thread.is_alive():             # read() with in_waiting does not block; just to be safe
             log.warning("PPK2 fetch thread did not end within %.0f s", JOIN_S)
         self._thread = None
 
     def _reset_stream(self) -> None:
-        """Queue, Ausrichtung, Zaehler und Fehler einer Messung verwerfen."""
+        """Discard a measurement's queue, alignment, counter and error."""
         self._q = queue.Queue()
         self._carry = b""
         self._n_total = 0
         self._error = None
-        # Der Dekoder der Bibliothek merkt sich ein angefangenes Sample; ein
-        # Rest aus der letzten Messung verschoebe jedes folgende Sample.
+        # The library's decoder remembers a partial sample; a remainder from
+        # the last measurement would shift every following sample.
         self.dev.remainder = {"sequence": b"", "len": 0}
 
     def collect(self, seconds: float,
                 grace_s: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
-        """Sammelt `seconds` Messzeit und liefert (strom_uA, digital_bits).
+        """Collects `seconds` of measurement time and returns (current_uA, digital_bits).
 
-        Setzt ein laufendes Sampling voraus (start()); fuer die Handwerkzeuge
-        smoke_ppk2.py und drift.py. rig-run benutzt poll().
+        Requires running sampling (start()); for the hand tools
+        smoke_ppk2.py and drift.py. rig-run uses poll().
 
-        Gezaehlt wird in Samples, nicht nach Wanduhr: Daten kommen in Reads
-        unterschiedlicher Groesse, ein Abbruch nach Wanduhr verloere
-        systematisch den noch nicht abgeholten Rest.
+        Counting is in samples, not by wall clock: data arrives in reads of
+        varying size, and stopping by wall clock would systematically lose
+        the not-yet-fetched remainder.
 
-        `grace_s` begrenzt die Wartezeit, falls das Geraet wirklich Samples
-        verliert; dann kommt eben ein kuerzeres Array zurueck, statt dass der
-        Aufruf haengt.
+        `grace_s` bounds the wait in case the device really loses samples;
+        then a shorter array is returned instead of the call hanging.
 
-        digital_bits ist ein uint8-Array; Bit n entspricht PPK2-Logic-Kanal Dn.
-        Beide Arrays sind gleich lang und aequidistant mit DT_S.
+        digital_bits is a uint8 array; bit n corresponds to PPK2 logic
+        channel Dn. Both arrays have the same length and are equidistant
+        with DT_S.
         """
         if self._thread is None:
             raise RuntimeError("collect() needs a running measurement: call start() first")
@@ -314,8 +313,8 @@ class Ppk2Rig:
                 time.sleep(0.002)
         if not cur:
             return np.zeros(0, dtype=float), np.zeros(0, dtype=np.uint8)
-        # Auf die angeforderte Fensterlaenge kuerzen: der letzte Block laeuft
-        # in der Regel darueber hinaus, und ein exaktes Fenster ist fuer die
-        # Integrale sauberer als ein zufaellig langes.
+        # Trim to the requested window length: the last block usually runs
+        # past it, and an exact window is cleaner for the integrals than a
+        # randomly long one.
         return (np.concatenate(cur)[:target].astype(float),
                 np.concatenate(bits)[:target])

@@ -1,21 +1,21 @@
-# hil-energy-rig -- Geraetezugriff fuer den rigd-Dienst.
+# hil-energy-rig -- device access for the rigd service.
 #
-# Installation (root; deploy/install.sh erledigt das):
+# Installation (root; deploy/install.sh does this):
 #   sudo groupadd -f rig
 #   sudo install -m 644 udev/70-hil-energy-rig.rules /etc/udev/rules.d/70-hil-energy-rig.rules
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
 #
-# Die 70 im Namen ist Pflicht, nicht Geschmack: udev sortiert die Regeldateien
-# ueber alle Verzeichnisse hinweg nach Basename, und ID_USB_INTERFACE_NUM wird
-# erst in /usr/lib/udev/rules.d/60-serial.rules gesetzt. Als 60-hil-energy-rig.rules
-# liefe diese Datei davor, die beiden ENV-Tests unten waeren leer und der
-# Messport des PPK2 bekaeme weder GROUP noch Symlink.
+# The 70 in the name is mandatory, not a matter of taste: udev sorts the rule files
+# across all directories by basename, and ID_USB_INTERFACE_NUM is only
+# set in /usr/lib/udev/rules.d/60-serial.rules. As 60-hil-energy-rig.rules
+# this file would run before it, the two ENV tests below would be empty and the
+# PPK2's measurement port would get neither GROUP nor symlink.
 #
-# GROUP="rig", MODE="0660": nur rigd und leo (Mitglieder von rig) erreichen die
-# Geraete. Kein TAG+="uaccess" -- das ist sitzungsgebunden und gilt fuer einen
-# Daemon nicht. Symlinks tragen die Seriennummer und die Interface-Nummer, damit
-# ein Blick in /dev sofort zeigt, welcher Knoten welche Funktion ist. Die
-# Software selbst sucht per VID/PID + Seriennummer, nie ueber diese Namen.
+# GROUP="rig", MODE="0660": only rigd and leo (members of rig) can reach the
+# devices. No TAG+="uaccess" -- that is session-bound and does not apply to a
+# daemon. Symlinks carry the serial number and the interface number, so that
+# a look into /dev shows at once which node has which function. The
+# software itself searches by VID/PID + serial number, never by these names.
 
 # --- Nordic Power Profiler Kit II -------------------------------------------
 SUBSYSTEM=="usb", ATTRS{idVendor}=="1915", ATTRS{idProduct}=="c00a", \
@@ -27,7 +27,7 @@ SUBSYSTEM=="tty", SUBSYSTEMS=="usb", ATTRS{idVendor}=="1915", ATTRS{idProduct}==
     ENV{ID_USB_INTERFACE_NUM}=="03", MODE="0660", GROUP="rig", \
     SYMLINK+="rig/ppk2-$attr{serial}-aux"
 
-# --- Raspberry Pi Debug Probe (CMSIS-DAP + UART-Bruecke) --------------------
+# --- Raspberry Pi Debug Probe (CMSIS-DAP + UART bridge) ---------------------
 SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000c", \
     MODE="0660", GROUP="rig"
 SUBSYSTEM=="tty", SUBSYSTEMS=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000c", \

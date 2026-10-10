@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.13)
 
-# DUT ist ein Pico 1 (RP2040). Fuer ein Pico 2 mit -DPICO_BOARD=pico2
-# konfigurieren; PICO_PLATFORM leitet die SDK daraus ab.
+# The DUT is a Pico 1 (RP2040). For a Pico 2 configure with -DPICO_BOARD=pico2;
+# the SDK derives PICO_PLATFORM from it.
 set(PICO_BOARD pico CACHE STRING "Board type")
 
 include(${PICO_SDK_PATH}/external/pico_sdk_import.cmake)
@@ -12,18 +12,18 @@ set(CMAKE_CXX_STANDARD 17)
 
 pico_sdk_init()
 
-# Protokollkern und Pico-Backend (rig_marker waehlt rig_hw_pico.c selbst,
-# sobald pico_stdlib existiert -- also erst nach pico_sdk_init()).
+# Protocol core and Pico backend (rig_marker selects rig_hw_pico.c itself
+# as soon as pico_stdlib exists -- i.e. only after pico_sdk_init()).
 add_subdirectory(rig_marker)
 
 add_executable(rig_selftest rig_selftest.c)
 
 target_link_libraries(rig_selftest pico_stdlib rig_marker)
 
-# Wir flashen die .elf per openocd/SWD -- kein UF2, kein picotool noetig.
-# stdio ueber USB waere hier ein Rig-Fehler: die USB-Buchse des Pico bleibt leer.
-# Rechentyp des Messpunkts: -DRIG_WORK_INT=1 baut die Integer-Variante.
-set(RIG_WORK_INT 0 CACHE STRING "1 = Integer-Arbeit statt Float")
+# We flash the .elf via openocd/SWD -- no UF2, no picotool needed.
+# stdio over USB would be a rig error here: the Pico's USB socket stays empty.
+# Arithmetic type of the measurement point: -DRIG_WORK_INT=1 builds the integer variant.
+set(RIG_WORK_INT 0 CACHE STRING "1 = integer work instead of float")
 target_compile_definitions(rig_selftest PRIVATE RIG_WORK_INT=${RIG_WORK_INT})
 
 pico_enable_stdio_usb(rig_selftest 0)

@@ -32,8 +32,8 @@ def test_probe_by_serial(bus):
 
 
 def test_probe_present_empty_serial_is_false(bus):
-    # Leerstring darf nicht "irgendeine Probe" heissen -- sonst meldet health()
-    # ein Rig mit unkonfigurierter Seriennummer als gesund.
+    # An empty string must not mean "any probe" -- otherwise health() reports
+    # a rig with an unconfigured serial number as healthy.
     assert not D.probe_present("")
 
 

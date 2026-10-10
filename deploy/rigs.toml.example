@@ -1,34 +1,34 @@
-# Rig-Registry dieser Workstation, neu aufgebaut ab 2026-09-15: vier Pico-Boards,
-# je Board eine Debug Probe und ein PPK2. Verdrahtung ueberall gleich:
-# 3V3 Pin 36 -> PPK2 VOUT + Logic-Port VCC, GP2..GP5 (Pins 4-7) -> D0..D3,
-# GP6..GP9 (Pins 9-12, Pin 8 ist GND) -> D4..D7, GND gemeinsam, USB-Buchse des
-# Pico leer. signal n der Firmware ist GPIO pin_d0 + n und liegt auf PPK2 Dn;
-# logic_map haelt die physische Zuordnung, meta.toml uebernimmt sie je Signal.
-# Seriennummern sind die echten Geraete; bei Abweichung bricht rig-run den Job ab.
+# Rig registry of this workstation, rebuilt from 2026-09-15: four Pico boards,
+# one Debug Probe and one PPK2 per board. Wiring is the same everywhere:
+# 3V3 pin 36 -> PPK2 VOUT + logic port VCC, GP2..GP5 (pins 4-7) -> D0..D3,
+# GP6..GP9 (pins 9-12, pin 8 is GND) -> D4..D7, common GND, the Pico's USB
+# socket empty. Firmware signal n is GPIO pin_d0 + n and is on PPK2 Dn;
+# logic_map holds the physical mapping, meta.toml records it per signal.
+# Serial numbers are the real devices; on a mismatch rig-run aborts the job.
 #
-# Namen in Anschlussreihenfolge: rig-a Pico (RP2040), rig-b Pico 2 (RP2350),
-# rig-c Pico W (RP2040), rig-d Pico 2 W (RP2350). Achtung beim Lesen alter
-# Ergebnisse: Jobs in done/ von vor dem 2026-09-15 mit rig_id "rig-a" stammen
-# vom Pico 2 (dut rp2350, Probe E664A836A367AF37, PPK2 E0BC5A859854);
-# meta.toml traegt dut und Seriennummern, danach richten.
+# Names in connection order: rig-a Pico (RP2040), rig-b Pico 2 (RP2350),
+# rig-c Pico W (RP2040), rig-d Pico 2 W (RP2350). Caution when reading old
+# results: jobs in done/ from before 2026-09-15 with rig_id "rig-a" come
+# from the Pico 2 (dut rp2350, probe E664A836A367AF37, PPK2 E0BC5A859854);
+# meta.toml contains dut and serial numbers, go by those.
 #
-# dut kennt nur "rp2040" und "rp2350" (flash.py TARGETS, session.py
-# EXPECTED_SYS_CLK_KHZ, rig_selftest-<dut>.elf). Die W-Boards tragen dieselbe
-# dut wie ihr Basis-Board; ein Job ohne rig_id im Manifest landet auf dem
-# ersten freien Rig mit passender dut, also je nach Auslastung auf dem W- oder
-# dem Basis-Board. Vergleichbare Messreihen pinnen rig_id.
+# dut knows only "rp2040" and "rp2350" (flash.py TARGETS, session.py
+# EXPECTED_SYS_CLK_KHZ, rig_selftest-<dut>.elf). The W boards have the same
+# dut as their base board; a job without rig_id in the manifest lands on the
+# first free rig with a matching dut, i.e. depending on load on the W or
+# the base board. Comparable measurement series pin rig_id.
 #
-# W-Boards blinken beim Boot nicht (LED am CYW43, der stromlos bleibt) --
-# Lebenszeichen ist die UART-boot-Zeile.
+# W boards do not blink at boot (LED on the CYW43, which stays unpowered) --
+# the sign of life is the UART boot line.
 #
-# Selbsttest (rigctl selftest <rig> --runs N): optional je Rig
-#   selftest_e_frame_uJ = [lo, hi]   Band fuer den Median von e_high_uJ des
-#                                    signal 7 (Last eines Frames) ueber die Laeufe
-#   selftest_spread_pct = x          Grenze der Streuung ueber die Laeufe
-#                                    (Default 0.5 %)
-# Beide werden erst nach Messung mit der aktuellen rig_selftest-Firmware
-# eingetragen. Die Baender der frueheren Firmware (selftest_e_step_uJ) gelten
-# nicht mehr; der alte Schluessel wird beim Laden abgelehnt.
+# Self-test (rigctl selftest <rig> --runs N): optional per rig
+#   selftest_e_frame_uJ = [lo, hi]   band for the median of e_high_uJ of
+#                                    signal 7 (load of one frame) over the runs
+#   selftest_spread_pct = x          limit of the spread over the runs
+#                                    (default 0.5 %)
+# Both are entered only after measuring with the current rig_selftest
+# firmware. The bands of the earlier firmware (selftest_e_step_uJ) no longer
+# apply; the old key is rejected on load.
 
 [rig-a]
 dut          = "rp2040"
