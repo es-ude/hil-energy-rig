@@ -33,6 +33,10 @@ TRACE_GLOBS = ("results/trace_*.npy", "results/trace_*.npz")
 #: Written by rig-run when the measurement starts (spec §5.4; t_mono, t_wall,
 #: max_duration_s). rigd reads only its mtime (watchdog stage 2): rig-run's t_mono
 #: is another process's clock. rig/run.py imports this, so both use one path.
+#: Internal, not a result: Spool.finish removes it, after rigd has reaped rig-run,
+#: so a marker file (or symlink) never reaches done/ or failed/. A directory in its
+#: place is left alone on purpose: rig-run never creates one, and deleting a tree
+#: someone else put there is worse than keeping it.
 MEASURING_MARKER = "results/.measuring"
 
 
@@ -234,6 +238,10 @@ class Spool:
             text = "\n".join(([error or "failed"] if not ok else []) + notes)
             with contextlib.suppress(OSError):
                 (src / ERROR_FILE).write_text(text + "\n")
+        # The watchdog marker is internal (MEASURING_MARKER); rig-run has exited.
+        # unlink never follows a symlink; a directory stays (IsADirectoryError).
+        with contextlib.suppress(OSError):
+            (src / MEASURING_MARKER).unlink(missing_ok=True)
         dst = (self.done if ok else self.failed) / job_id
         try:
             os.rename(src, dst)

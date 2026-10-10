@@ -292,7 +292,8 @@ killed when its time budget runs out.
    within timeout_s=…"), the UART log is kept.
 5. **Measure:** the start event is mapped to a sample index (time base below);
    samples before it are discarded, from it on the span streams to the trace
-   files. `results/.measuring` and a provisional `meta.toml` are written. The
+   files. `results/.measuring` (rigd's watchdog marker; rigd removes it when the
+   job leaves `running/`) and a provisional `meta.toml` are written. The
    span ends at the earliest of: `!rig,end`; the sample count reaching
    `max_duration_s · 100 kS/s` (sample-exact — counting samples, never
    wall-clock time); a wall-clock backstop `max_duration_s + 2 s`

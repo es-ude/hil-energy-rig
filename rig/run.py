@@ -284,8 +284,9 @@ class Job:
 
     def _mark_measuring(self) -> None:
         """Provisional meta first, then the marker rigd's watchdog keys on
-        (§5.4). The marker stays after the job: removing it during analysis
-        would put rigd back on the pre-measurement deadline."""
+        (§5.4). rig-run never removes it: until rigd has reaped this process,
+        a missing marker would put rigd back on the pre-measurement deadline.
+        Spool.finish removes it when the job leaves running/."""
         self._marked = True
         self._write_meta(provisional=True)
         t = self.session.t_start
