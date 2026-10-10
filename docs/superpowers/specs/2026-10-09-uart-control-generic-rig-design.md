@@ -575,9 +575,9 @@ and WIRING.md mapping table, registry `logic_map`, meta `signals.*.ppk2/gpio`).
 A test greps `git ls-files` names and contents case-insensitively for
 `odt|ondevicetraining|INTERFACE-419|train_steps` and fails on anything outside this list:
 
-- GitHub repository `es-ude/odt-energy-rig`: `deploy/install.sh` `REPO=`, `client/README.md`
-  clone URL (and the `origin` of existing checkouts, used by `rig-version-check`). Renaming the
-  repository requires an explicit order; GitHub redirects after a rename.
+- GitHub repository: renamed to `es-ude/hil-energy-rig` on 2026-10-10 (explicit order);
+  `REPO=` and the client clone URL use the new name, GitHub redirects the old one, and
+  `install.sh` resets the `origin` of existing checkouts to `REPO` on every run.
 - Migration code naming the old paths: `deploy/install.sh` (stage-2 migration and bootstrap),
   `client/rig-remote` (old-env-file message, doctor check), `deploy/INSTALL.md` (migration
   section), this spec and its plan (§11.3 table only).

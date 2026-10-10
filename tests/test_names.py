@@ -2,8 +2,8 @@
 name or the training project in tracked file names or contents outside the
 allowlist, and no training phase identifiers left in rig/ and firmware/.
 
-A new hit is fixed in the file. Only migration code, its tests and the
-GitHub repository reference may be added here, each with its reason."""
+A new hit is fixed in the file. Only migration code and its tests may be
+added here, each with its reason."""
 import pathlib
 import re
 import subprocess
@@ -15,13 +15,10 @@ NAME_RE = re.compile(r"odt|ondevicetraining|INTERFACE-419|train_steps", re.IGNOR
 
 ALLOWLIST: dict[str, str] = {
     "deploy/install.sh":
-        "GitHub repository es-ude/odt-energy-rig (REPO=); one-time migration from "
-        "/opt/odt-energy-rig and /etc/odt-rig (bootstrap gate, stage 2)",
-    "tests/test_install.py":
-        "asserts REPO= (GitHub repository es-ude/odt-energy-rig, not renamed)",
+        "one-time migration from /opt/odt-energy-rig and /etc/odt-rig "
+        "(bootstrap gate, stage 2)",
     "client/README.md":
-        "clone URL of the GitHub repository es-ude/odt-energy-rig; hint for the "
-        "old env file ~/.config/odt-rig/rig.env (migration)",
+        "hint for the old env file ~/.config/odt-rig/rig.env (migration)",
     "client/rig-remote":
         "old env file message (~/.config/odt-rig) and the doctor check against "
         "the old install path (migration)",

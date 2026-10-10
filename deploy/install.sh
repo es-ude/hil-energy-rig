@@ -15,7 +15,7 @@ set -euo pipefail
 DEST=/opt/hil-energy-rig
 CONF=/etc/hil-energy-rig
 REGISTRY=/srv/rig/registry/rigs.toml
-REPO=git@github.com:es-ude/odt-energy-rig.git
+REPO=git@github.com:es-ude/hil-energy-rig.git
 # Names of installs before v0.5.0, used only by the bootstrap gate and the
 # one-time migration below (spec §11.3). The old checkout is left in place.
 OLD_DEST=/opt/odt-energy-rig
@@ -178,7 +178,7 @@ RELOGIN=$([ "$(id -nG "$ADMIN")" = "$GROUPS_BEFORE" ] && echo no || echo yes)
 
 step "spool layout under /srv/rig"
 mkdir -p /srv/rig/registry /srv/rig/logs /srv/rig/spool/staging
-for d in queue running done failed; do
+for d in queue running "done" failed; do   # quoted: shellcheck >= 0.11 reads a bare done as the keyword (SC1010)
     install -d -m 2770 -o root -g rigusers /srv/rig/spool/$d
 done
 chmod 755 /srv/rig /srv/rig/spool /srv/rig/spool/staging
