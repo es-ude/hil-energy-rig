@@ -85,7 +85,8 @@ def parse_manifest(text: str) -> Manifest:
     max_d = _need(ms, "measurement", "max_duration_s")
     # bool is an int subclass; nan and inf fail the range test
     if not isinstance(max_d, (int, float)) or isinstance(max_d, bool) or not 0 < max_d <= MAX_DURATION_S:
-        raise ManifestError(f"[measurement] max_duration_s must be a number in (0, {MAX_DURATION_S}]")
+        raise ManifestError(f"[measurement] max_duration_s must be a number in "
+                            f"[{MIN_DURATION_S:g}, {MAX_DURATION_S}]")
     if max_d < MIN_DURATION_S:
         raise ManifestError(f"[measurement] max_duration_s must be at least one sample period "
                             f"({MIN_DURATION_S:g} s at 100 kS/s): {max_d:g}")

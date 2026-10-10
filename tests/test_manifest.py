@@ -89,7 +89,7 @@ def test_toml_syntax_error():
 @pytest.mark.parametrize("value", ["0", "-1", "0.0", "14400.5", "14401", "nan", "inf",
                                    '"120"', "true"])
 def test_max_duration_bounds_and_type(value):
-    with pytest.raises(ManifestError, match=r"max_duration_s must be a number in \(0, 14400\]"):
+    with pytest.raises(ManifestError, match=r"max_duration_s must be a number in \[1e-05, 14400\]"):
         parse_manifest(_set("max_duration_s", f"max_duration_s = {value}"))
 
 

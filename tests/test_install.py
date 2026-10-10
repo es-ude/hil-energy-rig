@@ -113,6 +113,7 @@ def test_script_order_gate_migrations_config_check_restart():
         'step "config (existing',
         '"$UV" sync --no-dev',
         'REGISTRY_FILE=$(registry_file "" "$DEST/.venv/bin/python")',   # the registry rigd.toml names
+        'seed_registry "$REGISTRY_FILE"\n',            # the file rigd.toml names, not the default path
         'migrate_registry "$REGISTRY_FILE" "$DEST/.venv/bin/python" || {',   # needs the new venv; stops on failure
         'load_registry(load_config().registry)',      # the config check with the new venv
         'step "selftest firmware"',
@@ -504,6 +505,31 @@ def test_migration_treats_the_configured_registry(tmp_path):
     assert commented(OLD_REGISTRY, custom.read_text())
     assert default.read_text() == OLD_REGISTRY                       # not the one rigd loads
     assert sorted(q.name for q in default.parent.iterdir()) == ["rigs.toml"]
+
+
+SEED = 'install() { printf "install %s\\n" "$*"; }; SRC=/src; seed_registry "$1"'
+
+
+def test_seed_registry_installs_the_example_at_the_given_file(tmp_path):
+    f = tmp_path / "elsewhere" / "rigs.toml"
+    r = lib(SEED, str(f))                          # `install` is stubbed: no root needed
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == f"install -D -m 644 -o root /src/deploy/rigs.toml.example {f}\n"
+
+
+def test_seed_registry_leaves_an_existing_file_alone(tmp_path):
+    f = tmp_path / "rigs.toml"
+    f.write_text("keep")
+    r = lib(SEED, str(f))
+    assert r.returncode == 0 and r.stdout == "" and f.read_text() == "keep"
+
+
+def test_installer_seeds_only_the_configured_registry():
+    """The config step no longer seeds the default path; seeding follows the
+    resolution of the file rigd.toml names, after the venv exists."""
+    text = INSTALL.read_text()
+    assert text.count("rigs.toml.example") == 1           # seed_registry only
+    assert '"$REGISTRY"' not in text.split('step "config (existing')[1].split('step "venv')[0]
 
 
 def test_installer_names_the_migrated_file_on_failure():

@@ -184,6 +184,24 @@ class DropMeasuredSpec(UartProxy):
         return out
 
 
+class LateMeasuredSpec(UartProxy):
+    """Boot mode: the spec line of the measured (second) boot is stamped
+    SHIFT_S late, i.e. just past t_on + BOOT_BANNER_S (0.5 s in the tests)."""
+    SHIFT_S = 0.6
+    boots = 0
+
+    def poll(self):
+        out = []
+        for l in self._inner.poll():
+            text = clean(l.text)
+            if text.startswith("boot,"):
+                self.boots += 1
+            if self.boots >= 2 and text.startswith("spec,"):
+                l = dataclasses.replace(l, t_mono=l.t_mono + self.SHIFT_S)
+            out.append(l)
+        return out
+
+
 class StopBeforeEnd(MeterProxy):
     """No meter data from MARGIN samples before the firmware's end record on
     (the fake's ground truth): the end cut can never be mapped by a read."""
@@ -526,6 +544,22 @@ def test_boot_mode_banner_bound_holds_after_a_short_span(job, tmp_path, monkeypa
     assert "BOOT_BANNER_S" in m["error"]
     cur, _, notes = open_trace(job / "results")
     assert len(cur) == 5_000 and notes == [] and powered_off(tmp_path)
+
+
+@pytest.mark.parametrize("max_duration_s,end_reason", [(10, "error"), (0.05, "max_duration")])
+def test_boot_mode_measured_spec_stamped_past_the_bound_fails(job, tmp_path, monkeypatch,
+                                                             max_duration_s, end_reason):
+    """§5.2: a measured spec stamped just past t_on + BOOT_BANNER_S is not a
+    valid banner, (a) while measuring (the long span is still running, the bound check
+    in _measuring fires) and (b) in the tail after a short span."""
+    monkeypatch.setattr(RUN, "BOOT_BANNER_S", 0.5)
+    write_manifest(job, max_duration_s=max_duration_s, start="boot")
+    with pytest.raises(RUN.RunError, match=r"BOOT_BANNER_S=0.5 s after power-on"):
+        run(job, Wrap(uart=LateMeasuredSpec))
+    m = meta(job)
+    assert m["job_status"] == "error" and "BOOT_BANNER_S" in m["error"]
+    assert m["end_reason"] == end_reason       # (a) aborted mid-span, (b) the span's own
+    assert powered_off(tmp_path)
 
 
 def test_boot_mode_early_end_without_banner_fails(job, tmp_path, monkeypatch):

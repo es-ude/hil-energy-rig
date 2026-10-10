@@ -337,6 +337,10 @@ der Versatz am Ende gilt zum Zeitpunkt des Endschnitts),
 Wanduhr-Notbremse (`max_duration_s + 2 s`) beendet wurde
 (`ended_by_wall_clock = true`: der Sample-Strom hat Samples verloren). Luecken
 unter einigen Millisekunden sind so nicht aufloesbar.
+Der Versatz am Ende ist das untere Minimum ueber `±SYNC_WINDOW_S` (2 s) um den
+Endschnitt: ein Sample-Verlust in etwa dem letzten Fenster vor dem Endschnitt
+(und bei der Wanduhr-Notbremse) wird dadurch unterschaetzt, `stream_gap_ms` ist
+dort nur eine untere Schranke.
 
 ## 7. DWT-Zyklenzaehler
 

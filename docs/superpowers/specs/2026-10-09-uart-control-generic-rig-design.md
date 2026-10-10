@@ -350,7 +350,9 @@ rebuilt from the received sample count (that lies early by the lost duration, wh
 envelope still sees the reads before the loss; amended 2026-10-10); `rigctl check` fails on
 `|stream_gap_ms| > max(20 ms, 100 ppm · duration)` (a large negative value is no less suspect)
 and on `ended_by_wall_clock = true`. This cannot resolve gaps below a few ms; the
-statement is documented.
+statement is documented. The ±`SYNC_WINDOW_S` (2 s) lower envelope can also underreport a loss
+within roughly the last window before the end cut (and at the wall-clock backstop), because
+reads before the loss keep the minimum low: `stream_gap_ms` is a lower bound there.
 
 ## 7. Device interfaces (`rig/backends.py`)
 

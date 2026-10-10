@@ -101,6 +101,12 @@ except Exception as e:
     printf '%s\n' "$1$path"
 }
 
+# seed_registry FILE: the example registry as FILE, unless FILE exists. FILE
+# is what registry_file printed, so it can be outside /srv/rig/registry.
+seed_registry() {
+    [ -e "$1" ] || install -D -m 644 -o root "$SRC/deploy/rigs.toml.example" "$1"
+}
+
 # migrate_registry FILE PYTHON: v0.5.0 rejects selftest_e_step_uJ (the
 # selftest measures frames now, spec §9), and rigd does not start with it in
 # the registry. deploy/migrate_registry.py comments those statements out,
@@ -182,7 +188,6 @@ chown rigd:rigd /srv/rig/logs
 install -d -m 0700 -o "$ADMIN" -g "$(id -gn "$ADMIN")" /srv/rig/spool/staging/"$ADMIN"
 
 step "config (existing files are left alone)"
-[ -e "$REGISTRY" ] || install -m 644 -o root "$SRC/deploy/rigs.toml.example" "$REGISTRY"
 mkdir -p "$CONF"
 [ -e "$CONF/rigd.toml" ] || install -m 644 "$SRC/deploy/rigd.toml.example" "$CONF/rigd.toml"
 
@@ -200,15 +205,17 @@ esac
 (cd "$DEST" && "$UV" sync --no-dev)
 chmod -R a+rX "$DEST" "$UV_PYTHON_INSTALL_DIR"   # rigd runs the venv as user rigd
 
-step "registry migration (selftest_e_step_uJ)"
+step "registry (seed, migration of selftest_e_step_uJ)"
 # Needs the venv above, so it runs here and not with migrate_old_config. The
-# file is the one rigd.toml names, which the config check below loads. On
+# file is the one rigd.toml names, which the config check below loads; a
+# missing one is seeded with the example first. On
 # failure the registry is unchanged and the units are not swapped: the old
 # rigd (if any) keeps running.
 REGISTRY_FILE=$(registry_file "" "$DEST/.venv/bin/python") || {
     echo "fix $CONF/rigd.toml, then rerun: sudo rig-install $REF" >&2
     exit 1
 }
+seed_registry "$REGISTRY_FILE"
 migrate_registry "$REGISTRY_FILE" "$DEST/.venv/bin/python" || {
     echo "fix $REGISTRY_FILE by hand (comment out selftest_e_step_uJ), then rerun: sudo rig-install $REF" >&2
     exit 1
