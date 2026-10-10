@@ -79,6 +79,16 @@ def no_start_message(manifest: Manifest) -> str:
             f"(no valid {CONTROL_START} from the firmware; see uart.csv)")
 
 
+def max_samples(seconds: float) -> int:
+    """floor(seconds * SAMPLE_RATE_HZ) as the submitter wrote the decimal: round() yields that
+    count m or m+1; fl(m/R) <= x so m is never decremented (a representable duration loses no
+    sample), and fl((m+1)/R) > x strictly, so m+1 is always decremented."""
+    n = round(seconds * SAMPLE_RATE_HZ)
+    if n / SAMPLE_RATE_HZ > seconds:
+        n -= 1
+    return n
+
+
 class Session:
     def __init__(self, manifest: Manifest, entry: RigEntry, uart_csv: UartCsv,
                  log: logging.Logger, new_writer: Callable[[], TraceWriter], *,
@@ -89,9 +99,7 @@ class Session:
         self.deadline = deadline        # monotonic t0 + timeout_s: last stamp a start / t_on may carry
         self.mode = manifest.start
         self.boot_banner_s = boot_banner_s
-        # floor: the span never exceeds max_duration_s; round(.., 6) first so
-        # float error (0.7 * 1e5 = 70000.00000000001) cannot cost a sample
-        self.n_max = math.floor(round(manifest.max_duration_s * SAMPLE_RATE_HZ, 6))
+        self.n_max = max_samples(manifest.max_duration_s)
         self.est = OffsetEstimator(DT_S, sync_window_s)
         self._pre_start_n = round(pre_start_s * SAMPLE_RATE_HZ)
         self._wall = (time.time() - time.monotonic()) if wall_minus_mono is None else wall_minus_mono

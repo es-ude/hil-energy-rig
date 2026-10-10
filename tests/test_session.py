@@ -16,8 +16,8 @@ from rig.registry import RigEntry
 from rig.results import UartCsv, iso_ms
 from rig.session import (BOOT_BANNER_S, DONE, DRAIN, MAX_EVENTS_IN_META, MAX_WARNINGS_IN_META,
                          MEASURING, WAIT, WARN_LOG_EVERY, WARN_LOG_FIRST, RunError, Session,
-                         check_spec)
-from rig.signals import DT_S
+                         check_spec, max_samples)
+from rig.signals import DT_S, SAMPLE_RATE_HZ
 from rig.sync import tx_time_s
 from rig.trace import TraceWriter, open_trace
 from rig.uart import CONTROL_END, CONTROL_START, FirmwareSpec, UartLine
@@ -259,9 +259,18 @@ def test_stream_gap_at_the_wall_clock_backstop_uses_the_latest_read(tmp_path):
 
 
 @pytest.mark.parametrize("seconds,n", [(0.000016, 1), (0.00001, 1), (0.7, 70_000),
-                                       (120, 12_000_000), (14400, 1_440_000_000)])
+                                       (120, 12_000_000), (14400, 1_440_000_000),
+                                       (0.000019999999, 1), (0.00002999999999, 2),
+                                       (math.nextafter(0.7, 0), 69_999),
+                                       (math.nextafter(14400.0, 0), 1_439_999_999)])
 def test_n_max_never_exceeds_max_duration(tmp_path, seconds, n):
     assert make(tmp_path, max_duration_s=seconds).n_max == n
+
+
+def test_max_samples_is_exact_around_whole_sample_counts():
+    for k in range(2, 2000):
+        x = k / SAMPLE_RATE_HZ
+        assert max_samples(x) == k and max_samples(math.nextafter(x, 0)) == k - 1
 
 
 def test_boot_mode_cut_lands_on_t_on(tmp_path):

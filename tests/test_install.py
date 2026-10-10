@@ -494,6 +494,12 @@ def test_registry_file_fails_on_a_broken_rigd_toml(tmp_path):
     assert r.stdout == "failed with 1\n" and "missing registry" in r.stderr
 
 
+def test_registry_file_fails_on_a_relative_registry(tmp_path):
+    write_rigd_toml(tmp_path, "registry/rigs.toml")
+    r = lib('registry_file "$1" "$2" || echo "failed with $?"', str(tmp_path), sys.executable)
+    assert r.stdout == "failed with 1\n" and "absolute" in r.stderr
+
+
 def test_migration_treats_the_configured_registry(tmp_path):
     custom = tmp_path / "srv" / "other" / "rigs.toml"
     default = tmp_path / var("REGISTRY").lstrip("/")

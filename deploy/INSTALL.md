@@ -193,7 +193,7 @@ Then `sudo rig-install` (the existing symlink still points into
 - Registry migration (stage 2, after the new venv is built and before the
   units are swapped): `deploy/migrate_registry.py` turns every
   `selftest_e_step_uJ` assignment in the registry rigd loads (the file
-  `registry = ...` in `/etc/hil-energy-rig/rigd.toml` names, by default
+  `registry = ...` in `/etc/hil-energy-rig/rigd.toml` names, an absolute path; by default
   `/srv/rig/registry/rigs.toml`) into a
   comment with the prefix `# removed in v0.5.0, recalibrate: `, so the old
   numbers stay readable; everything else in the file, comments and layout

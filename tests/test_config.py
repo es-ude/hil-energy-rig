@@ -33,6 +33,20 @@ def test_missing_spool():
         parse_config('registry = "x"\nlog = "y"\n')
 
 
+@pytest.mark.parametrize("key,value", [("spool", "spool"), ("registry", "registry/rigs.toml"),
+                                       ("log", "logs/rigd.log"), ("spool", "~/x")])
+def test_relative_path_is_rejected(key, value):
+    text = TEXT.replace(next(l for l in TEXT.splitlines() if l.startswith(key + " ")),
+                        f'{key} = "{value}"')
+    with pytest.raises(ConfigError, match="absolute"):
+        parse_config(text)
+
+
+def test_non_string_path_is_a_config_error():
+    with pytest.raises(ConfigError, match="absolute"):
+        parse_config(TEXT.replace('spool = "/srv/rig/spool"', "spool = 5"))
+
+
 def test_load_from_env(tmp_path, monkeypatch):
     p = tmp_path / "rigd.toml"
     p.write_text(TEXT)
