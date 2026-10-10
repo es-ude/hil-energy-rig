@@ -112,7 +112,8 @@ def test_script_order_gate_migrations_config_check_restart():
         'migrate_old_config ""',
         'step "config (existing',
         '"$UV" sync --no-dev',
-        'migrate_registry "" "$DEST/.venv/bin/python" || {',   # needs the new venv; stops on failure
+        'REGISTRY_FILE=$(registry_file "" "$DEST/.venv/bin/python")',   # the registry rigd.toml names
+        'migrate_registry "$REGISTRY_FILE" "$DEST/.venv/bin/python" || {',   # needs the new venv; stops on failure
         'load_registry(load_config().registry)',      # the config check with the new venv
         'step "selftest firmware"',
         # old udev rules go only once the new rule is in place, before the reload:
@@ -306,9 +307,13 @@ def registry(tmp_path):
     return p
 
 
+# install.sh resolves the registry file, then migrates it, both with "$DEST/.venv/bin/python";
+# the test venv's interpreter stands in for it.
+RESOLVE_AND_MIGRATE = 'f=$(registry_file "$1" "$2") && migrate_registry "$f" "$2"'
+
+
 def migrate_reg(root: pathlib.Path) -> subprocess.CompletedProcess:
-    # install.sh passes "$DEST/.venv/bin/python"; the test venv's interpreter stands in for it.
-    r = lib('migrate_registry "$1" "$2"', str(root), sys.executable)
+    r = lib(RESOLVE_AND_MIGRATE, str(root), sys.executable)
     assert r.returncode == 0, r.stderr
     return r
 
@@ -451,12 +456,60 @@ def test_failure_leaves_the_file_untouched(tmp_path, text, reason):
     p.parent.mkdir(parents=True)
     p.write_text(text)
     p.chmod(0o640)
-    r = lib('migrate_registry "$1" "$2" || { echo "stopped with $?"; exit 1; }; echo "went on"',
+    r = lib(RESOLVE_AND_MIGRATE + ' || { echo "stopped with $?"; exit 1; }; echo "went on"',
             str(tmp_path), sys.executable)
     assert r.returncode == 1 and r.stdout == "stopped with 1\n"   # install.sh stops here
     assert reason in r.stderr and f"{p} is unchanged" in r.stderr
     assert p.read_text() == text and p.stat().st_mode & 0o777 == 0o640
     assert [q.name for q in p.parent.iterdir()] == ["rigs.toml"]   # no backup, no temp file
+
+
+def write_rigd_toml(root: pathlib.Path, registry: str | None) -> pathlib.Path:
+    conf = root / var("CONF").lstrip("/") / "rigd.toml"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text('spool = "/srv/rig/spool"\nlog = "/srv/rig/logs/rigd.log"\n'
+                    + (f'registry = "{registry}"\n' if registry else ""))
+    return conf
+
+
+def test_registry_file_is_the_one_rigd_toml_names(tmp_path):
+    """rigd.toml may set registry = ...; the config check loads that file, so
+    the migration must treat that one, not the default path."""
+    write_rigd_toml(tmp_path, "/srv/other/rigs.toml")
+    r = lib('registry_file "$1" "$2"', str(tmp_path), sys.executable)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == f"{tmp_path}/srv/other/rigs.toml\n"
+
+
+def test_registry_file_without_rigd_toml_is_the_default(tmp_path):
+    r = lib('registry_file "$1" "$2"', str(tmp_path), sys.executable)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == f"{tmp_path}{var('REGISTRY')}\n"
+
+
+def test_registry_file_fails_on_a_broken_rigd_toml(tmp_path):
+    write_rigd_toml(tmp_path, None)                         # registry missing
+    r = lib('registry_file "$1" "$2" || echo "failed with $?"', str(tmp_path), sys.executable)
+    assert r.stdout == "failed with 1\n" and "missing registry" in r.stderr
+
+
+def test_migration_treats_the_configured_registry(tmp_path):
+    custom = tmp_path / "srv" / "other" / "rigs.toml"
+    default = tmp_path / var("REGISTRY").lstrip("/")
+    for p in (custom, default):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(OLD_REGISTRY)
+    write_rigd_toml(tmp_path, "/srv/other/rigs.toml")
+    migrate_reg(tmp_path)
+    assert commented(OLD_REGISTRY, custom.read_text())
+    assert default.read_text() == OLD_REGISTRY                       # not the one rigd loads
+    assert sorted(q.name for q in default.parent.iterdir()) == ["rigs.toml"]
+
+
+def test_installer_names_the_migrated_file_on_failure():
+    text = INSTALL.read_text()
+    assert 'echo "fix $REGISTRY_FILE by hand (comment out selftest_e_step_uJ)' in text
+    assert re.search(r"""^\s+path=\$\(RIG_CONFIG=\$conf "\$2" -P -c '""", text, re.M)
 
 
 # --- the files the installer deploys ------------------------------------------------

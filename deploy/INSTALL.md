@@ -192,14 +192,16 @@ Then `sudo rig-install` (the existing symlink still points into
   here.
 - Registry migration (stage 2, after the new venv is built and before the
   units are swapped): `deploy/migrate_registry.py` turns every
-  `selftest_e_step_uJ` assignment in `/srv/rig/registry/rigs.toml` into a
+  `selftest_e_step_uJ` assignment in the registry rigd loads (the file
+  `registry = ...` in `/etc/hil-energy-rig/rigd.toml` names, by default
+  `/srv/rig/registry/rigs.toml`) into a
   comment with the prefix `# removed in v0.5.0, recalibrate: `, so the old
   numbers stay readable; everything else in the file, comments and layout
   included, stays as it was. The original is kept as
   `rigs.toml.bak-<date>` next to it. The result must parse to the old
   registry minus that key, or nothing is written: the install then stops with
-  "fix /srv/rig/registry/rigs.toml by hand (comment out selftest_e_step_uJ),
-  then rerun: sudo rig-install <ref>", and the old rigd keeps running with its
+  "fix <that file> by hand (comment out selftest_e_step_uJ), then rerun:
+  sudo rig-install <ref>", and the old rigd keeps running with its
   udev rules (those are removed only in the udev step below). A rerun finds
   nothing left to migrate.
 - Old files are removed only once their replacements are installed: the old

@@ -79,19 +79,40 @@ remove_old_files() {
     done
 }
 
-# migrate_registry ROOT PYTHON: v0.5.0 rejects selftest_e_step_uJ (the
+# registry_file ROOT PYTHON: print the registry rigd loads -- the file
+# $CONF/rigd.toml names (registry = ...), resolved by the new code exactly as
+# the config check below loads it; $REGISTRY only while no rigd.toml exists.
+# The path is printed with ROOT in front (ROOT as in migrate_old_config).
+# Fails, with the reason on stderr, when rigd.toml does not load. PYTHON is
+# the new venv's interpreter; -P keeps the cwd off sys.path.
+registry_file() {
+    local conf=$1$CONF/rigd.toml path
+    if [ ! -e "$conf" ]; then
+        printf '%s\n' "$1$REGISTRY"
+        return 0
+    fi
+    path=$(RIG_CONFIG=$conf "$2" -P -c '
+import sys
+from rig.config import load_config
+try:
+    print(load_config().registry)
+except Exception as e:
+    sys.exit(f"registry path: {e}")') || return 1
+    printf '%s\n' "$1$path"
+}
+
+# migrate_registry FILE PYTHON: v0.5.0 rejects selftest_e_step_uJ (the
 # selftest measures frames now, spec §9), and rigd does not start with it in
 # the registry. deploy/migrate_registry.py comments those statements out,
 # multi-line arrays included, keeps the old numbers readable for the
 # recalibration and the old file as rigs.toml.bak-<date>. It writes nothing
 # unless the result parses to the old registry minus that key, and it is
-# idempotent. PYTHON is the new venv's interpreter (stdlib is enough, -I keeps
-# the environment out). Returns the script's status: 1 = file unchanged.
-# ROOT as in migrate_old_config.
+# idempotent. FILE comes from registry_file; PYTHON is the new venv's
+# interpreter (stdlib is enough, -I keeps the environment out). Returns the
+# script's status: 1 = file unchanged.
 migrate_registry() {
-    local f=$1$REGISTRY
-    [ -f "$f" ] || return 0
-    "$2" -I "$HERE/migrate_registry.py" "$f"
+    [ -f "$1" ] || return 0
+    "$2" -I "$HERE/migrate_registry.py" "$1"
 }
 
 # tests/test_install.py sources this file for the functions above.
@@ -180,11 +201,16 @@ esac
 chmod -R a+rX "$DEST" "$UV_PYTHON_INSTALL_DIR"   # rigd runs the venv as user rigd
 
 step "registry migration (selftest_e_step_uJ)"
-# Needs the venv above, so it runs here and not with migrate_old_config. On
+# Needs the venv above, so it runs here and not with migrate_old_config. The
+# file is the one rigd.toml names, which the config check below loads. On
 # failure the registry is unchanged and the units are not swapped: the old
 # rigd (if any) keeps running.
-migrate_registry "" "$DEST/.venv/bin/python" || {
-    echo "fix $REGISTRY by hand (comment out selftest_e_step_uJ), then rerun: sudo rig-install $REF" >&2
+REGISTRY_FILE=$(registry_file "" "$DEST/.venv/bin/python") || {
+    echo "fix $CONF/rigd.toml, then rerun: sudo rig-install $REF" >&2
+    exit 1
+}
+migrate_registry "$REGISTRY_FILE" "$DEST/.venv/bin/python" || {
+    echo "fix $REGISTRY_FILE by hand (comment out selftest_e_step_uJ), then rerun: sudo rig-install $REF" >&2
     exit 1
 }
 

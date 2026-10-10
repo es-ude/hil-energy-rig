@@ -549,7 +549,9 @@ and WIRING.md mapping table, registry `logic_map`, meta `signals.*.ppk2/gpio`).
   that hands over from `/opt/odt-energy-rig` therefore lands in the new script's stage 1, which
   clones into `/opt/hil-energy-rig`, checks out the same ref and re-execs from there. Tested.
   The 0.5.0 bump auto-tags (release.yml), so `sudo rig-install` is the upgrade trigger.
-- **Registry migration:** `selftest_e_step_uJ` lines in the live `rigs.toml` are commented out by a
+- **Registry migration:** `selftest_e_step_uJ` lines in the live `rigs.toml` — the file
+  `rigd.toml`'s `registry` names, resolved with the new venv as the config check loads it
+  (the default path only while no `rigd.toml` exists; amended 2026-10-10) — are commented out by a
   TOML-aware Python step (brackets in comments/strings handled); the result must parse and
   equal the old registry minus that key, else the install aborts before restarting rigd; the
   file is replaced atomically with a dated backup.
