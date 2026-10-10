@@ -1,6 +1,6 @@
 [project]
 name = "hil-energy-rig"
-version = "0.5.0"
+version = "0.5.1"
 description = "Host-side spooler and executor for a hardware-in-the-loop energy and latency rig"
 readme = "README.md"
 requires-python = ">=3.13"
