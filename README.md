@@ -13,29 +13,32 @@ is NOT included here.
 
 ## Contents
 
+0. [Repository layout](#repository-layout) -- where to find what
+
 **Part A -- For users (who measure)**
 
 1. [What the rig measures](#what-the-rig-measures)
 2. [The rigs](#the-rigs)
-3. [Connecting firmware: rig_marker](#connecting-firmware-rig_marker)
-4. [Submitting a job](#submitting-a-job)
-5. [Job lifecycle](#job-lifecycle)
-6. [Results and checks](#results-and-checks)
-7. [Rules for reliable measurements](#rules-for-reliable-measurements)
+3. [Installing the client](#installing-the-client)
+4. [Connecting firmware: rig_marker](#connecting-firmware-rig_marker)
+5. [Submitting a job](#submitting-a-job)
+6. [Job lifecycle](#job-lifecycle)
+7. [Results and checks](#results-and-checks)
+8. [Rules for reliable measurements](#rules-for-reliable-measurements)
 
 **Part B -- Measurement results of the rig (what users should know)**
 
-8. [Accuracy and spread (v0.5.0, 2026-10-10)](#accuracy-and-spread-v050-2026-10-10)
-9. [Differences between the boards](#differences-between-the-boards)
-10. [Findings from commissioning (2026-09)](#findings-from-commissioning-2026-09)
+9. [Accuracy and spread (v0.5.0, 2026-10-10)](#accuracy-and-spread-v050-2026-10-10)
+10. [Differences between the boards](#differences-between-the-boards)
+11. [Findings from commissioning (2026-09)](#findings-from-commissioning-2026-09)
 
 **Part C -- For server admins**
 
-11. [Installation, upgrade, versions](#installation-upgrade-versions)
-12. [Registry and selftest](#registry-and-selftest)
-13. [Operations: storage, notifications, clock](#operations-storage-notifications-clock)
-14. [Toolchain on this host](#toolchain-on-this-host)
-15. [Development: scripts, tests, firmware, release](#development-scripts-tests-firmware-release)
+12. [Installation, upgrade, versions](#installation-upgrade-versions)
+13. [Registry and selftest](#registry-and-selftest)
+14. [Operations: storage, notifications, clock](#operations-storage-notifications-clock)
+15. [Toolchain on this host](#toolchain-on-this-host)
+16. [Development: scripts, tests, firmware, release](#development-scripts-tests-firmware-release)
 
 Further documents:
 
@@ -47,6 +50,58 @@ Further documents:
 | `deploy/INSTALL.md` | Admins | Installation, upgrade, notifications, selftest |
 | `docs/DESIGN.md` | Developers | Structure of spooler, executor and spool |
 | `examples/README.md` | Users, admins | Benchmark template `bench_crc32` with measured results; test firmwares for cancellation, long spans and start timeout |
+
+## Repository layout
+
+Which part you need depends on who you are:
+
+* **You measure firmware:** `client/` (submit from your machine),
+  `firmware/rig_marker/` (link it into your firmware), `examples/` (a
+  benchmark to copy), `INTERFACE.md` (the contract). You never need to read
+  `rig/`.
+* **You run the workstation:** `deploy/`, `udev/`, `WIRING.md`, Part C below.
+* **You change the host software:** `rig/`, `tests/`, `docs/DESIGN.md`.
+
+```
+client/            rig-remote: bash client for submitters (ssh + rsync only)
+firmware/
+  rig_marker/      C library the DUT firmware links: signals, !rig,start/!rig,end
+  rig_selftest.c   reference firmware for `rigctl selftest`
+examples/          bench_crc32 benchmark template, test firmwares, prebuilt .elf in bin/
+rig/               the host software (Python package, map below)
+tests/             pytest suite; runs without hardware (fake backend)
+deploy/            installer, systemd units, notify hooks, config templates
+udev/              device permissions for the PPK2 and the Debug Probe
+docs/              DESIGN.md (architecture); superpowers/ holds specs and plans
+smoke_ppk2.py, flash.py, uart_collect.py, drift.py
+                   hand tools for commissioning a rig (WIRING.md §7)
+logs/              output of the hand tools
+```
+
+### The host software: `rig/`
+
+Four programs (entry points in `pyproject.toml`) sit on shared modules. A job
+travels left to right through them:
+
+    rigctl submit ──> spool queue/ ──> rigd claims ──> rig-run measures ──> done/ | failed/
+       ctl.py           spool.py        daemon.py          run.py               check.py
+
+| Layer | Modules | What they do |
+|---|---|---|
+| Programs | `ctl.py` (`rigctl`), `daemon.py` (`rigd`), `run.py` (`rig-run`), `analyze.py` (`rig-analyze`) | CLI, queue daemon, executor of one job, re-analysis of a stored trace |
+| Queue and config | `spool.py`, `manifest.py`, `registry.py`, `config.py`, `notify.py`, `version.py` | Spool directories (the directory a job sits in *is* its state), bundle validation, `rigs.toml`, `rigd.toml`, notify hook, `rigctl version` |
+| One measurement | `session.py`, `sync.py`, `uart.py`, `trace.py` | State machine of a run (no I/O, fully testable), UART-time-to-sample mapping, UART protocol and reader, trace files on disk |
+| Results | `channels.py`, `signals.py`, `results.py`, `check.py`, `selftest.py` | `channels.csv` analysis, sample constants, `meta.toml`/`uart.csv` writers, `rigctl check` verdict, selftest judgement |
+| Hardware | `backends.py`, `hw.py`, `ppk2.py`, `flash.py`, `devices.py` | Backend interface; real backend: PPK2 with its own fetch thread, openocd flashing, USB discovery by VID/PID + serial |
+| No hardware | `fake.py`, `synth.py` | Fake backend (a simulated rig on the real clock) and the selftest pattern as a synthetic trace; used by the tests |
+| Misc | `logging_setup.py` | Console + file logging for the hand tools |
+
+Good starting points: the module docstrings (every file opens with what it is
+for; "spec §n" refers to `docs/DESIGN.md` or the newest spec under
+`docs/superpowers/specs/`), `rig/run.py` for the course
+of one measurement, `rig/session.py` for the start/end rules, and
+`tests/test_e2e_fake.py` for the whole chain running without hardware. The
+reasoning behind the structure is in `docs/DESIGN.md`.
 
 ---
 
@@ -86,6 +141,33 @@ boards differ by 1 to 3 % in energy
 measurement series, therefore always pin `rig_id` in the manifest.
 
 The authoritative mapping is in `/srv/rig/registry/rigs.toml`.
+
+## Installing the client
+
+`rig-remote` is a single bash script; nothing is built or installed with a
+package manager. You need an SSH account on the workstation (from a rig
+admin), the uni network or VPN, and `ssh` + `rsync` on your Linux or macOS
+machine.
+
+```sh
+git clone git@github.com:es-ude/hil-energy-rig.git
+cd hil-energy-rig
+mkdir -p ~/.local/bin
+ln -sfn "$PWD/client/rig-remote" ~/.local/bin/rig-remote    # ~/.local/bin must be on PATH
+
+mkdir -p ~/.config/hil-energy-rig
+cp client/rig.env.example ~/.config/hil-energy-rig/rig.env  # then set RIG_HOST and RIG_USER
+
+rig-remote doctor                                           # ssh, staging and rigctl should say ok
+```
+
+* **Update:** `git pull` in the clone; the link picks up the new script.
+* **Moved the clone?** The link still points to the old place
+  (`rig-remote: command not found` or "no such file"). Re-run the `ln -sfn`
+  line from the new directory.
+* **Uninstall:** `rm ~/.local/bin/rig-remote ~/.config/hil-energy-rig/rig.env`.
+
+Details on the env file, every command and troubleshooting: `client/README.md`.
 
 ## Connecting firmware: rig_marker
 
