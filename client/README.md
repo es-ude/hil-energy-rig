@@ -26,11 +26,12 @@ in a small env file that you never commit, and `rig-remote` never prints it (see
    git clone git@github.com:es-ude/hil-energy-rig.git
    cd hil-energy-rig
    mkdir -p ~/.local/bin
-   ln -s "$PWD/client/rig-remote" ~/.local/bin/rig-remote
+   ln -sfn "$PWD/client/rig-remote" ~/.local/bin/rig-remote
    ```
 
    `~/.local/bin` must be on your `PATH` (check with `command -v rig-remote`).
    Without the link, call it as `client/rig-remote` from the repository instead.
+   If you move the clone later, re-run the `ln -sfn` line from the new place.
 
 2. **Create your env file:**
 
