@@ -164,6 +164,11 @@ unreachable, every command exits 1 (never ssh's 255).
 retried, the fourth ends `wait` with a hint how to resume. The job itself keeps
 running on the rig in every case.
 
+The upload of `submit` and `run` survives them too: an upload that breaks off is
+retried up to three times, 3 s apart, into the same staging directory (only what
+is missing is sent again). An upload that cannot connect at all (VPN off, login
+refused) fails at once.
+
 ## The env file in detail
 
 ### Where it is looked up
@@ -214,13 +219,23 @@ secrecy: anyone with an account on the workstation knows it. Limits:
 - If `RIG_HOST` is an alias from your `~/.ssh/config`, ssh may print the
   alias's real hostname or IP in its errors, which the script cannot know to
   hide.
-- Very short addresses or aliases (one or two characters) make the replacement
-  garble unrelated words in messages; use a longer one.
+- The replacement applies to ssh's, rsync's and rigctl's text, never to
+  `rig-remote`'s own wording. An alias that is a common word (`workstation`,
+  `rig`) or very short (one or two characters) can therefore still garble
+  unrelated words in that outside text; a distinctive alias avoids it.
 
 ## Troubleshooting
 
 **`hint: cannot reach the workstation`** — not on the uni network / VPN, wrong
 `RIG_HOST`, or a non-default SSH port (`RIG_SSH_PORT`). The connect timeout is 10 s.
+
+**`hint: the connection to the workstation broke off`** — the connection was up
+but died during the command (VPN or Wi-Fi dropped, laptop slept); ssh gives up
+after about 45 s without an answer. `doctor` opens a new connection and can say
+`ok` meanwhile. What to do next is in the line after the hint: after
+`upload failed` (three retries already done) run the command again; the
+partial upload stays in your staging directory. After any later step follow
+that step's own advice (`wait`, `check`, `fetch`) instead of submitting again.
 
 **`hint: ssh login refused`** — `RIG_USER` is not your workstation login, or the
 key is not authorized there. Test by hand: `ssh <user>@<host> true`.
@@ -241,10 +256,9 @@ command once.
 `INTERFACE.md` (for example an old key like `repeats`) or names a DUT no rig has.
 The upload stays in your staging directory; it is harmless and reused by nothing.
 
-**workstation unreachable right after `submit`** — if the connection drops after
-`rigctl submit` has already queued the bundle, `rig-remote` reports a failure even
-though the job may be queued. Check `rig-remote list` before submitting again, or
-you will get a duplicate job.
+**`submit failed; the job may be queued anyway`** — the connection dropped
+around `rigctl submit`, after the upload. The bundle may already be queued.
+Check `rig-remote list` before submitting again, or you will get a duplicate job.
 
 **job failed with `no measurement start within timeout_s=…`** — the firmware never sent
 `!rig,start`: it does not call `rig_measure_start()`, crashed before it, or needs
