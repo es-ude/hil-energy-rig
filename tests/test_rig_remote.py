@@ -48,10 +48,23 @@ while [ $# -gt 0 ]; do
     esac
 done
 host=$1; shift
-fails=$(cat "$RIG_TEST_DIR/ssh-fail" 2>/dev/null || echo 0)
-if [ "$fails" -gt 0 ]; then
-    echo $((fails - 1)) > "$RIG_TEST_DIR/ssh-fail"
-    echo "ssh: connect to host $host port 22: Operation timed out" >&2
+# ssh-fail: the kinds of the next failing calls, one letter each, consumed in
+# order: c = never connected, d = broke off without a word (ControlMaster died),
+# x = the command runs, then the connection breaks off, p = login refused,
+# a = too many authentication failures, n = no common host key type,
+# o = this call goes through.
+kinds=$(cat "$RIG_TEST_DIR/ssh-fail" 2>/dev/null || true)
+if [ -n "$kinds" ]; then
+    printf '%s' "${kinds#?}" > "$RIG_TEST_DIR/ssh-fail"
+fi
+if [ -n "$kinds" ] && [ "${kinds#o}" = "$kinds" ]; then
+    case $kinds in
+        c*) echo "ssh: connect to host $host port 22: Operation timed out" >&2 ;;
+        x*) sh -c "$*" ;;
+        p*) echo "$host: Permission denied (publickey)." >&2 ;;
+        a*) echo "Received disconnect from $host port 22:2: Too many authentication failures" >&2 ;;
+        n*) echo "Unable to negotiate with $host port 22: no matching host key type found." >&2 ;;
+    esac
     exit 255
 fi
 [ -f "$RIG_TEST_DIR/ssh-warn" ] && echo "Warning: Permanently added '$host' (ED25519) to the list of known hosts." >&2
@@ -125,8 +138,14 @@ def ssh_calls(w: W) -> list[list[str]]:
     return [re.findall(r"\[([^\]]*)\]", line) for line in lines]
 
 
-def fail_ssh(w: W, n: int) -> None:
-    (w.tmp / "ssh-fail").write_text(f"{n}\n")
+def fail_ssh(w: W, n: int = 0, kinds: str = "") -> None:
+    """Fail the next ssh calls with exit 255: n connections that were never made,
+    or one per letter of kinds (c = never connected, d = broke off without a
+    word from ssh, as when the ControlMaster dies in the background, x = the
+    command runs, then the connection breaks off, p = login refused, a = too
+    many authentication failures, n = no common host key type, o = this call
+    goes through)."""
+    (w.tmp / "ssh-fail").write_text(kinds or "c" * n)
 
 
 # --- help / dispatch ----------------------------------------------------------
@@ -387,6 +406,20 @@ def test_redaction_covers_the_lowercased_host(world):
     assert "rig-host.example" not in r.stdout + r.stderr
 
 
+def test_host_that_is_a_word_is_redacted_only_in_outside_text(world):
+    # An alias like "workstation" also occurs in the script's own messages: those
+    # must stay readable, while ssh's error text must still hide the alias.
+    world.env_file.write_text(
+        f"RIG_HOST=workstation\nRIG_USER={USER}\nRIG_RIGCTL={world.tmp / 'rigctl'}\n"
+        f"RIG_SPOOL={world.spool.root}\n")
+    fail_ssh(world, 1)
+    r = run(world, "doctor")
+    assert r.returncode == 1
+    assert "ssh: connect to host <rig-host> port 22" in r.stderr
+    assert "hint: cannot reach the workstation" in r.stderr
+    assert "host workstation" not in r.stdout + r.stderr
+
+
 def test_ssh_keepalive_options_reach_ssh(world):
     r = run(world, "doctor")
     assert r.returncode == 0, r.stderr
@@ -586,7 +619,94 @@ def test_submit_unreachable(world):
     r = run(world, "submit", str(local_bundle(world)))
     assert r.returncode == 1
     assert "<rig-host>" in r.stderr and "VPN" in r.stderr and "upload failed" in r.stderr
+    assert "retrying in" not in r.stderr             # VPN off: fail fast, no retries
     assert r.stdout == ""
+
+
+@pytest.mark.parametrize("kinds", ["pppp", "aaaa", "nnnn"])
+def test_submit_does_not_retry_a_refused_login(world, kinds):
+    fail_ssh(world, kinds=kinds)                  # retrying could trip fail2ban
+    r = run(world, "submit", str(local_bundle(world)))
+    assert r.returncode == 1
+    assert "retrying in" not in r.stderr
+    assert "broke off" not in r.stderr
+
+
+def test_submit_stops_retrying_when_the_login_is_refused(world):
+    fail_ssh(world, kinds="dp")                   # breaks off, then the key is refused
+    r = run(world, "submit", str(local_bundle(world)))
+    assert r.returncode == 1
+    assert r.stderr.count("retrying in") == 1
+    assert "ssh login refused" in r.stderr
+
+
+def test_submit_retries_an_upload_that_broke_off(world):
+    fail_ssh(world, kinds="d")
+    r = run(world, "submit", str(local_bundle(world)))
+    assert r.returncode == 0, r.stderr
+    assert r.stderr.count("retrying in") == 1
+    job = r.stdout.strip()
+    assert (world.spool.queue / job / "fw.elf").exists()
+    targets = re.findall(rf"staging/{USER}/[^]/]+", (world.tmp / "ssh-argv").read_text())
+    assert len(targets) == 3 and len(set(targets)) == 1           # both uploads, then submit
+
+
+def test_submit_retry_drops_files_removed_from_the_bundle_meanwhile(world):
+    bundle = local_bundle(world)
+    (bundle / "stale.bin").write_text("x")
+    # The first upload gets through, then breaks off; the file goes before the retry.
+    _exe(world.bin / "sleep", f'#!/bin/sh\nrm -f "{bundle / "stale.bin"}"\n')
+    fail_ssh(world, kinds="x")
+    r = run(world, "submit", str(bundle))
+    assert r.returncode == 0, r.stderr
+    assert not (world.spool.queue / r.stdout.strip() / "stale.bin").exists()
+
+
+def test_submit_retry_tolerates_the_network_still_being_down(world):
+    fail_ssh(world, kinds="dc")                   # breaks off, then reconnecting fails once
+    r = run(world, "submit", str(local_bundle(world)))
+    assert r.returncode == 0, r.stderr
+    assert r.stderr.count("retrying in") == 2
+
+
+def test_submit_gives_up_after_three_retries_and_says_it_broke_off(world):
+    fail_ssh(world, kinds="dddd")
+    r = run(world, "submit", str(local_bundle(world)))
+    assert r.returncode == 1
+    assert r.stderr.count("retrying in") == 3
+    assert "connection to the workstation broke off" in r.stderr
+    assert "run the command again" in r.stderr
+    assert "cannot reach" not in r.stderr
+    assert "upload failed" in r.stderr and r.stdout == ""
+
+
+def test_submit_gives_up_with_rerun_advice_when_reconnecting_keeps_failing(world):
+    fail_ssh(world, kinds="dccc")                 # broke off, then the VPN stays down
+    r = run(world, "submit", str(local_bundle(world)))
+    assert r.returncode == 1
+    assert r.stderr.count("retrying in") == 3
+    assert "run the command again" in r.stderr
+    assert f"staging/{USER}/" in r.stderr.split("retrying in")[-1]   # where the broken upload is
+
+
+def test_submit_queued_before_the_drop_does_not_claim_it_is_still_staged(world):
+    fail_ssh(world, kinds="ox")                   # rigctl submit queues it, then the line dies
+    r = run(world, "submit", str(local_bundle(world)))
+    assert r.returncode == 1
+    assert len(list(world.spool.queue.iterdir())) == 1
+    assert "may be queued anyway" in r.stderr
+    assert "upload stays in" not in r.stderr
+
+
+def test_submit_step_broke_off_warns_of_a_duplicate_instead_of_rerun(world):
+    # Upload fine, then the connection dies around `rigctl submit`: the job may
+    # be queued already, so running the command again could submit it twice.
+    fail_ssh(world, kinds="od")
+    r = run(world, "submit", str(local_bundle(world)))
+    assert r.returncode == 1
+    assert "connection to the workstation broke off" in r.stderr
+    assert "run the command again" not in r.stderr
+    assert "rig-remote list" in r.stderr
 
 
 def test_submit_with_key_path_containing_space(world):
