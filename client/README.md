@@ -166,8 +166,9 @@ running on the rig in every case.
 
 The upload of `submit` and `run` survives them too: an upload that breaks off is
 retried up to three times, 3 s apart, into the same staging directory (only what
-is missing is sent again). An upload that cannot connect at all (VPN off, login
-refused) fails at once.
+is missing is sent again; files removed from the bundle meanwhile are removed
+there too). An upload that cannot connect at all (VPN off) fails at once, and a
+refused login is never retried.
 
 ## The env file in detail
 
@@ -233,8 +234,9 @@ secrecy: anyone with an account on the workstation knows it. Limits:
 but died during the command (VPN or Wi-Fi dropped, laptop slept); ssh gives up
 after about 45 s without an answer. `doctor` opens a new connection and can say
 `ok` meanwhile. What to do next is in the line after the hint: after
-`upload failed` (three retries already done) run the command again; the
-partial upload stays in your staging directory. After any later step follow
+`upload failed` (three retries already done) run the command again; it starts
+a fresh upload, and the broken-off one is left in your staging directory. After
+any later step follow
 that step's own advice (`wait`, `check`, `fetch`) instead of submitting again.
 
 **`hint: ssh login refused`** — `RIG_USER` is not your workstation login, or the
@@ -259,6 +261,7 @@ The upload stays in your staging directory; it is harmless and reused by nothing
 **`submit failed; the job may be queued anyway`** — the connection dropped
 around `rigctl submit`, after the upload. The bundle may already be queued.
 Check `rig-remote list` before submitting again, or you will get a duplicate job.
+If it is not listed, the upload is still in your staging directory.
 
 **job failed with `no measurement start within timeout_s=…`** — the firmware never sent
 `!rig,start`: it does not call `rig_measure_start()`, crashed before it, or needs

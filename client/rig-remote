@@ -211,14 +211,26 @@ redact() {
     redact_text "$raw" >&2
 }
 
-# never_connected FILE: ssh's error text in FILE says no session came about
-# (unreachable, refused, login or host key rejected). A connection that broke
-# off later often leaves no ssh message at all: a ControlMaster that dies in
-# the background prints nowhere.
-never_connected() {
+# login_refused FILE: ssh's error text in FILE says the workstation was reached
+# but the login was refused or ssh's own setup is wrong. Repeating cannot help
+# and repeated failed logins can get the address blocked.
+login_refused() {
     case $(cat "$1") in
-        *"ssh: "* | *"kex_exchange_identification"* | *"banner exchange"* | *"Connection closed by "*" port "* | \
-            *"Permission denied ("* | *"Host key verification failed"*) return 0 ;;
+        *"Permission denied ("* | *"Too many authentication failures"* | *"Host key verification failed"* | \
+            *"Unable to negotiate with "* | *"Bad owner or permissions"*) return 0 ;;
+    esac
+    return 1
+}
+
+# never_connected FILE: ssh's error text in FILE says no session came about
+# (unreachable or login refused). A connection that broke off later often
+# leaves no ssh message at all: a ControlMaster that dies in the background
+# prints nowhere.
+never_connected() {
+    login_refused "$1" && return 0
+    case $(cat "$1") in
+        *"ssh: "* | *"kex_exchange_identification"* | *"banner exchange"* | \
+            *"Connection closed by "*" port "* | *"Connection reset by "*" port "*) return 0 ;;
     esac
     return 1
 }
@@ -228,7 +240,8 @@ never_connected() {
 # It names no next step: whether repeating is safe is up to the caller.
 ssh_hint() {
     case $(cat "$1") in
-        *"Permission denied (publickey"* | *"Permission denied (password"* | *"Permission denied (keyboard"*)
+        *"Permission denied (publickey"* | *"Permission denied (password"* | *"Permission denied (keyboard"* | \
+            *"Too many authentication failures"*)
             say "hint: ssh login refused - check RIG_USER and RIG_SSH_KEY in %s" "$ENV_FILE" ;;
         *"Host key verification failed"*)
             say "hint: unknown host key - ssh to the workstation once by hand and accept it" ;;
@@ -351,9 +364,10 @@ cmd_list() {
 # same-named bundle can mix in), queue it, print the job id.
 # rigctl submit moves the staging dir into the queue.
 # An upload that broke off (VPN or Wi-Fi hiccup) is retried up to 3 times into
-# the same staging dir, so rsync re-sends only what is missing; once retrying,
-# a network that is still down is ridden out too. A first attempt that never
-# connected (VPN off, login refused) fails at once.
+# the same staging dir, so rsync re-sends only what is missing (--delete drops
+# what left the bundle meanwhile); once retrying, a network that is still down
+# is ridden out too. A first attempt that never connected (VPN off) and a
+# refused login, at any attempt, fail at once.
 submit_bundle() {
     local dir=$1 name stage job rc=0 retries=0
     [ -d "$dir" ] || die "not a directory: %s" "$dir"
@@ -365,9 +379,9 @@ submit_bundle() {
     say "uploading %s to %s" "$dir" "$stage"
     while :; do
         rc=0
-        rsync -a -e "$RSYNC_E" "$dir/" "$RIG_HOST:$RIG_SPOOL/$stage/" >/dev/null 2>"$TMP_DIR/rsync.err" || rc=$?
+        rsync -a --delete -e "$RSYNC_E" "$dir/" "$RIG_HOST:$RIG_SPOOL/$stage/" >/dev/null 2>"$TMP_DIR/rsync.err" || rc=$?
         [ "$rc" -ne 0 ] || break
-        if [ "$rc" -eq 255 ] && [ "$retries" -lt 3 ] &&
+        if [ "$rc" -eq 255 ] && [ "$retries" -lt 3 ] && ! login_refused "$TMP_DIR/rsync.err" &&
             { [ "$retries" -gt 0 ] || ! never_connected "$TMP_DIR/rsync.err"; }; then
             retries=$((retries + 1))
             say "upload interrupted (%s/3), retrying in 3 s" "$retries"
@@ -375,17 +389,19 @@ submit_bundle() {
             continue
         fi
         rsync_failed "$TMP_DIR/rsync.err" "$rc"
-        if [ "$rc" -eq 255 ] && ! never_connected "$TMP_DIR/rsync.err"; then
-            say "upload failed - run the command again; the partial upload stays in %s" "$stage"
-        else
+        if [ "$retries" -eq 0 ]; then
             say "upload failed"
+        elif login_refused "$TMP_DIR/rsync.err"; then
+            say "upload failed; the broken-off upload is left in %s" "$stage"
+        else
+            say "upload failed - run the command again (it starts a fresh upload; the broken-off one is left in %s)" "$stage"
         fi
         return 1
     done
     job=$(remote "$RIG_RIGCTL" submit "$RIG_SPOOL/$stage") || rc=$?
     if [ "$rc" -eq 255 ]; then
         # rigctl may have queued it before the connection died.
-        say "submit failed; the job may be queued anyway - check $PROG list before submitting again (the upload stays in %s)" "$stage"
+        say "submit failed; the job may be queued anyway - check $PROG list before submitting again (if it is not, the upload is still in %s)" "$stage"
         return 1
     elif [ "$rc" -ne 0 ]; then
         say "submit failed; the upload stays in %s" "$stage"
