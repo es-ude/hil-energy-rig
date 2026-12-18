@@ -161,7 +161,7 @@ cp client/rig.env.example ~/.config/hil-energy-rig/rig.env  # then set RIG_HOST 
 rig-remote doctor                                           # ssh, staging and rigctl should say ok
 ```
 
-* **Update:** `git pull` in the clone; the link picks up the new script.
+* **Update:** `rig-remote update` (a fast-forward `git pull` of the clone); the link picks up the new script.
 * **Moved the clone?** The link still points to the old place
   (`rig-remote: command not found` or "no such file"). Re-run the `ln -sfn`
   line from the new directory.

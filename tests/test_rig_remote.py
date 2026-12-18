@@ -928,3 +928,222 @@ def test_run_usage(world):
     assert run(world, "run").returncode == 2
     assert run(world, "run", "a", "b").returncode == 2
     assert run(world, "run", "a", "--interval", "0").returncode == 2
+
+
+# --- config init ----------------------------------------------------------------
+
+def _xdg_env_file(w: W) -> pathlib.Path:
+    return w.home / ".config" / NEW_CONF_DIR / "rig.env"
+
+
+def test_config_init_writes_user_file(world):
+    r = run(world, "config", "init", "--host", HOST, "--user", USER, env_file=False)
+    assert r.returncode == 0, r.stderr
+    f = _xdg_env_file(world)
+    text = f.read_text()
+    assert f"RIG_HOST={HOST}\n" in text and f"RIG_USER={USER}\n" in text
+    assert "RIG_SSH_PORT" not in text and "RIG_SSH_KEY" not in text
+    assert f.stat().st_mode & 0o777 == 0o600
+    assert "doctor" in r.stderr
+    assert not ssh_calls(world)                     # no connection needed
+    assert not list(f.parent.glob("*.tmp.*"))
+
+
+def test_config_init_roundtrip_doctor(world):
+    """The written file is accepted by the strict parser of every other command."""
+    target = world.tmp / "new.env"
+    r = run(world, "-e", str(target), "config", "init", "--host", HOST, "--user", USER,
+            "--port", "2222", env_file=False)
+    assert r.returncode == 0, r.stderr
+    with target.open("a") as f:
+        f.write(f"RIG_RIGCTL={world.tmp / 'rigctl'}\nRIG_SPOOL={world.spool.root}\n")
+    r = run(world, "-e", str(target), "doctor", env_file=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "2222" in ssh_calls(world)[0]
+
+
+def test_config_init_key_with_tilde_and_space(world):
+    key = world.home / "my keys" / "id_rig"
+    key.parent.mkdir()
+    key.write_text("x")
+    r = run(world, "config", "init", "--host", HOST, "--user", USER,
+            "--key", "~/my keys/id_rig", env_file=False)
+    assert r.returncode == 0, r.stderr
+    assert 'RIG_SSH_KEY="~/my keys/id_rig"\n' in _xdg_env_file(world).read_text()
+
+
+def test_config_init_honours_rig_env_file(world):
+    world.env_file.unlink()
+    r = run(world, "config", "init", "--host", HOST, "--user", USER)
+    assert r.returncode == 0, r.stderr
+    assert f"RIG_USER={USER}" in world.env_file.read_text()
+    assert not _xdg_env_file(world).exists()
+
+
+def test_config_init_refuses_overwrite_without_force(world):
+    before = world.env_file.read_text()
+    r = run(world, "config", "init", "--host", HOST, "--user", USER)
+    assert r.returncode == 2
+    assert "exists" in r.stderr and "--force" in r.stderr
+    assert world.env_file.read_text() == before
+    r = run(world, "config", "init", "--host", HOST, "--user", USER, "--force")
+    assert r.returncode == 0, r.stderr
+    assert "RIG_SPOOL" not in world.env_file.read_text()
+
+
+@pytest.mark.parametrize("args, msg", [
+    (["--host", HOST, "--user", "Bad.User"], "not a valid rig submitter name"),
+    (["--host", HOST, "--user", USER, "--port", "99999"], "RIG_SSH_PORT"),
+    (["--host", f"me@{HOST}", "--user", USER], "RIG_USER"),
+    (["--host", HOST, "--user", USER, "--key", "/nonexistent/key"], "not found"),
+    (["--host", "a b", "--user", USER], "whitespace"),
+    (["--host", HOST], "stdin is not a terminal"),
+    (["--user", USER, "--bogus"], "usage"),
+])
+def test_config_init_rejects_bad_values(world, args, msg):
+    r = run(world, "config", "init", *args, env_file=False)
+    assert r.returncode == 2, r.stderr
+    assert msg in r.stderr
+    assert not _xdg_env_file(world).exists()
+
+
+def test_config_needs_subcommand(world):
+    r = run(world, "config", env_file=False)
+    assert r.returncode == 2 and "config init" in r.stderr
+
+
+def test_config_init_warns_about_local_rig_env(world):
+    cwd = world.tmp / "proj"
+    cwd.mkdir()
+    (cwd / "rig.env").write_text("")
+    r = run(world, "config", "init", "--host", HOST, "--user", USER, env_file=False, cwd=cwd)
+    assert r.returncode == 0, r.stderr
+    assert "./rig.env" in r.stderr and "precedence" in r.stderr
+
+
+def test_config_init_asks_on_terminal(world):
+    """Missing values are asked for on a terminal; the login defaults to the local one."""
+    import pty
+    master, slave = pty.openpty()
+    os.write(master, f"{HOST}\n\n".encode())
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RIG_")}
+    env.update(PATH=f"{world.bin}{os.pathsep}{os.environ['PATH']}", HOME=str(world.home),
+               TMPDIR=str(world.tmp))
+    env.pop("XDG_CONFIG_HOME", None)
+    try:
+        r = subprocess.run([BASH, str(SCRIPT), "config", "init"], env=env, cwd=world.tmp,
+                           stdin=slave, capture_output=True, text=True, timeout=30)
+    finally:
+        os.close(slave)
+        os.close(master)
+    assert r.returncode == 0, r.stderr
+    assert "workstation address" in r.stderr and f"[{USER}]" in r.stderr
+    assert HOST not in r.stdout + r.stderr
+    text = _xdg_env_file(world).read_text()
+    assert f"RIG_HOST={HOST}\n" in text and f"RIG_USER={USER}\n" in text
+
+
+# --- update ---------------------------------------------------------------------
+
+GIT_ENV = dict(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+
+def git(cwd, *args) -> str:
+    env = {**os.environ, **GIT_ENV}
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def clones(tmp_path):
+    """origin (bare), upstream (where new commits come from), user (the
+    submitter's clone, reached through a symlink like ~/.local/bin/rig-remote)."""
+    origin, up, user = tmp_path / "origin.git", tmp_path / "upstream", tmp_path / "user"
+    git(tmp_path, "init", "-q", "--bare", "-b", "master", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(up))
+    (up / "client").mkdir()
+    (up / "client" / "rig-remote").write_bytes(SCRIPT.read_bytes())
+    (up / "pyproject.toml").write_text('[project]\nversion = "1.0.0"\n')
+    git(up, "add", "-A")
+    git(up, "commit", "-q", "-m", "v1")
+    git(up, "push", "-q", "origin", "master")
+    git(tmp_path, "clone", "-q", str(origin), str(user))
+    link = tmp_path / "bin" / "rig-remote"
+    link.parent.mkdir()
+    link.symlink_to(user / "client" / "rig-remote")
+    return collections.namedtuple("C", "up user link tmp")(up, user, link, tmp_path)
+
+
+def push_v2(c):
+    (c.up / "pyproject.toml").write_text('[project]\nversion = "1.1.0"\n')
+    git(c.up, "commit", "-q", "-am", "v2")
+    git(c.up, "push", "-q", "origin", "master")
+
+
+def run_update(c, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RIG_")}
+    env.update(GIT_ENV, HOME=str(c.tmp), TMPDIR=str(c.tmp))
+    return subprocess.run([BASH, str(c.link), "update", *args], env=env, cwd=c.tmp,
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_update_fast_forwards(clones):
+    push_v2(clones)
+    r = run_update(clones)
+    assert r.returncode == 0, r.stderr
+    assert git(clones.user, "rev-parse", "HEAD") == git(clones.up, "rev-parse", "HEAD")
+    assert "v1.1.0" in r.stderr and "->" in r.stderr
+
+
+def test_update_up_to_date(clones):
+    r = run_update(clones)
+    assert r.returncode == 0, r.stderr
+    assert "up to date: v1.0.0" in r.stderr
+
+
+def test_update_check_changes_nothing(clones):
+    head = git(clones.user, "rev-parse", "HEAD")
+    push_v2(clones)
+    r = run_update(clones, "--check")
+    assert r.returncode == 0, r.stderr
+    assert "update available: 1 new commit" in r.stderr
+    assert git(clones.user, "rev-parse", "HEAD") == head
+
+
+def test_update_refuses_diverged_clone(clones):
+    push_v2(clones)
+    (clones.user / "mine.txt").write_text("x")
+    git(clones.user, "add", "mine.txt")
+    git(clones.user, "commit", "-q", "-m", "local")
+    head = git(clones.user, "rev-parse", "HEAD")
+    r = run_update(clones)
+    assert r.returncode == 1
+    assert "local commit" in r.stderr
+    assert git(clones.user, "rev-parse", "HEAD") == head
+
+
+def test_update_refuses_conflicting_local_change(clones):
+    push_v2(clones)
+    (clones.user / "pyproject.toml").write_text("edited\n")
+    head = git(clones.user, "rev-parse", "HEAD")
+    r = run_update(clones)
+    assert r.returncode == 1
+    assert "fast-forward failed" in r.stderr
+    assert git(clones.user, "rev-parse", "HEAD") == head
+    assert (clones.user / "pyproject.toml").read_text() == "edited\n"
+
+
+def test_update_outside_git_clone(tmp_path):
+    copy = tmp_path / "rig-remote"
+    copy.write_bytes(SCRIPT.read_bytes())
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp_path.parent)}
+    r = subprocess.run([BASH, str(copy), "update"], env=env, capture_output=True, text=True)
+    assert r.returncode == 2
+    assert "not in a git clone" in r.stderr
+
+
+def test_update_bad_usage(clones):
+    r = run_update(clones, "--now")
+    assert r.returncode == 2 and "usage" in r.stderr

@@ -36,12 +36,22 @@ in a small env file that you never commit, and `rig-remote` never prints it (see
 2. **Create your env file:**
 
    ```sh
+   rig-remote config init
+   ```
+
+   It asks for the workstation's address and your login there (default: your
+   local login) and writes `~/.config/hil-energy-rig/rig.env` (mode 600). The
+   values are checked before anything is written. Non-interactively:
+   `rig-remote config init --host <address> --user <login> [--port P] [--key FILE]`
+   (the address then lands in your shell history). An existing file is only
+   replaced with `--force`. By hand instead:
+
+   ```sh
    mkdir -p ~/.config/hil-energy-rig
    cp client/rig.env.example ~/.config/hil-energy-rig/rig.env
    ```
 
-   Open `~/.config/hil-energy-rig/rig.env` in an editor and fill in the two
-   required values:
+   and fill in the two required values:
 
    ```sh
    RIG_HOST=<address-of-the-workstation>
@@ -153,6 +163,8 @@ Global option: `-e ENVFILE` (before the command) uses a different env file.
 | `wait <job> [--timeout S] [--interval S]` | poll until done; default every 10 s, no timeout | 0 done; 1 failed, timeout, unreachable |
 | `fetch <job> [dest]` | copy `results/` of a done job (default `./results/<job>/`); for a failed job everything that exists, incl. `error.txt` | 0 copied; 1 not finished or failed copy |
 | `run <bundle-dir> [--interval S]` | submit, wait, check, fetch | 0 all ok; 1 job/check failed or unreachable; 2 refused |
+| `config init [--host H] [--user U] [--port P] [--key FILE] [--force]` | write the env file (`-e`, `$RIG_ENV_FILE` or the per-user path); asks for missing host/user on a terminal | 0 written; 2 bad value, file exists, or usage |
+| `update [--check]` | `git fetch` + fast-forward of the clone the script lives in (follows the `~/.local/bin` link); `--check` only reports | 0 updated or up to date; 1 fetch failed, local commits or changes in the way; 2 not a git clone, no upstream |
 | `help` | usage | 0 |
 
 Exit code 2 means a bad env file or bad usage, or rigctl refused a bundle
@@ -169,6 +181,19 @@ retried up to three times, 3 s apart, into the same staging directory (only what
 is missing is sent again; files removed from the bundle meanwhile are removed
 there too). An upload that cannot connect at all (VPN off) fails at once, and a
 refused login is never retried.
+
+`config` and `update` need no env file and never connect to the workstation.
+
+## Updating
+
+```sh
+rig-remote update          # or: rig-remote update --check
+```
+
+This fetches the branch your clone tracks and fast-forwards to it, like
+`git pull --ff-only` in the clone. It never merges or rebases: with local
+commits, or local edits that the update would touch, it changes nothing and
+tells you to update by hand.
 
 ## The env file in detail
 

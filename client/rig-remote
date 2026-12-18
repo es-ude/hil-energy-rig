@@ -24,6 +24,7 @@ OLD_CONF_DIR=odt-rig
 OLD_DEST=/opt/odt-energy-rig
 
 ENV_FILE=""
+OPT_ENV=""
 TMP_DIR=""
 REMOTE_QUIET=0
 RESUME_JOB=""                       # job a Ctrl-C hint names; empty = no hint
@@ -60,6 +61,9 @@ commands:
   fetch <job> [dest]           copy the results to dest (default ./results/<job>/)
   run <bundle-dir> [--interval S]
                                submit, wait, check, fetch
+  config init [--host H] [--user U] [--port P] [--key FILE] [--force]
+                               write the env file (asks for missing values on a terminal)
+  update [--check]             fast-forward the git clone this script lives in
   help                         this text
 
 env file (first match wins; KEY=VALUE lines, read but never sourced):
@@ -573,6 +577,155 @@ cmd_run() {
     fi
 }
 
+# --- config init / update (need no env file) -----------------------------------
+
+# init_target EXPLICIT: the env file config init writes: -e, else $RIG_ENV_FILE,
+# else the per-user file. ./rig.env is never written: it is the per-directory
+# override, created by hand.
+init_target() {
+    local explicit=${1:-${RIG_ENV_FILE:-}}
+    if [ -n "$explicit" ]; then
+        echo "$explicit"
+    else
+        echo "${XDG_CONFIG_HOME:-$HOME/.config}/hil-energy-rig/rig.env"
+    fi
+}
+
+# ask PROMPT DEFAULT: read one line from the terminal; empty answer = DEFAULT.
+ask() {
+    local ans
+    printf '%s' "$1" >&2
+    IFS= read -r ans || ans=""
+    printf '%s\n' "${ans:-$2}"
+}
+
+# cmd_config init ...: write an env file with RIG_HOST, RIG_USER and, if given,
+# RIG_SSH_PORT/RIG_SSH_KEY. The values pass the same checks as on every other
+# command before anything is written; an existing file is only replaced with
+# --force. The file is created mode 600. Missing --host/--user are asked for
+# when stdin is a terminal (keeps the address out of the shell history), and
+# are a usage error otherwise.
+cmd_config() {
+    local syn="config init [--host H] [--user U] [--port P] [--key FILE] [--force]"
+    local host="" user="" port="" key="" force=0 target cand def_user
+    [ $# -ge 1 ] && [ "$1" = init ] || usage_die "$syn"
+    shift
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --host | --user | --port | --key)
+                [ $# -ge 2 ] && [ -n "$2" ] || usage_die "$syn"
+                case $1 in
+                    --host) host=$2 ;; --user) user=$2 ;; --port) port=$2 ;; --key) key=$2 ;;
+                esac
+                shift 2 ;;
+            --force) force=1; shift ;;
+            *) usage_die "$syn" ;;
+        esac
+    done
+    target=$(init_target "$OPT_ENV")
+    if [ -e "$target" ] && [ "$force" != 1 ]; then
+        die "%s exists; edit it, or replace it with: $PROG config init --force ..." "$target"
+    fi
+    if [ -z "$host" ] || [ -z "$user" ]; then
+        [ -t 0 ] || die "missing --host or --user (and stdin is not a terminal to ask); usage: $PROG $syn"
+        [ -n "$host" ] || host=$(ask "workstation address (IP, hostname or ~/.ssh/config alias): " "")
+        if [ -z "$user" ]; then
+            def_user=$(id -un 2>/dev/null || true)
+            [[ $def_user =~ $SUBMITTER_RE ]] || def_user=""
+            user=$(ask "your login on the workstation${def_user:+ [$def_user]}: " "$def_user")
+        fi
+        [ -n "$host" ] && [ -n "$user" ] || die "RIG_HOST and RIG_USER are both required"
+    fi
+    case "$host$user$port" in
+        *[[:space:]\"\']*) die "address, login and port must not contain whitespace or quotes" ;;
+    esac
+    case $key in *\"*) die "--key must not contain a double quote" ;; esac
+    cand=$TMP_DIR/rig.env
+    {
+        echo "# written by $PROG config init; format and keys: client/rig.env.example"
+        printf 'RIG_HOST=%s\n' "$host"
+        printf 'RIG_USER=%s\n' "$user"
+        [ -z "$port" ] || printf 'RIG_SSH_PORT=%s\n' "$port"
+        [ -z "$key" ] || printf 'RIG_SSH_KEY="%s"\n' "$key"
+    } > "$cand"
+    # Same parser and checks as every other command; errors name the target.
+    load_env "$cand"
+    validate_env "$target"
+    mkdir -p "$(dirname "$target")" || die "cannot create %s" "$(dirname "$target")"
+    (umask 077 && cat "$cand" > "$target.tmp.$$") || die "cannot write %s" "$target"
+    chmod 600 "$target.tmp.$$"
+    mv -f "$target.tmp.$$" "$target" || die "cannot write %s" "$target"
+    say "wrote %s" "$target"
+    if [ -z "$OPT_ENV" ] && [ -z "${RIG_ENV_FILE:-}" ] && [ -f ./rig.env ]; then
+        say "note: ./rig.env in this directory takes precedence over it while you run $PROG here"
+    fi
+    say "next: $PROG doctor"
+}
+
+# script_dir: the real directory of this script, following symlinks
+# (~/.local/bin/rig-remote -> clone/client/rig-remote). No readlink -f on macOS.
+script_dir() {
+    local p=$0 t
+    while [ -L "$p" ]; do
+        t=$(readlink "$p")
+        case $t in /*) p=$t ;; *) p=$(dirname "$p")/$t ;; esac
+    done
+    (CDPATH='' cd "$(dirname "$p")" && pwd -P)
+}
+
+# clone_version DIR: version from pyproject.toml of the clone, or "?".
+clone_version() {
+    local v
+    v=$(sed -n 's/^version *= *"\(.*\)"$/\1/p' "$1/pyproject.toml" 2>/dev/null | head -n 1)
+    echo "${v:-?}"
+}
+
+# cmd_update [--check]: fetch the clone's upstream branch and fast-forward to
+# it. Never merges, rebases or touches local changes: anything but a clean
+# fast-forward is left to the user. --check only reports.
+cmd_update() {
+    local check=0 dir repo up old new behind ahead rc=0
+    case "$#:${1:-}" in
+        0:) ;;
+        1:--check) check=1 ;;
+        *) usage_die "update [--check]" ;;
+    esac
+    command -v git >/dev/null 2>&1 || die "git not found; update needs the git clone $PROG lives in"
+    dir=$(script_dir)
+    repo=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) ||
+        die "%s is not in a git clone; install $PROG as in client/README.md (git clone + ln -s)" "$dir"
+    up=$(git -C "$repo" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null) ||
+        die "the branch checked out in %s has no upstream; update it by hand (git pull)" "$repo"
+    old=$(git -C "$repo" rev-parse --short HEAD)
+    git -C "$repo" fetch --quiet || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        say "git fetch failed in %s (network, or no access to the repository?)" "$repo"
+        return 1
+    fi
+    behind=$(git -C "$repo" rev-list --count "HEAD..$up")
+    ahead=$(git -C "$repo" rev-list --count "$up..HEAD")
+    if [ "$behind" -eq 0 ]; then
+        say "up to date: v%s (%s)" "$(clone_version "$repo")" "$old"
+        return 0
+    fi
+    if [ "$check" = 1 ]; then
+        say "update available: %s new commit(s) on %s; run: $PROG update" "$behind" "$up"
+        return 0
+    fi
+    if [ "$ahead" -ne 0 ]; then
+        say "%s has %s local commit(s) not on %s; update it by hand (git pull)" "$repo" "$ahead" "$up"
+        return 1
+    fi
+    rc=0
+    git -C "$repo" merge --ff-only --quiet "$up" >&2 || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        say "fast-forward failed in %s (local changes in the way?); nothing was changed - update it by hand" "$repo"
+        return 1
+    fi
+    new=$(git -C "$repo" rev-parse --short HEAD)
+    say "updated %s -> %s: v%s" "$old" "$new" "$(clone_version "$repo")"
+}
+
 main() {
     local opt_env="" cmd
     while [ $# -gt 0 ]; do
@@ -588,6 +741,12 @@ main() {
     shift
     case $cmd in
         help) usage; exit 0 ;;
+        update) cmd_update "$@"; exit $? ;;
+        config)
+            OPT_ENV=$opt_env
+            TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/rig-remote.XXXXXX")
+            trap 'rm -rf "$TMP_DIR"' EXIT
+            cmd_config "$@"; exit $? ;;
         doctor | status | check | cancel | list | submit | wait | fetch | run) ;;
         *) die "unknown command '%s' (see: $PROG help)" "$cmd" ;;
     esac
