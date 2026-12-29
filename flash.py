@@ -19,8 +19,9 @@ import serial
 
 from rig import devices, ppk2
 from rig.backends import FlashError
-from rig.flash import DEFAULT_ADAPTER_KHZ, detect_chip, program
+from rig.flash import RP_CANDIDATES, detect_chip, program
 from rig.logging_setup import setup
+from rig.targets import resolve_target
 
 DEFAULT_TARGET = "auto"
 
@@ -49,7 +50,7 @@ def main() -> int:
     ap.add_argument("--probe-serial", default=None,
                     help="Serial number of the Debug Probe. May only be omitted "
                          "if exactly one probe is on the bus.")
-    ap.add_argument("--khz", type=int, default=DEFAULT_ADAPTER_KHZ)
+    ap.add_argument("--khz", type=int, default=None)
     ap.add_argument("--target", default=DEFAULT_TARGET,
                     help="openocd target script without .cfg, or 'auto' for "
                          f"chip detection (default: {DEFAULT_TARGET})")
@@ -106,10 +107,10 @@ def main() -> int:
         else:
             log.info("PPK2 output stays off (--power not set)")
 
-        target = (detect_chip(serial, args.khz, log)
+        target = (detect_chip(serial, RP_CANDIDATES, log, khz=args.khz)
                   if args.target == "auto" else args.target)
-        program(args.elf.resolve(), serial, target, args.khz, args.retries, log,
-                verify=not args.no_verify, reset=not args.no_reset)
+        program(args.elf.resolve(), serial, resolve_target(target), args.retries, log,
+                khz=args.khz, verify=not args.no_verify, reset=not args.no_reset)
     except FlashError as e:
         log.error("%s", e)
         return 1
