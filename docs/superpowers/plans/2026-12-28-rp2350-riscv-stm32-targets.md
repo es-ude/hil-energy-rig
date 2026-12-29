@@ -27,6 +27,8 @@
 - No new dependencies. No version bump. Python is run only through `uv run`.
 - `install.sh` functions above the `RIG_INSTALL_LIB` return stay in the bash 3.2 subset; the script stays shellcheck-clean (`-S warning`).
 - Commits: one per task, message body ends with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- `tests/test_version.py` is off-limits: the user is changing it on another branch. Its `b"\x7fELF"` dummy never goes through the arch check, so it needs no migration.
+- `rig/session.py` stays unchanged: `EXPECTED_SYS_CLK_KHZ.get(entry.dut)` already skips the clock check for duts without an entry (the STM32s).
 - Baseline on `master`: 858 passed, 2 skipped, 1 failed. The failure, `tests/test_version.py::test_describe_uses_git_describe_when_present` (`git tag` exits 128 in a temp repo), is pre-existing and is fixed on another branch. It stays out of scope: never "fix" it here.
 
 ## Review Focus
@@ -240,7 +242,8 @@ Detect, per candidate, after `_run`:
 
 - [ ] **Step 3: Implement**
   - `validate_bundle` calls `require_arch(p, TARGETS[m.dut])` after the dut check and converts `ElfError` to `ManifestError(str(e))`.
-  - `_preflight` computes `self.elf` first, then puts `arch=elf_arch(self.elf)` into the same `meta.update` as `elf`. No re-check against the dut in rig-run.
+  - `_preflight` keeps its `meta.update(elf=..., git_sha=..., ...)` exactly where it is, so a job that fails later in preflight still records them. Add `self.meta["arch"] = elf_arch(self.elf)` right after `self.elf = elf_path(...)`.
+  - No re-check against the dut in rig-run (submit validated it). An `ElfError` there fails the job through `run()`'s catch-all like any preflight error; no extra handling.
 
 - [ ] **Step 4: Run `uv run pytest -q`.** Every fixture that now fails because its dummy ELF is `b"\x7fELF"` (or similar) switches to `tests._elf.write_elf`/`elf_header`. Tests that compare bytes (`test_ctl.py::test_selftest_default_elf_is_per_dut`) use `elf_header() + b"2"`-style payloads. Fixtures that still pass stay unchanged. Expected: no new failures.
 
@@ -341,6 +344,12 @@ Behaviour (spec §5.7):
 
 - [ ] **Step 5: Commit** (`feat: rigctl selftest --dry-run`)
 
+**Checkpoint after Task 7 (controller, before Task 8).** This is the workstation dry-run from Task 12, run early because it is the first contact with the fork's openocd and the cheapest test of the `USE_CORE` prefix and the STM32-free RP argv.
+- Copy the branch to a temporary directory on the workstation.
+- Run `rigctl selftest <rig> --dry-run` for rig-a..rig-d with the installed Arm ELFs via `--elf`.
+- Use one plain command per ssh call (no `;`, `&`, `>` or backticks, which auto mode hard-denies).
+- If a step is blocked, stop and ask the user. A failed config check there sends the fix back into Task 3 before anything else is built on it.
+
 ---
 
 ### Task 8: Firmware: `rig_marker` on Hazard3 RISC-V
@@ -360,7 +369,10 @@ Behaviour (spec §5.7):
 - [ ] **Step 3: Compile and inspect.** `$SP` = `/private/tmp/claude-502/s/368190572634/scratchpad`, which holds the toolchain unpacked by the controller. Run with build dirs under `$SP`:
   - `cmake -S firmware -B $SP/fw-riscv -G Ninja -DPICO_SDK_PATH=$HOME/work/pico-sdk -DPICO_PLATFORM=rp2350-riscv -DPICO_BOARD=pico2 -DPICO_TOOLCHAIN_PATH=$SP/riscv-toolchain/bin -DPICO_GCC_TRIPLE=riscv32-pico-elf`, then `cmake --build $SP/fw-riscv --target rig_selftest`.
   - The same for `-DPICO_BOARD=pico2` (Arm) into `$SP/fw-rp2350`, and `-DPICO_BOARD=pico` into `$SP/fw-rp2040`, with the local arm toolchain.
-  - `$SP/riscv-toolchain/bin/riscv32-pico-elf-objdump -d --disassemble=rig_hw_init $SP/fw-riscv/rig_selftest.elf` contains `csrci` with `0x320` (or `mcountinhibit`), and `riscv32-pico-elf-objdump -d $SP/fw-riscv/rig_selftest.elf | grep -ci "e0001\|e000e"` prints 0.
+  - Write `$SP/riscv-toolchain/bin/riscv32-pico-elf-objdump -d --no-show-raw-insn $SP/fw-riscv/rig_selftest.elf` to `$SP/fw-riscv/dis.txt`. Then:
+    - `grep -c "csrci.*mcountinhibit\|csrci.*0x320" $SP/fw-riscv/dis.txt` must print ≥ 1. Search the whole disassembly: the helper may not be inlined into `rig_hw_init`.
+    - `grep -ci "0xe0001\|0xe000e" $SP/fw-riscv/dis.txt` must print 0. That means no PPB address in any `lui`/immediate operand; raw encodings are hidden by `--no-show-raw-insn`.
+    - For contrast, the same grep on the Arm ELF's `arm-none-eabi-objdump -d --no-show-raw-insn` literal pool is not needed: Arm keeps DWT on purpose.
   - `uv run python -I -c "import sys; from rig.elf import elf_arch; import pathlib; print(elf_arch(pathlib.Path(sys.argv[1])))" $SP/fw-riscv/rig_selftest.elf` prints `riscv`; on `$SP/fw-rp2350/rig_selftest.elf` it prints `arm`. This also proves `elf_arch` on real ELFs.
 
 - [ ] **Step 4: Run `uv run pytest tests/test_rig_marker_host.py -q`.** Expected: pass.
@@ -384,15 +396,18 @@ Behaviour (spec §5.7):
   - `test_riscv_toolchain_prefers_the_sdk_order(tmp_path)`: `a/riscv-none-elf-gcc` and `b/riscv32-pico-elf-gcc` are both executable; search `"::a:b"` gives `riscv32-pico-elf <b>`.
   - `test_riscv_toolchain_skips_non_executables`: a non-executable `riscv32-pico-elf-gcc` in `a` and an executable `riscv32-unknown-elf-gcc` in `b` give `riscv32-unknown-elf <b>`.
   - `test_riscv_toolchain_none`: an empty dir prints nothing and returns 1.
+  - `test_riscv_build_cannot_abort_the_install`: a text pin, because `install.sh` runs under `set -euo pipefail` and the lib tests never run the main body. The script contains `if rv=$(riscv_toolchain "` (the guarded call), and the login-PATH lookup line ends in `|| true)`. A bare `x=$(riscv_toolchain …)` would kill the install on every host without the toolchain.
   - Extend `test_script_order_gate_migrations_config_check_restart` only if the new code adds an ordering constraint; it must not.
 
 - [ ] **Step 2: Run them and see them fail.** Run: `uv run pytest tests/test_install.py -q`.
 
 - [ ] **Step 3: Implement.**
   - Function comment: why the lookup is needed (spec §5.8: install.sh runs under sudo; `as_admin` is not a login shell, so neither the admin's PATH nor their `PICO_TOOLCHAIN_PATH` reaches cmake).
-  - Search path: the admin's login-shell PATH, obtained the way `UV` is (`sudo -u "$ADMIN" -i bash -lc 'printf %s "$PATH"'`), plus `$ADMIN_HOME/.local/opt/riscv-toolchain/bin`.
-  - Inside the existing toolchain branch, after the Arm loop, if found: configure `$DEST/firmware/build-rp2350-riscv` with `-DPICO_PLATFORM=rp2350-riscv -DPICO_BOARD=pico2 -DPICO_TOOLCHAIN_PATH=<dir> -DPICO_GCC_TRIPLE=<triple>`. Build `rig_selftest`, install it as `firmware/build/rig_selftest-rp2350-riscv.elf` with the same stamp, and print the same echo line.
-  - Otherwise warn: `WARNING: no RISC-V toolchain (riscv32-pico-elf-gcc, ... on the admin's PATH or in $ADMIN_HOME/.local/opt/riscv-toolchain/bin): rig_selftest-rp2350-riscv.elf not rebuilt`.
+  - Search path: the admin's login-shell PATH, obtained the way `UV` is (`ADMIN_PATH=$(sudo -u "$ADMIN" -i bash -lc 'printf %s "$PATH"' 2>/dev/null || true)`), plus `$ADMIN_HOME/.local/opt/riscv-toolchain/bin`.
+  - Inside the existing toolchain branch, after the Arm loop: `if rv=$(riscv_toolchain "$ADMIN_PATH:$ADMIN_HOME/.local/opt/riscv-toolchain/bin"); then … else <warn>; fi`. The triple is `${rv%% *}` and the dir is `${rv#* }`.
+  - If found: configure `$DEST/firmware/build-rp2350-riscv` with `-DPICO_PLATFORM=rp2350-riscv -DPICO_BOARD=pico2 -DPICO_TOOLCHAIN_PATH=<dir> -DPICO_GCC_TRIPLE=<triple>` and build `rig_selftest`. Wrap configure and build in one `if as_admin cmake … && as_admin cmake --build …; then`. On success, install the ELF as `firmware/build/rig_selftest-rp2350-riscv.elf` with the same stamp and print the same echo line.
+  - A failed RISC-V build only warns (`WARNING: RISC-V selftest build failed: rig_selftest-rp2350-riscv.elf not rebuilt`). The optional ELF must not stop the install, and with it the Arm rigs.
+  - Not found: warn `WARNING: no RISC-V toolchain (riscv32-pico-elf-gcc, ... on the admin's PATH or in $ADMIN_HOME/.local/opt/riscv-toolchain/bin): rig_selftest-rp2350-riscv.elf not rebuilt`.
   - Update the step comment (one ELF per DUT and architecture).
   - README toolchain table row: `riscv-toolchain-16` from `raspberrypi/pico-sdk-tools` release `v2.3.1-0`, unpacked to `~/.local/opt/riscv-toolchain`, triple `riscv32-pico-elf`. It is needed only for the RISC-V selftest ELF; pico-sdk ≥ 2.3.0 finds the triple itself.
 
@@ -447,9 +462,8 @@ Every board fact carries its source (document and section/page as the research f
   - rig-a/rig-c fail the openocd config check, because the rp2350 candidate's cfg is missing on Homebrew 0.12.0. That shows the check works.
   - rig-b/rig-d fail it for the same reason.
   - Record the output.
-- [ ] Workstation (user-approved 2026-12-28):
-  - Unpack `riscv-toolchain-16-x86_64-lin.tar.gz` into `~/.local/opt/riscv-toolchain`.
-  - Copy the branch to a temporary directory and build the RISC-V selftest ELF there.
-  - Run `rigctl selftest <rig> --dry-run` for rig-a..rig-d against the live registry. Installed Arm ELFs come via `--elf`; the RISC-V ELF uses `--arch riscv --elf`.
+- [ ] Workstation (user-approved 2026-12-28; the toolchain is unpacked into `~/.local/opt/riscv-toolchain` before Task 1):
+  - Refresh the temporary copy to the final branch and build the RISC-V selftest ELF there with that toolchain.
+  - Repeat the checkpoint's `rigctl selftest <rig> --dry-run` for rig-a..rig-d against the live registry. Installed Arm ELFs come via `--elf`; on rig-b/rig-d, also run `--arch riscv --elf <riscv elf>`.
   - No install, no job. If auto mode blocks a step, stop and ask the user.
 - [ ] `/adversarial-review` on `git diff master...HEAD`. Triage every finding; apply no fix without the user's approval.

@@ -247,8 +247,8 @@ Debug-Probe-only: an ST-Link rig would report "probe not on the bus", which is d
     `catch {reset run}`) only runs on hardware (§9). A Tcl syntax error in those `-c` strings
     is caught only by the unit tests that pin the argv.
   - The real units are the live registry `/srv/rig/registry/rigs.toml` on the rig host with the
-    fork's openocd. Locally, rig-b/rig-d fail the config check by design, because Homebrew
-    0.12.0 has no `rp2350.cfg`. Selftest ELFs are not in git (`firmware/build*/`), so a local
+    fork's openocd. Locally, all four RP rigs fail the config check by design: Homebrew 0.12.0
+    has no `rp2350.cfg`, and rp2350 is the first detect candidate on RP2040 rigs too. Selftest ELFs are not in git (`firmware/build*/`), so a local
     run needs a local build or `--elf`.
 
 ### 5.8 Firmware
