@@ -12,6 +12,9 @@ import subprocess
 import numpy as np
 import pytest
 
+from rig.targets import resolve_target
+from tests._elf import write_elf
+
 ROOT = pathlib.Path(__file__).parents[1]
 TOOLS = ["drift.py", "smoke_ppk2.py", "uart_collect.py", "flash.py"]
 TRAINING = re.compile(r"train|forward|backward|optim|e_step", re.IGNORECASE)
@@ -135,3 +138,43 @@ def test_uart_collect_caps_the_unterminated_tail(monkeypatch):
     monkeypatch.setattr(uc.serial, "Serial", _FakeSerial([b"x" * (3 * MAX_LINE_BYTES)]))
     (line,) = uc.read_lines("/dev/null", 115200, 0.05, logging.getLogger("t"))
     assert line == "x" * MAX_LINE_BYTES + " [no line ending, truncated]"
+
+
+def _flash_tool(monkeypatch, tmp_path, argv):
+    """flash.main()'s environment without hardware; returns (tool, program calls)."""
+    calls = []
+    monkeypatch.setattr("rig.flash.program", lambda *a, **kw: calls.append((a, kw)))
+    spec = importlib.util.spec_from_file_location("flash_tool", ROOT / "flash.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)          # after the patch: it imports program by name
+
+    def no_uart(serial):
+        raise mod.devices.DeviceNotFound("no CDC port")
+
+    monkeypatch.setattr(mod.devices, "warn_if_pico_usb_connected", lambda: None)
+    monkeypatch.setattr(mod.devices, "find_probe_uart", no_uart)
+    monkeypatch.setattr("rig.logging_setup.LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr("sys.argv", ["flash.py", *argv])
+    return mod, calls
+
+
+def test_flash_tool_refuses_wrong_arch(tmp_path, monkeypatch, caplog):
+    elf = write_elf(tmp_path / "fw.elf", "riscv")
+    tool, calls = _flash_tool(monkeypatch, tmp_path,
+                              [str(elf), "--target", "rp2040", "--probe-serial", "E664"])
+    assert tool.main() == 2
+    assert calls == []
+    assert ("flash", logging.ERROR, "elf is riscv, rp2040 runs arm only") in caplog.record_tuples
+
+
+def test_flash_tool_unknown_target_skips_arch_check(tmp_path, monkeypatch, caplog):
+    elf = write_elf(tmp_path / "fw.elf", "riscv")
+    tool, calls = _flash_tool(monkeypatch, tmp_path,
+                              [str(elf), "--target", "nrf52", "--probe-serial", "E664",
+                               "--interface", "interface/stlink.cfg"])
+    assert tool.main() == 0
+    ((args, kwargs),) = calls
+    assert args[:4] == (elf.resolve(), "E664", resolve_target("nrf52"), 2)
+    assert kwargs == {"interface": "interface/stlink.cfg", "khz": None,
+                      "verify": True, "reset": True}
+    assert "unknown target nrf52: today's recipe, ELF architecture not checked" in caplog.messages

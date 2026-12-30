@@ -7,6 +7,9 @@ through the probe.  For that the Pico must be powered by the PPK2.
 The rig has several probes on the same bus, so openocd is always pinned to
 one serial number (--probe-serial); the actual work is done by `rig.flash`,
 this script is only the manual front end for it.
+
+An ST-Link needs `--interface interface/stlink.cfg --probe-serial <iSerial>`:
+the probe auto-pick finds only Debug Probes.
 """
 from __future__ import annotations
 
@@ -19,9 +22,10 @@ import serial
 
 from rig import devices, ppk2
 from rig.backends import FlashError
+from rig.elf import ElfError, require_arch
 from rig.flash import RP_CANDIDATES, detect_chip, program
 from rig.logging_setup import setup
-from rig.targets import resolve_target
+from rig.targets import DEFAULT_INTERFACE, TARGETS, resolve_target
 
 DEFAULT_TARGET = "auto"
 
@@ -50,10 +54,14 @@ def main() -> int:
     ap.add_argument("--probe-serial", default=None,
                     help="Serial number of the Debug Probe. May only be omitted "
                          "if exactly one probe is on the bus.")
-    ap.add_argument("--khz", type=int, default=None)
+    ap.add_argument("--interface", default=DEFAULT_INTERFACE,
+                    help="openocd interface script of the probe "
+                         f"(default: {DEFAULT_INTERFACE})")
+    ap.add_argument("--khz", type=int, default=None,
+                    help="default: the target's speed (RP 5000 kHz, STM32: the cfg's)")
     ap.add_argument("--target", default=DEFAULT_TARGET,
-                    help="openocd target script without .cfg, or 'auto' for "
-                         f"chip detection (default: {DEFAULT_TARGET})")
+                    help="auto, a known dut (rp2040, rp2350, stm32f4x, stm32f7x), or any "
+                         "openocd target script name without .cfg")
     ap.add_argument("--no-verify", action="store_true",
                     help="Do not read the flash back after writing")
     ap.add_argument("--no-reset", action="store_true",
@@ -107,10 +115,23 @@ def main() -> int:
         else:
             log.info("PPK2 output stays off (--power not set)")
 
-        target = (detect_chip(serial, RP_CANDIDATES, log, khz=args.khz)
-                  if args.target == "auto" else args.target)
-        program(args.elf.resolve(), serial, resolve_target(target), args.retries, log,
-                khz=args.khz, verify=not args.no_verify, reset=not args.no_reset)
+        if args.target == "auto":
+            target = TARGETS[detect_chip(serial, RP_CANDIDATES, log, args.interface,
+                                         args.khz)]
+        else:
+            target = resolve_target(args.target)
+        if target.dut in TARGETS:
+            try:
+                require_arch(args.elf, target)
+            except ElfError as e:
+                log.error("%s", e)
+                return 2
+        else:
+            log.info("unknown target %s: today's recipe, ELF architecture not checked",
+                     target.dut)
+        program(args.elf.resolve(), serial, target, args.retries, log,
+                interface=args.interface, khz=args.khz,
+                verify=not args.no_verify, reset=not args.no_reset)
     except FlashError as e:
         log.error("%s", e)
         return 1
