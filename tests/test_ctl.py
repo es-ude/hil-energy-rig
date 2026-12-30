@@ -11,6 +11,7 @@ from rig.check import stream_gap_tol_ms
 from rig.manifest import load_manifest
 from rig.spool import Spool
 from rig.trace import TRACE_FILES
+from tests._elf import elf_header, write_elf
 from tests._results import span, write_result
 
 REG = '''
@@ -51,7 +52,7 @@ def bundle(spool: Spool, name="b") -> pathlib.Path:
     b = spool.staging / "leo" / name
     b.mkdir(parents=True)
     (b / "manifest.toml").write_text(MANIFEST)
-    (b / "fw.elf").write_bytes(b"\x7fELF")
+    write_elf(b / "fw.elf")
     return b
 
 
@@ -123,7 +124,7 @@ def _fake_daemon(spool: Spool, ok=True, results=write_result):
 
 def _elf(tmp_path) -> str:
     p = tmp_path / "rig_selftest.elf"
-    p.write_bytes(b"\x7fELF")
+    write_elf(p)
     return str(p)
 
 
@@ -288,14 +289,14 @@ def test_selftest_default_elf_is_per_dut(env, tmp_path, capsys, monkeypatch):
     assert ctl.main(["selftest", "rig-f"]) == 2
     capsys.readouterr()
     monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
-    (build / "rig_selftest-rp2350.elf").write_bytes(b"\x7fELF2")
+    write_elf(build / "rig_selftest-rp2350.elf", tail=b"2")
     (build / "rig_selftest-rp2350.elf.stamp").write_text("v0.2.9 2026-09-15T12:00:00\n")
     assert ctl.main(["selftest", "rig-f", "--runs", "2"]) == 0
     out = capsys.readouterr().out
     assert "selftest elf " in out and "v0.2.9 2026-09-15T12:00:00" in out
     done = list(env.done.iterdir())
     assert len(done) == 2
-    assert all((d / "rig_selftest.elf").read_bytes() == b"\x7fELF2" for d in done)
+    assert all((d / "rig_selftest.elf").read_bytes() == elf_header() + b"2" for d in done)
 
 
 def test_spool_permission_error_is_a_message_not_a_traceback(env, capsys):

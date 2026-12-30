@@ -13,6 +13,7 @@ from rig.selftest import (SELFTEST_MAX_DURATION_S, SELFTEST_TIMEOUT_S, SPREAD_TO
                           write_selftest_bundle)
 from rig.signals import N_SIGNALS, signal_name
 from rig.synth import FRAME_MS, FRAMES, SYNC_GAP_MS, build_selftest_span, width_ms
+from tests._elf import elf_header, write_elf
 
 ENTRY = RigEntry("rig-a", "rp2350", "P", "K", 1, {})
 BAND = RigEntry("rig-a", "rp2350", "P", "K", 1, {}, selftest_e_frame_uJ=(100.0, 200.0))
@@ -178,7 +179,7 @@ def test_no_energy_at_all_fails():
 
 def _bundle(tmp_path):
     elf = tmp_path / "rig_selftest.elf"
-    elf.write_bytes(b"\x7fELF")
+    write_elf(elf)
     (tmp_path / "staging").mkdir()
     dest = tmp_path / "staging" / "leo" / "selftest-x"
     return write_selftest_bundle(dest, elf, ENTRY)
@@ -196,7 +197,7 @@ def test_write_bundle(tmp_path):
     b = _bundle(tmp_path)
     text = (b / "manifest.toml").read_text()
     assert "repeats" not in text and "n_steps" not in text
-    assert (b / "rig_selftest.elf").read_bytes() == b"\x7fELF"
+    assert (b / "rig_selftest.elf").read_bytes() == elf_header()
     m = validate_bundle(b, REGISTRY)         # the daemon must accept what we write
     assert m.rig_id == "rig-a" and m.start == "uart"
     assert m.max_duration_s == 10 and m.timeout_s == 60

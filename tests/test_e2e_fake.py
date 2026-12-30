@@ -14,6 +14,7 @@ import tomli_w
 from rig.channels import SCHEMA, read_channels_csv
 from rig.signals import N_SIGNALS, signal_name
 from rig.trace import TRACE_FILES, open_trace
+from tests._elf import write_elf
 
 REG = '''
 [rig-f]
@@ -117,11 +118,11 @@ def measurement(max_duration_s=10, timeout_s=30, **extra):
     return "\n".join(f"{k} = {v!r}" for k, v in vals.items())
 
 
-def bundle(spool, name="b", **ms):
+def bundle(spool, name="b", arch="arm", **ms):
     b = spool / "staging" / "leo" / name
     b.mkdir(parents=True)
     (b / "manifest.toml").write_text(MANIFEST.format(measurement=measurement(**ms)))
-    (b / "fw.elf").write_bytes(b"\x7fELF")
+    write_elf(b / "fw.elf", arch)
     return b
 
 
@@ -169,6 +170,7 @@ def test_generic_job_ends_by_end_request(world):
         rows, meta = assert_generic_results(job)
         assert meta["end_reason"] == "end"
         assert meta["job_status"] == "ok"
+        assert meta["arch"] == "arm"
         assert meta["start_mode"] == "uart"
         assert meta["backend"] == "fake"
         assert 0 < meta["duration_s"] < 10
@@ -181,6 +183,17 @@ def test_generic_job_ends_by_end_request(world):
         assert r.returncode == 0, r.stdout + r.stderr
         assert f"off {RIG}" in contents(tmp / "off.log")
         assert rig_jobs(spool) == []
+    finally:
+        stop_rigd(d)
+
+
+def test_riscv_job_records_its_arch(world):
+    _, spool, env, _ = world
+    d = start_rigd(env)
+    try:
+        wait_ready(spool)
+        jid = submit(env, bundle(spool, arch="riscv", max_duration_s=10, timeout_s=30))
+        assert meta_of(wait_finished(spool, jid, "done"))["arch"] == "riscv"
     finally:
         stop_rigd(d)
 

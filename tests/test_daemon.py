@@ -18,6 +18,7 @@ from rig.daemon import Daemon, measuring_start
 from rig.fake import FakeBackend
 from rig.registry import parse_registry
 from rig.spool import MEASURING_MARKER, Spool, read_job
+from tests._elf import write_elf
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 REG = '''
@@ -112,7 +113,7 @@ def submit(spool, name="b", timeout=60, max_duration=10, dut="rp2350", now=None)
     b.mkdir(parents=True)
     (b / "manifest.toml").write_text(
         MANIFEST.format(dut=dut, timeout=timeout, max_duration=max_duration))
-    (b / "fw.elf").write_bytes(b"\x7fELF")
+    write_elf(b / "fw.elf")
     return spool.submit(b, "leo", now)      # now: FIFO order is the job id, second by second
 
 

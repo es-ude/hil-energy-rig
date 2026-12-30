@@ -20,6 +20,7 @@ import time
 import pytest
 
 from rig.spool import Spool
+from tests._elf import write_elf
 from tests.test_ctl import MANIFEST, REG
 
 ROOT = pathlib.Path(__file__).parents[1]
@@ -455,7 +456,7 @@ def staged_bundle(w: W, name="b", where=None) -> pathlib.Path:
     b = (where or w.spool.staging / USER) / name
     b.mkdir(parents=True)
     (b / "manifest.toml").write_text(MANIFEST)
-    (b / "fw.elf").write_bytes(b"\x7fELF")
+    write_elf(b / "fw.elf")
     return b
 
 

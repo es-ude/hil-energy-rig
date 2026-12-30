@@ -28,6 +28,7 @@ from rig.signals import N_SIGNALS, SAMPLE_RATE_HZ, signal_name
 from rig.synth import FRAMES, build_selftest_span
 from rig.trace import TraceWriter, open_trace
 from rig.uart import CONTROL_START, clean
+from tests._elf import write_elf
 
 ENTRY = RigEntry("rig-f", "rp2350", "P", "K", 1,
                  {f"d{n}": f"GP{n + 2}" for n in range(8)}, backend="fake")
@@ -66,7 +67,7 @@ def job(tmp_path):
     d = tmp_path / "job"
     d.mkdir()
     write_manifest(d)
-    (d / "fw.elf").write_bytes(b"\x7fELF")
+    write_elf(d / "fw.elf")
     (d / "job.toml").write_text('job_id = "j1"\nsubmitter = "leo"\n')
     return d
 
