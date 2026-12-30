@@ -282,7 +282,7 @@ if [ -d "$PICO_SDK_PATH" ] && command -v arm-none-eabi-gcc >/dev/null && command
         echo "$stamp" > "$DEST/firmware/build/rig_selftest-$dut.elf.stamp"
         echo "rig_selftest-$dut.elf <- $board, $stamp"
     done
-    ADMIN_PATH=$(sudo -u "$ADMIN" -i bash -lc 'printf %s "$PATH"' 2>/dev/null || true)
+    ADMIN_PATH=$(sudo -u "$ADMIN" -i bash -lc 'printenv PATH' 2>/dev/null || true)
     if rv=$(riscv_toolchain "$ADMIN_PATH:$ADMIN_HOME/.local/opt/riscv-toolchain/bin"); then
         # its own build dir: cmake cannot switch the platform of an existing one
         bdir="$DEST/firmware/build-rp2350-riscv"
