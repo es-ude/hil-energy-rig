@@ -1,3 +1,5 @@
+import os
+
 import rig
 
 
@@ -80,9 +82,12 @@ def test_describe_same_tag_is_quiet(tmp_path):
     assert not any("update available" in l for l in lines)
 
 
-def test_describe_uses_git_describe_when_present(tmp_path):
+def test_describe_uses_git_describe_when_present(tmp_path, monkeypatch):
     import subprocess
     from rig import version as V
+    # The developer's git config must not matter (tag.gpgsign makes `git tag` want a message).
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     inst = _install(tmp_path)
     subprocess.run(["git", "init", "-q", str(inst)], check=True)
     subprocess.run(["git", "-C", str(inst), "-c", "user.name=t", "-c", "user.email=t@t",
