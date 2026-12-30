@@ -88,6 +88,7 @@ def test_rp2350_detect_argv(popen):
     assert F.RP2350_HALT_GUARD == ("if {[[target current] curstate] ne {halted}} "
                                    '{echo "rig-not-halted [target current]"; shutdown error}')
     assert F.RP2350_ACTIVE_ECHO == 'echo "rig-active-core [target current]"'
+    assert F.RP2350_FINAL_RESET == 'if {[catch {reset run} e]} {echo "rig-reset-unconfirmed $e"}'
     assert F.detect_cmds("E664", (RP2350,)) == [RP2350_PREFIX + [
         "-c", "init", "-c", F.RP2350_SELECT, "-c", "reset halt",
         "-c", F.RP2350_HALT_GUARD, "-c", F.RP2350_ACTIVE_ECHO, "-c", "shutdown"]]
@@ -194,7 +195,17 @@ def test_rp2350_program_sequence(popen, elf):
     F.program(elf, "E664", RP2350)
     assert popen.procs[0].cmd == RP2350_PREFIX + [
         "-c", "init", "-c", F.RP2350_SELECT, "-c", f"program {{{elf}}} verify",
-        "-c", "poll off", "-c", "catch {reset run}", "-c", "shutdown"]
+        "-c", "poll off", "-c", F.RP2350_FINAL_RESET, "-c", "shutdown"]
+
+
+@pytest.mark.parametrize("out,expected", [
+    ("** Verified OK **\nrig-reset-unconfirmed boom\n", "boom"),
+    ("rig-reset-unconfirmed \nshutdown command invoked\n", ""),
+    ("** Verified OK **\n", None),
+])
+def test_program_returns_the_unconfirmed_reset_error(popen, elf, out, expected):
+    popen.script = [(0, out, 0)]
+    assert F.program(elf, "E664", RP2350) == expected
 
 
 def test_rp2350_program_without_verify_and_reset_stays_halted(popen, elf):

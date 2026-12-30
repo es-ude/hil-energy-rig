@@ -45,11 +45,14 @@ RP2350_SELECT = "if {[rp2350.rv0 was_examined]} {targets rp2350.rv0}"
 RP2350_HALT_GUARD = ("if {[[target current] curstate] ne {halted}} "
                      '{echo "rig-not-halted [target current]"; shutdown error}')
 RP2350_ACTIVE_ECHO = 'echo "rig-active-core [target current]"'
+RP2350_FINAL_RESET = 'if {[catch {reset run} e]} {echo "rig-reset-unconfirmed $e"}'
 RP_CANDIDATES = tuple(TARGETS[d] for d in DETECT_ORDER)
 
 # Line start only: openocd quotes the failing Tcl source, marker included, in its errors.
 _NOT_HALTED = re.compile(r"^rig-not-halted (\S+)", re.MULTILINE)
 _ACTIVE_CORE = re.compile(r"^rig-active-core (\S+)", re.MULTILINE)
+# A literal space: \s would run on into the next line when the error text is empty.
+_RESET_UNCONFIRMED = re.compile(r"^rig-reset-unconfirmed (.*)", re.MULTILINE)
 # The name only, never rNpM; the M7 erratum warnings around it do not match.
 _CORE_LINE = re.compile(r"\] (\S+) r\d+p\d+ processor detected")
 
@@ -154,9 +157,10 @@ def program_cmd(elf: pathlib.Path, probe_serial: str, target: Target,
         # program's own `reset` is `poll off` then `reset run`. Caught: after a flash of
         # the other architecture the bootrom switches ARCHSEL and reboots within about
         # 1 ms, while openocd is still inside its reset proc, so the reset can report an
-        # error although the new image boots. A reset that really failed shows up as
-        # the missing banner.
-        commands += ["poll off", "catch {reset run}"]
+        # error although the new image boots. The caught error is echoed as a line-start
+        # marker so the hand tool can warn; rig-run relies on the banner, which a reset
+        # that really failed leaves missing.
+        commands += ["poll off", RP2350_FINAL_RESET]
     return openocd_cmd(probe_serial, target, [*commands, "shutdown"], interface, khz)
 
 
@@ -225,10 +229,12 @@ def _identify(target: Target, out: str, log) -> str:
 def program(elf: pathlib.Path, probe_serial: str, target: Target, retries: int = 2, log=None,
             interface: str = DEFAULT_INTERFACE, khz: int | None = None,
             verify: bool = True, reset: bool = True,
-            budget_s: float = OPENOCD_MAX_S, pump: Pump | None = None) -> None:
+            budget_s: float = OPENOCD_MAX_S, pump: Pump | None = None) -> str | None:
     """verify/reset off is for the hand tool (flash.py) only, e.g. to attach a
     debugger to the freshly flashed, still halted chip. rig-run keeps both.
-    All attempts and the pauses between them share budget_s."""
+    All attempts and the pauses between them share budget_s. A returned text
+    (possibly empty) says the rp2350 final reset reported an error; the image is
+    flashed and verified either way."""
     log = log or _log
     cmd = program_cmd(elf, probe_serial, target, interface, khz, verify, reset)
     deadline = time.monotonic() + budget_s
@@ -238,7 +244,8 @@ def program(elf: pathlib.Path, probe_serial: str, target: Target, retries: int =
         rc, out = _run(cmd, deadline - time.monotonic(), pump, "flash", attempt, attempts)
         if rc == 0:
             log.info("flashed %s via probe %s (%s)", elf.name, probe_serial, target.dut)
-            return
+            m = _RESET_UNCONFIRMED.search(out)
+            return m.group(1) if m else None
         log.warning("openocd failed (attempt %d/%d)", attempt, attempts)
         if attempt < attempts:
             _pause(min(RETRY_PAUSE_S, max(0.0, deadline - time.monotonic())), pump)

@@ -130,9 +130,13 @@ def main() -> int:
         else:
             log.info("unknown target %s: plain recipe, ELF architecture not checked",
                      target.dut)
-        program(args.elf.resolve(), serial, target, args.retries, log,
-                interface=args.interface, khz=args.khz,
-                verify=not args.no_verify, reset=not args.no_reset)
+        unconfirmed = program(args.elf.resolve(), serial, target, args.retries, log,
+                              interface=args.interface, khz=args.khz,
+                              verify=not args.no_verify, reset=not args.no_reset)
+        if unconfirmed is not None:
+            log.warning("final reset not confirmed: %s. The image is flashed and verified; "
+                        "if the UART shows no banner, power-cycle the DUT.",
+                        unconfirmed or "openocd gave no reason")
     except FlashError as e:
         log.error("%s", e)
         return 1

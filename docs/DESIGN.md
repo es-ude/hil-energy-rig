@@ -355,7 +355,7 @@ for the RP2350 the checks are §9 item 7.
 | `dut` | detect | program |
 |---|---|---|
 | `rp2040` | `init; reset halt; shutdown` | `program {<elf>} verify reset exit` |
-| `rp2350` | `init`, select the active core, `reset halt`, halt guard, `echo "rig-active-core [target current]"`, `shutdown` | `init`, select, `program {<elf>} verify`, `poll off`, `catch {reset run}`, `shutdown` |
+| `rp2350` | `init`, select the active core, `reset halt`, halt guard, `echo "rig-active-core [target current]"`, `shutdown` | `init`, select, `program {<elf>} verify`, `poll off`, `if {[catch {reset run} e]} {echo "rig-reset-unconfirmed $e"}`, `shutdown` |
 | `stm32f4x`, `stm32f7x` | `init; reset halt; shutdown` | `program {<elf>} verify reset exit` |
 
 * **RP2350, one config for both architectures.** `USE_CORE` puts cm0/cm1 and
@@ -372,7 +372,9 @@ for the RP2350 the checks are §9 item 7.
 * **RP2350 final reset.** It is wrapped in `catch`: after a flash of the other
   architecture the bootrom switches and reboots within about 1 ms, while
   openocd is still resetting, so the reset can report an error although the
-  new image boots. A reset that really failed shows up as the missing banner.
+  new image boots. The caught error is echoed as `rig-reset-unconfirmed <error>`:
+  `flash.py` warns on it and still exits 0, while rig-run relies on the banner,
+  which a reset that really failed leaves missing.
 * **STM32 examine-end override.**
   `stm32f4x.cpu configure -event examine-end { mmw 0xE0042004 0 0x7; mmw 0xE0042008 0x1800 0 }`
   (F7: `stm32f7x.cpu`) replaces the stock handler, whose DBGMCU bits keep the clocks running in Sleep, Stop and

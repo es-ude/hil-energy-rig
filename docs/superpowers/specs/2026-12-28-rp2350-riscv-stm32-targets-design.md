@@ -119,15 +119,17 @@ target/rp2350.cfg -c "adapter speed 5000"`):
     did not halt"), with openocd's output, and does **not** fall through to rp2040. Otherwise
     the likeliest failure of this untested recipe would surface as "no known chip … is the DUT
     powered?" with RP2040 output.
-- program: `init`, select, `program {<elf>} verify`, `poll off`, `catch {reset run}`, `shutdown`.
+- program: `init`, select, `program {<elf>} verify`, `poll off`, `if {[catch {reset run} e]} {echo "rig-reset-unconfirmed $e"}`, `shutdown`.
   A failed write or verify still exits non-zero. The final reset is wrapped in `catch`:
   - After a flash of the other architecture, the bootrom finds the image's IMAGE_DEF, writes
     ARCHSEL and reboots by watchdog within about 1 ms. openocd is still inside its reset proc
     (50 ms sleeps, AP reads), so the reset can report an error although the new image boots.
   - If the reset really failed, the image does not boot and the job fails on the missing
     banner, which is slower but still loud.
+  - The caught error is echoed as `rig-reset-unconfirmed <error>`. The hand tool warns on it
+    and still exits 0; rig-run relies on the banner.
   - The hand tool's `verify=False` drops `verify`. `reset=False` drops `poll off` and
-    `catch {reset run}`, so the chip stays halted for a debugger. `shutdown` always ends the
+    `if {[catch {reset run} e]} {echo "rig-reset-unconfirmed $e"}`, so the chip stays halted for a debugger. `shutdown` always ends the
     sequence, which is the `exit` of today's form.
 
 The RP2040 commands stay exactly as today: `init; reset halt; shutdown` and
@@ -244,7 +246,7 @@ Debug-Probe-only: an ST-Link rig would report "probe not on the bus", which is d
 
   What a passing dry-run does **not** prove:
   - The config check stops before `init`, so the post-init Tcl (core select, halt guard,
-    `catch {reset run}`) only runs on hardware (§9). A Tcl syntax error in those `-c` strings
+    `if {[catch {reset run} e]} {echo "rig-reset-unconfirmed $e"}`) only runs on hardware (§9). A Tcl syntax error in those `-c` strings
     is caught only by the unit tests that pin the argv.
   - The real units are the live registry `/srv/rig/registry/rigs.toml` on the rig host with the
     fork's openocd. Locally, all four RP rigs fail the config check by design: Homebrew 0.12.0

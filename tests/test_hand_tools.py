@@ -141,10 +141,14 @@ def test_uart_collect_caps_the_unterminated_tail(monkeypatch):
     assert line == "x" * MAX_LINE_BYTES + " [no line ending, truncated]"
 
 
-def _flash_tool(monkeypatch, tmp_path, argv):
+def _flash_tool(monkeypatch, tmp_path, argv, result=None):
     """flash.main()'s environment without hardware; returns (tool, program calls)."""
     calls = []
-    monkeypatch.setattr("rig.flash.program", lambda *a, **kw: calls.append((a, kw)))
+    def program(*args, **kwargs):
+        calls.append((args, kwargs))
+        return result
+
+    monkeypatch.setattr("rig.flash.program", program)
     spec = importlib.util.spec_from_file_location("flash_tool", ROOT / "flash.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)          # after the patch: it imports program by name
@@ -202,3 +206,15 @@ def test_flash_tool_auto_checks_the_detected_chip(tmp_path, monkeypatch, caplog)
     serial, candidates, _log, interface, khz = args
     assert (serial, candidates, interface, khz, kwargs) == (
         "E664", RP_CANDIDATES, "interface/stlink.cfg", 1000, {})
+
+
+def test_flash_tool_warns_when_the_final_reset_was_not_confirmed(tmp_path, monkeypatch, caplog):
+    """Without a banner check, this warning is all that says the chip may still be halted."""
+    elf = write_elf(tmp_path / "fw.elf")
+    tool, _ = _flash_tool(monkeypatch, tmp_path,
+                          [str(elf), "--target", "rp2350", "--probe-serial", "E664"],
+                          result="boom")
+    assert tool.main() == 0
+    assert ("flash", logging.WARNING,
+            "final reset not confirmed: boom. The image is flashed and verified; if the UART "
+            "shows no banner, power-cycle the DUT.") in caplog.record_tuples
