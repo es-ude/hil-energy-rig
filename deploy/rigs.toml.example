@@ -67,7 +67,7 @@ logic_map    = { d0 = "GP2", d1 = "GP3", d2 = "GP4", d3 = "GP5", d4 = "GP6", d5 
 notes        = "Pico 2 W (RP2350 + CYW43; no LED blink, LED sits on the CYW43 which stays unpowered). 3V3 pin 36 -> PPK2 VOUT + logic VCC; GP2..GP5 = pins 4-7 -> D0..D3, GP6..GP9 = pins 9-12 -> D4..D7 (pin 8 = GND). Connected 2026-09-15."
 
 # Nucleo-F446RE: not runnable through rigd yet: no ST-Link health check or UART
-# lookup (design §8). Serial numbers are placeholders.
+# lookup (docs/DESIGN.md §3). Serial numbers are placeholders.
 #
 # [rig-e]
 # dut               = "stm32f4x"

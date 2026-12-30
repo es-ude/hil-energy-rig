@@ -402,7 +402,10 @@ addresses do not.
 addresses above bus-faults there. The cycle source is the CSR `mcycle`. The
 bootrom leaves it inhibited; `rig_init` enables it by clearing
 `mcountinhibit.CY` (`csrci 0x320, 1`). The banner reports `dwt_cyccnt=no`.
-Not yet checked on hardware.
+`mcountinhibit` and `mcycle` are per hart, and `rig_init` enables the counter
+only on the core that calls it: code timed on core 1 reads an inhibited
+counter unless core 1 clears its own `mcountinhibit.CY` with the same
+instruction. Not yet checked on hardware.
 
 **Open: the RP2040.** ARMv6-M architecturally does not provide a cycle counter,
 but this has not been measured here. If the RP2040 reports `dwt_cyccnt=no`, a

@@ -138,6 +138,12 @@ and pico-sdk of the admin, `PICO_SDK_PATH` default `~/work/pico-sdk`); the
 `.stamp` next to each elf records tag and build time, and `rigctl selftest`
 prints it before submitting. Pass `--elf` for a one-off build from elsewhere.
 
+`rigctl selftest <rig> --arch riscv` on an RP2350 rig flashes
+`rig_selftest-rp2350-riscv.elf` from the same directory. `install.sh` builds
+it only when it finds a RISC-V toolchain, on the admin's login `PATH` or in
+`~/.local/opt/riscv-toolchain/bin`; otherwise it warns and still builds the
+Arm elfs.
+
 Energy bands are optional per rig (`selftest_e_frame_uJ = [lo, hi]` in
 `rigs.toml`). The v0.5.0 selftest firmware is new, so there are no bands yet:
 run the selftest a few times per rig, then set the band around the measured

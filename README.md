@@ -93,6 +93,7 @@ travels left to right through them:
 | One measurement | `session.py`, `sync.py`, `uart.py`, `trace.py` | State machine of a run (no I/O, fully testable), UART-time-to-sample mapping, UART protocol and reader, trace files on disk |
 | Results | `channels.py`, `signals.py`, `results.py`, `check.py`, `selftest.py` | `channels.csv` analysis, sample constants, `meta.toml`/`uart.csv` writers, `rigctl check` verdict, selftest judgement |
 | Hardware | `backends.py`, `hw.py`, `ppk2.py`, `flash.py`, `devices.py` | Backend interface; real backend: PPK2 with its own fetch thread, openocd flashing, USB discovery by VID/PID + serial |
+| Targets | `targets.py`, `elf.py` | Per-dut flash facts (openocd cfg, recipe, cores, ELF architectures); the architecture an ELF was built for, checked against its dut |
 | No hardware | `fake.py`, `synth.py` | Fake backend (a simulated rig on the real clock) and the selftest pattern as a synthetic trace; used by the tests |
 | Misc | `logging_setup.py` | Console + file logging for the hand tools |
 

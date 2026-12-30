@@ -364,12 +364,12 @@ for the RP2350 the checks are §9 item 7.
   openocd fork. That cfg leaves `rp2350.cm0` selected, so both steps first run
   `if {[rp2350.rv0 was_examined]} {targets rp2350.rv0}`; without it, `program`
   finds no flash bank while RISC-V is active.
-* **Halt guard.** `reset halt` silently skips cores that are not there, so
+* **RP2350 halt guard.** `reset halt` silently skips cores that are not there, so
   exit code 0 alone proves no halt. Detect therefore runs
   `if {[[target current] curstate] ne {halted}} {echo "rig-not-halted [target current]"; shutdown error}`.
   The marker becomes its own error (the RP2350 answered but a core did not
   halt), and `rp2040` is not tried after it.
-* **Final reset.** It is wrapped in `catch`: after a flash of the other
+* **RP2350 final reset.** It is wrapped in `catch`: after a flash of the other
   architecture the bootrom switches and reboots within about 1 ms, while
   openocd is still resetting, so the reset can report an error although the
   new image boots. A reset that really failed shows up as the missing banner.

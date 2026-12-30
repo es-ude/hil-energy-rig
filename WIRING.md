@@ -225,21 +225,29 @@ university mirror, no st.com URL found); RM0368 (F401 reference manual).
 ### Power-on order
 
 ST documents none for this setup; this is derived from the back-power rules above
-and the Debug Probe documentation.
+and the Debug Probe documentation. The first time, the two checks under
+Acceptance go between the steps.
 
 1. Wire everything with the PPK2 output off, GND before the signals.
+   The first time: the continuity check, still unpowered.
 2. Plug in the board USB and wait until the ST-Link has enumerated (COM LED).
+   The first time: the VDD check, before step 3.
 3. Switch the PPK2 output on.
 4. Before unplugging the board USB, switch the PPK2 output off.
 
 ### Acceptance
 
-* [ ] Continuity: the VDD point you feed (CN7-5 on Nucleo-64, CN11-5 on
+Both checks come before the PPK2 output is first switched on.
+
+* [ ] After step 1, unpowered (board USB unplugged, PPK2 output off).
+  Continuity: the VDD point you feed (CN7-5 on Nucleo-64, CN11-5 on
   Nucleo-144) connects to the removed jumper's MCU-side pin.
-* [ ] Board USB plugged in, PPK2 output off: VDD measures about 0 V (STM32
-  datasheets, FT pins; PH0 is the uncertain case, see MCO below). Measure it
-  yourself: the ST-Link's "target voltage" is read on the regulator side and
-  says nothing about the DUT (MB1136 sheet 4; MB1137 sheet 3).
+* [ ] After step 2, board USB plugged in, PPK2 output off: VDD measures about
+  0 V (STM32 datasheets, FT pins; PH0 is the uncertain case, see MCO below).
+  Measure it yourself: the ST-Link's "target voltage" is read on the regulator
+  side and says nothing about the DUT (MB1136 sheet 4; MB1137 sheet 3). If VDD
+  is not about 0 V, stop: something back-powers the MCU. Find it before you
+  switch the PPK2 on or measure.
 
 `rigctl selftest` is not part of it: there is no STM32 selftest firmware, and the
 selftest checks eight signals, not four.
