@@ -31,6 +31,7 @@ from . import __version__, results
 from .backends import Backend, get_backend
 from .channels import analyze_trace, write_channels_csv
 from .devices import DeviceNotFound
+from .elf import elf_arch
 from .flash import OPENOCD_MAX_S, FlashTimeout
 from .logging_setup import file_logger
 from .manifest import elf_path, load_manifest
@@ -163,6 +164,7 @@ class Job:
         if m.dut != self.entry.dut:
             raise RunError(f"job wants {m.dut}, rig {self.entry.rig_id} is {self.entry.dut}")
         self.elf = elf_path(self.job_dir, m)
+        self.meta["arch"] = elf_arch(self.elf)
         self.deadline = self.t0 + m.timeout_s
         err = self.backend.health(self.entry)
         if err:

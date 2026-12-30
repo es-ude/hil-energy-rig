@@ -6,6 +6,8 @@ import math
 import pathlib
 import tomllib
 
+from .targets import DEFAULT_INTERFACE, TARGETS
+
 BACKENDS = ("ppk2", "fake")
 
 
@@ -25,6 +27,8 @@ class RigEntry:
     backend: str = "ppk2"
     selftest_e_frame_uJ: tuple[float, float] | None = None   # signal 7 e_high band; selftest.py
     selftest_spread_pct: float | None = None   # per-rig spread limit across runs; default in selftest.py
+    openocd_interface: str = DEFAULT_INTERFACE  # openocd config of the debug probe
+    openocd_target: str | None = None          # None: the dut's cfg; replaces only the cfg path
 
 
 @dataclasses.dataclass
@@ -75,10 +79,21 @@ def _frame_band(rig_id: str, raw: dict) -> tuple[float, float] | None:
     return lo, hi
 
 
+def _openocd_cfg(rig_id: str, raw: dict, key: str) -> str | None:
+    if key not in raw:
+        return None
+    if not isinstance(raw[key], str) or not raw[key]:
+        raise RegistryError(f"[{rig_id}] {key} must be a non-empty string, got {raw[key]!r}")
+    return raw[key]
+
+
 def _entry(rig_id: str, raw: dict) -> RigEntry:
     for key in ("dut", "probe_serial", "ppk2_serial", "wiring"):
         if key not in raw:
             raise RegistryError(f"[{rig_id}] missing {key}")
+    dut = str(raw["dut"])
+    if dut not in TARGETS:
+        raise RegistryError(f"[{rig_id}] unknown dut {dut!r}; known: {', '.join(TARGETS)}")
     backend = raw.get("backend", "ppk2")
     if backend not in BACKENDS:
         raise RegistryError(f"[{rig_id}] backend must be one of {BACKENDS}")
@@ -93,7 +108,7 @@ def _entry(rig_id: str, raw: dict) -> RigEntry:
         spread = value
     return RigEntry(
         rig_id=rig_id,
-        dut=str(raw["dut"]),
+        dut=dut,
         probe_serial=str(raw["probe_serial"]),
         ppk2_serial=str(raw["ppk2_serial"]),
         wiring=int(raw["wiring"]),
@@ -102,6 +117,8 @@ def _entry(rig_id: str, raw: dict) -> RigEntry:
         backend=backend,
         selftest_e_frame_uJ=band,
         selftest_spread_pct=spread,
+        openocd_interface=_openocd_cfg(rig_id, raw, "openocd_interface") or DEFAULT_INTERFACE,
+        openocd_target=_openocd_cfg(rig_id, raw, "openocd_target"),
     )
 
 

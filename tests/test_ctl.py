@@ -1,6 +1,8 @@
+import datetime as dt
 import os
 import pathlib
 import pwd
+import types
 
 import numpy as np
 import pytest
@@ -11,6 +13,7 @@ from rig.check import stream_gap_tol_ms
 from rig.manifest import load_manifest
 from rig.spool import Spool
 from rig.trace import TRACE_FILES
+from tests._elf import elf_header, write_elf
 from tests._results import span, write_result
 
 REG = '''
@@ -51,7 +54,7 @@ def bundle(spool: Spool, name="b") -> pathlib.Path:
     b = spool.staging / "leo" / name
     b.mkdir(parents=True)
     (b / "manifest.toml").write_text(MANIFEST)
-    (b / "fw.elf").write_bytes(b"\x7fELF")
+    write_elf(b / "fw.elf")
     return b
 
 
@@ -123,7 +126,7 @@ def _fake_daemon(spool: Spool, ok=True, results=write_result):
 
 def _elf(tmp_path) -> str:
     p = tmp_path / "rig_selftest.elf"
-    p.write_bytes(b"\x7fELF")
+    write_elf(p)
     return str(p)
 
 
@@ -288,14 +291,14 @@ def test_selftest_default_elf_is_per_dut(env, tmp_path, capsys, monkeypatch):
     assert ctl.main(["selftest", "rig-f"]) == 2
     capsys.readouterr()
     monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
-    (build / "rig_selftest-rp2350.elf").write_bytes(b"\x7fELF2")
+    write_elf(build / "rig_selftest-rp2350.elf", tail=b"2")
     (build / "rig_selftest-rp2350.elf.stamp").write_text("v0.2.9 2026-09-15T12:00:00\n")
     assert ctl.main(["selftest", "rig-f", "--runs", "2"]) == 0
     out = capsys.readouterr().out
     assert "selftest elf " in out and "v0.2.9 2026-09-15T12:00:00" in out
     done = list(env.done.iterdir())
     assert len(done) == 2
-    assert all((d / "rig_selftest.elf").read_bytes() == b"\x7fELF2" for d in done)
+    assert all((d / "rig_selftest.elf").read_bytes() == elf_header() + b"2" for d in done)
 
 
 def test_spool_permission_error_is_a_message_not_a_traceback(env, capsys):
@@ -429,3 +432,159 @@ def test_check_on_corrupt_results_is_a_message_not_a_traceback(env, capsys):
     (d / "results" / "meta.toml").write_text("end_reason = \n")
     assert ctl.main(["check", jid]) == 1
     assert "cannot read results" in capsys.readouterr().err
+
+
+BAND_MISSED = "selftest_e_frame_uJ = [1e6, 2e6]\n"      # no fake run comes near it
+REG_RP2040 = """
+[rig-z]
+dut = "rp2040"
+probe_serial = "Q"
+ppk2_serial = "L"
+wiring = 1
+backend = "fake"
+"""
+
+
+def test_selftest_arch_riscv_picks_its_elf(env, tmp_path, monkeypatch):
+    build = tmp_path / "build"
+    build.mkdir()
+    monkeypatch.setattr(ctl, "DEFAULT_SELFTEST_DIR", build)
+    write_elf(build / "rig_selftest-rp2350.elf", tail=b"arm")
+    write_elf(build / "rig_selftest-rp2350-riscv.elf", "riscv", tail=b"rv")
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
+    assert ctl.main(["selftest", "rig-f", "--arch", "riscv", "--runs", "1"]) == 0
+    [job] = env.done.iterdir()
+    assert (job / "rig_selftest.elf").read_bytes() == elf_header("riscv") + b"rv"
+
+
+def test_selftest_arch_riscv_refused_on_rp2040(env, tmp_path, capsys, monkeypatch):
+    """Refused for the flag itself, before any ELF is looked for."""
+    (tmp_path / "rigs.toml").write_text(REG + REG_RP2040)
+    monkeypatch.setattr(ctl, "DEFAULT_SELFTEST_DIR", tmp_path / "empty")
+    assert ctl.main(["selftest", "rig-z", "--arch", "riscv"]) == 2
+    assert "rp2040 runs arm only" in capsys.readouterr().err
+
+
+def test_selftest_riscv_elf_skips_band(env, tmp_path, capsys, monkeypatch):
+    """The ELF's own architecture decides, not --arch."""
+    (tmp_path / "rigs.toml").write_text(REG + BAND_MISSED)
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--runs", "1"]) == 1
+    assert "outside band" in capsys.readouterr().out
+    riscv = write_elf(tmp_path / "rv.elf", "riscv")
+    assert ctl.main(["selftest", "rig-f", "--elf", str(riscv), "--runs", "1"]) == 0
+    assert "registry band is for Arm runs" in capsys.readouterr().out
+
+
+def test_selftest_unreadable_architecture_is_refused(env, tmp_path, capsys):
+    junk = tmp_path / "junk.elf"
+    junk.write_bytes(b"\x7fELF")
+    assert ctl.main(["selftest", "rig-f", "--elf", str(junk)]) == 2
+    assert "selftest elf: junk.elf is not an ELF file" in capsys.readouterr().err
+    assert env.queued() == []
+
+
+REG_DRY = """
+[rig-p]
+dut = "rp2350"
+probe_serial = "R"
+ppk2_serial = "M"
+wiring = 1
+
+[rig-q]
+dut = "rp2040"
+probe_serial = "S"
+ppk2_serial = "N"
+wiring = 1
+"""
+
+
+@pytest.fixture
+def openocd(env, tmp_path, monkeypatch):
+    """Real-backend rigs for --dry-run and a scripted openocd. config_check is
+    faked rather than Popen: the dry-run's job is what it does with (rc, output),
+    and the budget and kill around Popen are pinned in test_flash. openocd_bin
+    is faked so the host's openocd (or its absence) cannot decide the result."""
+    (tmp_path / "rigs.toml").write_text(REG + REG_DRY)
+    state = {"result": (0, ""), "cmds": []}
+
+    def check(cmd):
+        state["cmds"].append(cmd)
+        return state["result"]
+    monkeypatch.setattr(ctl.flash, "openocd_bin", lambda: "openocd")
+    monkeypatch.setattr(ctl.flash, "config_check", check)
+    return state
+
+
+def test_dry_run_submits_nothing_and_prints_both_argv(env, openocd, tmp_path, capsys):
+    assert ctl.main(["selftest", "rig-p", "--dry-run", "--elf", _elf(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert env.queued() == [] and list(env.staging.iterdir()) == []
+    assert "bundle: ok" in out
+    assert "set USE_CORE {cm0 cm1 rv0 rv1}" in out and "init" in out      # detect
+    assert "rig-active-core" in out          # the only one of these program lacks
+    assert "catch {reset run}" in out and "<job>/rig_selftest.elf" in out  # program
+    assert "openocd config: ok" in out
+    assert [c[-1] for c in openocd["cmds"]] == ["shutdown", "shutdown"]   # both RP chips
+
+
+def test_dry_run_config_failure_exits_1(env, openocd, tmp_path, capsys):
+    """Only the tail of openocd's output: its banner would bury the reason."""
+    openocd["result"] = (1, "\n".join(f"noise {i}" for i in range(9))
+                         + "\nCan't find target/rp2350.cfg")
+    assert ctl.main(["selftest", "rig-p", "--dry-run", "--elf", _elf(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert "openocd config: FAIL: rp2350" in out and "Can't find target/rp2350.cfg" in out
+    assert "noise 5" in out and "noise 4" not in out
+
+
+def test_dry_run_openocd_missing_is_a_failed_check(env, openocd, tmp_path, capsys, monkeypatch):
+    def missing():
+        raise ctl.flash.FlashError("openocd not in PATH")
+    monkeypatch.setattr(ctl.flash, "openocd_bin", missing)
+    assert ctl.main(["selftest", "rig-p", "--dry-run", "--elf", _elf(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    for check in ("detect argv", "program argv", "openocd config"):
+        assert f"{check}: FAIL: openocd not in PATH" in out
+
+
+def test_dry_run_fake_backend_runs_no_openocd(env, tmp_path, capsys, monkeypatch):
+    """A fake rig has no openocd behind it: no argv is built (openocd_bin) and
+    nothing runs (config_check)."""
+    used = []
+    monkeypatch.setattr(ctl.flash, "openocd_bin", lambda: used.append("bin") or "openocd")
+    monkeypatch.setattr(ctl.flash, "config_check", lambda cmd: used.append(cmd) or (0, ""))
+    assert ctl.main(["selftest", "rig-f", "--dry-run", "--elf", _elf(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert used == []
+    assert "bundle: ok" in out and "openocd: skipped, backend fake" in out
+
+
+def test_dry_run_reports_a_refused_bundle(env, openocd, tmp_path, capsys):
+    riscv = write_elf(tmp_path / "rv.elf", "riscv")
+    assert ctl.main(["selftest", "rig-q", "--dry-run", "--elf", str(riscv)]) == 1
+    assert "bundle: FAIL: elf is riscv, rp2040 runs arm only" in capsys.readouterr().out
+    assert env.queued() == []
+
+
+def test_selftest_refused_submit_leaves_nothing_in_staging(env, tmp_path, capsys):
+    """Nothing else cleans staging up."""
+    (tmp_path / "rigs.toml").write_text(REG + REG_RP2040)
+    riscv = write_elf(tmp_path / "rv.elf", "riscv")
+    assert ctl.main(["selftest", "rig-z", "--elf", str(riscv)]) == 2
+    assert "refused" in capsys.readouterr().err
+    assert list(env.staging.rglob("selftest-*")) == []
+    assert list(env.queue.iterdir()) == []
+
+
+def test_selftest_name_collision_keeps_the_other_runs_bundle(env, tmp_path, capsys, monkeypatch):
+    """Two selftests started in the same second get the same bundle name."""
+    now = dt.datetime(2026, 1, 2, 3, 4, 5)
+    monkeypatch.setattr(ctl, "dt", types.SimpleNamespace(
+        datetime=types.SimpleNamespace(now=lambda: now)))
+    other = env.staging / "leo" / "selftest-20260102-030405-1"
+    other.mkdir(parents=True)
+    (other / "marker").write_text("other run")
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--runs", "1"]) == 2
+    assert "refused" in capsys.readouterr().err
+    assert (other / "marker").is_file()

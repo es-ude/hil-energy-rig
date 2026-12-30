@@ -3,6 +3,7 @@ import pytest
 from rig import manifest as M
 from rig.manifest import ManifestError, load_manifest, parse_manifest, validate_bundle
 from rig.registry import parse_registry
+from tests._elf import write_elf
 
 REG = parse_registry('''
 [rig-a]
@@ -162,9 +163,39 @@ def test_unknown_keys_listed_sorted():
 
 def test_validate_bundle_ok(tmp_path):
     (tmp_path / "manifest.toml").write_text(GOOD)
-    (tmp_path / "firmware.elf").write_bytes(b"\x7fELF")
+    write_elf(tmp_path / "firmware.elf")
     m = validate_bundle(tmp_path, REG)
     assert m.config_id == "my_benchmark" and m.max_duration_s == 120.0
+
+
+REG_RP2040 = parse_registry('''
+[rig-b]
+dut = "rp2040"
+probe_serial = "P"
+ppk2_serial = "K"
+wiring = 1
+''')
+
+
+def test_riscv_elf_refused_on_rp2040(tmp_path):
+    (tmp_path / "manifest.toml").write_text(GOOD.replace("rp2350", "rp2040"))
+    write_elf(tmp_path / "firmware.elf", "riscv")
+    with pytest.raises(ManifestError) as e:
+        validate_bundle(tmp_path, REG_RP2040)
+    assert str(e.value) == "elf is riscv, rp2040 runs arm only"
+
+
+def test_riscv_elf_accepted_on_rp2350(tmp_path):
+    (tmp_path / "manifest.toml").write_text(GOOD)
+    write_elf(tmp_path / "firmware.elf", "riscv")
+    assert validate_bundle(tmp_path, REG).dut == "rp2350"
+
+
+def test_non_elf_refused(tmp_path):
+    (tmp_path / "manifest.toml").write_text(GOOD)
+    (tmp_path / "firmware.elf").write_bytes(b"\x7fELF")
+    with pytest.raises(ManifestError, match="not an ELF"):
+        validate_bundle(tmp_path, REG)
 
 
 def test_validate_bundle_rejects_old_manifest(tmp_path):
@@ -190,7 +221,7 @@ def test_validate_bundle_unknown_dut(tmp_path):
 def test_validate_bundle_unknown_rig_id(tmp_path):
     text = GOOD.replace('dut = "rp2350"', 'dut = "rp2350"\nrig_id = "rig-z"')
     (tmp_path / "manifest.toml").write_text(text)
-    (tmp_path / "firmware.elf").write_bytes(b"\x7fELF")
+    write_elf(tmp_path / "firmware.elf")
     with pytest.raises(ManifestError, match="rig-z"):
         validate_bundle(tmp_path, REG)
 

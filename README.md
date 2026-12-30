@@ -93,6 +93,7 @@ travels left to right through them:
 | One measurement | `session.py`, `sync.py`, `uart.py`, `trace.py` | State machine of a run (no I/O, fully testable), UART-time-to-sample mapping, UART protocol and reader, trace files on disk |
 | Results | `channels.py`, `signals.py`, `results.py`, `check.py`, `selftest.py` | `channels.csv` analysis, sample constants, `meta.toml`/`uart.csv` writers, `rigctl check` verdict, selftest judgement |
 | Hardware | `backends.py`, `hw.py`, `ppk2.py`, `flash.py`, `devices.py` | Backend interface; real backend: PPK2 with its own fetch thread, openocd flashing, USB discovery by VID/PID + serial |
+| Targets | `targets.py`, `elf.py` | Per-dut flash facts (openocd cfg, recipe, cores, ELF architectures); the architecture an ELF was built for, checked against its dut |
 | No hardware | `fake.py`, `synth.py` | Fake backend (a simulated rig on the real clock) and the selftest pattern as a synthetic trace; used by the tests |
 | Misc | `logging_setup.py` | Console + file logging for the hand tools |
 
@@ -132,7 +133,7 @@ see [Rules](#rules-for-reliable-measurements).
 | `rig-c` | Pico W | `rp2040` | CYW43 radio chip on the same 3V3 rail, draws measurably more |
 | `rig-d` | Pico 2 W | `rp2350` | CYW43 radio chip on the same 3V3 rail, draws measurably more |
 
-`dut` only knows `rp2040` and `rp2350`; the W boards share the `dut` with
+The bench has `dut` `rp2040` and `rp2350`; the W boards share the `dut` with
 their base board. **A job without `rig_id` lands on the first free rig
 with a matching `dut` -- so sometimes on the W board, sometimes on the base board.** The
 boards differ by 1 to 3 % in energy
@@ -141,6 +142,17 @@ boards differ by 1 to 3 % in energy
 measurement series, therefore always pin `rig_id` in the manifest.
 
 The authoritative mapping is in `/srv/rig/registry/rigs.toml`.
+
+**Arm and RISC-V.** The RP2350 rigs (`rig-b`, `rig-d`) take Arm Cortex-M33 and
+Hazard3 RISC-V firmware with the same manifest (`dut = "rp2350"`); the
+architecture follows the ELF and `meta.toml` records it as `arch`
+(`INTERFACE.md` §5). RISC-V has not been tested on a rig yet, and all measured
+numbers in this document are Arm.
+
+**STM32 is prepared, not usable.** `stm32f4x` and `stm32f7x` exist as `dut`
+with flash recipes, registry keys and a wiring checklist (`WIRING.md` §8), all
+untested on hardware. No STM32 rig is wired, and `rigd` cannot run STM32 jobs
+yet.
 
 ## Installing the client
 
@@ -415,6 +427,10 @@ Everything else is in `deploy/INSTALL.md`. Short version:
 * `rig-install` builds the selftest firmware per DUT with the admin's pico-sdk and
   toolchain (`PICO_SDK_PATH`, default `~/work/pico-sdk`) to
   `/opt/hil-energy-rig/firmware/build/rig_selftest-<dut>.elf` (+ `.stamp`).
+* It also builds `rig_selftest-rp2350-riscv.elf` (+ `.stamp`) if it finds a
+  RISC-V toolchain on the admin's login `PATH` or in
+  `~/.local/opt/riscv-toolchain/bin` ([toolchain](#toolchain-on-this-host)).
+  Without one it warns, leaves this ELF as it is and still builds the Arm ELFs.
 * **Every installation restarts `rigd`, even a repeat with
   the same tag; a running job is cancelled in the process.** Check
   `rigctl list` beforehand.
@@ -438,8 +454,12 @@ startup**: after changes, `sudo systemctl restart rigd`.
 
 `/srv/rig/registry/rigs.toml` (template `deploy/rigs.toml.example`) describes
 per rig `dut`, `probe_serial`, `ppk2_serial`, `wiring`, `logic_map`, `notes`
-and the selftest limits. If a serial number differs, `rig-run` aborts the
-job. Unknown keys are silently ignored -- there is no field for
+and the selftest limits. `dut` is one of `rp2040`, `rp2350`, `stm32f4x`,
+`stm32f7x`; any other value is refused. Two optional keys select the openocd
+configs: `openocd_interface` (the debug probe, default
+`interface/cmsis-dap.cfg`) and `openocd_target` (default: the cfg of the
+`dut`; replaces only the cfg path, `docs/DESIGN.md` §3). If a serial number
+differs, `rig-run` aborts the job. Unknown keys are silently ignored -- there is no field for
 the board variant (W or not); it is only in `notes`.
 
 **Acceptance after every rewiring** (increment `wiring` first):
@@ -453,7 +473,7 @@ UART cut (+-20 ms), and across the jobs the energy of `signal 7`:
 
 | Key | Meaning | As of 2026-10-10 |
 |---|---|---|
-| `selftest_e_frame_uJ = [lo, hi]` | Band for the median of `signal 7` e_high (optional) | +-1.5 % around the calibration median, per rig |
+| `selftest_e_frame_uJ = [lo, hi]` | Band for the median of `signal 7` e_high (optional, Arm runs only) | +-1.5 % around the calibration median, per rig |
 | `selftest_spread_pct` | Limit for the spread across the jobs (default 0.5 %) | 0.5 % on all rigs |
 
 The bands only apply to the selftest firmware of the respective version
@@ -461,6 +481,34 @@ The bands only apply to the selftest firmware of the respective version
 `rigctl selftest` at the same time (for example from a script) fails
 if they start in the same second (`File exists` for the bundle name in
 `staging/`); a few seconds apart is enough.
+
+**RISC-V (RP2350 rigs):**
+
+    rigctl selftest rig-b --arch riscv --runs 5
+
+`--arch` (`arm`, the default, or `riscv`) picks `rig_selftest-<dut>.elf` or
+`rig_selftest-<dut>-riscv.elf`; `riscv` on an RP2040 rig is refused (exit 2).
+A run with a RISC-V ELF, also one given with `--elf`, prints the median frame
+energy and skips the band, because the rig's band is an Arm number. The spread
+check still applies.
+
+**Checking a setup without a job:** `--dry-run` submits nothing.
+
+    for r in rig-a rig-b rig-c rig-d; do rigctl selftest "$r" --dry-run; done
+
+Per rig it prints the selftest ELF and its stamp, then checks a selftest
+bundle against the live registry (`bundle`), prints the openocd commands
+(`detect argv`, `program argv`) and lets openocd parse the configs without
+opening the probe (`openocd config`), which is safe while `rigd` runs a job on
+that rig. Exit 0 if all pass, 1 if a check fails, 2 if there is nothing to
+check (unknown rig, missing or unreadable ELF). A pass does **not** prove that
+detecting and flashing work: the config check stops before openocd's `init`,
+so core select, halt guard and reset only run on hardware.
+
+Run it on the workstation. A machine whose openocd has no `target/rp2350.cfg`
+(see [toolchain](#toolchain-on-this-host)) fails the config check on all four
+rigs, because RP2040 rigs try `rp2350` first; the selftest ELFs also have to
+exist locally or be given with `--elf`.
 
 ## Operations: storage, notifications, clock
 
@@ -490,6 +538,7 @@ if they start in the same second (`File exists` for the bundle name in
 | openocd  | 0.12.0+dev-gacff23f (fork raspberrypi/openocd, branch `rpi-common`), built into `~/.local/opt/openocd`, symlink in `~/.local/bin`; copied to `/opt/openocd` for `rigd` |
 | arm-none-eabi-gcc | 10.3.1 (Ubuntu package) -- sufficient for Cortex-M33 / FPv5-SP-D16 |
 | pico-sdk | 2.3.0 under `~/work/pico-sdk` |
+| riscv-toolchain | `riscv-toolchain-16` from `raspberrypi/pico-sdk-tools` release `v2.3.1-0`, unpacked to `~/.local/opt/riscv-toolchain`, triple `riscv32-pico-elf`; needed only for the RISC-V selftest ELF (pico-sdk >= 2.3.0 finds the triple itself) |
 | uv       | 0.5.20 |
 | nRF Connect for Desktop | 5.4.0 AppImage under `~/.local/opt`, start via `nrfconnect` |
 
@@ -510,7 +559,7 @@ needed `--enable-internal-jimtcl` (jimtcl comes along as a submodule) and
 | `client/rig-remote` | Client for submitters -- see `client/README.md` |
 | `examples/`        | Example firmwares (source and binaries per DUT): the benchmark template `bench_crc32` with `bench_crc32_report.py`, and `rig_no_end` / `rig_no_start` for cancellation, long spans and start timeout -- see `examples/README.md` |
 | `smoke_ppk2.py`    | PPK2 smoke test; output stays off unless `--power-on` is given. `--logic` evaluates `signal 0` .. `signal 7` |
-| `flash.py`         | Flash an `.elf` via openocd/CMSIS-DAP through the probe, chip detection, `--power` |
+| `flash.py`         | Flash an `.elf` with openocd through the debug probe, RP chip detection, `--power` (below) |
 | `uart_collect.py`  | Collect UART lines from the probe bridge; shows banner and `!rig,start`/`!rig,end` |
 | `drift.py`         | Long-term stability: mean current, window energy, energy per pulse for `--signals`, linear regression |
 | `rig/`             | Shared modules: device discovery via VID/PID, PPK2 with its own fetch thread, UART protocol, analysis, logging |
@@ -518,6 +567,28 @@ needed `--enable-internal-jimtcl` (jimtcl comes along as a submodule) and
 Logs and CSVs of the manual tools land with a timestamp in `logs/`. The
 order of the manual tools when commissioning a rig is given in
 `WIRING.md` §7.
+
+**Flashing by hand:** `uv run python flash.py <elf>`. It refuses an ELF of an
+architecture the target does not run. Besides `--probe-serial`, `--power`,
+`--no-verify` and `--no-reset`:
+
+| Flag | Meaning |
+|---|---|
+| `--target` | `auto` (default), `rp2040`, `rp2350`, `stm32f4x`, `stm32f7x`, or any other openocd target script name without `.cfg` (plain recipe, ELF architecture not checked) |
+| `--interface` | openocd interface script of the probe (default `interface/cmsis-dap.cfg`) |
+| `--khz` | adapter speed; default is the target's (RP 5000 kHz, STM32 what the cfg sets) |
+
+An STM32 board on its on-board ST-Link (untested on hardware):
+
+    uv run python flash.py <elf> --target stm32f4x --interface interface/stlink.cfg --probe-serial <iSerial>
+
+`--target auto` only tries the RP chips, so give `stm32f4x` or `stm32f7x`
+yourself. Nothing then checks the family against the chip, and the wrong one
+is not harmless (the F7 config clocks an F4 at 160 MHz while flashing).
+`--probe-serial` is required because only Debug Probes are picked
+automatically; for an ST-Link it is the 24-character uppercase hex iSerial.
+`interface/stlink.cfg` needs ST-Link firmware J24 or newer
+(`interface/stlink-hla.cfg`, deprecated, for older ones).
 
 **Tests:**
 
@@ -534,6 +605,12 @@ Two tests need `shellcheck` and are skipped without it.
     cmake --build build
     # -> build/rig_selftest.elf (PICO_BOARD=pico; -DPICO_BOARD=pico2 for the RP2350)
     # Hand-built firmware runs via rigctl selftest <rig> --elf <path>
+
+    # RP2350 RISC-V, in its own build directory
+    cmake -S . -B build-rp2350-riscv -G Ninja -DPICO_SDK_PATH=/home/leo/work/pico-sdk \
+        -DPICO_PLATFORM=rp2350-riscv -DPICO_BOARD=pico2 \
+        -DPICO_TOOLCHAIN_PATH=/home/leo/.local/opt/riscv-toolchain/bin -DPICO_GCC_TRIPLE=riscv32-pico-elf
+    cmake --build build-rp2350-riscv
 
 **Conventions:**
 

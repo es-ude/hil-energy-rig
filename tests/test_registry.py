@@ -72,6 +72,8 @@ def test_example_registry_parses_without_bands():
     for r in reg.rigs.values():
         assert r.selftest_e_frame_uJ is None and r.selftest_spread_pct is None
         assert r.logic_map["d0"] == "GP2" and r.logic_map["d7"] == "GP9"
+        assert not r.dut.startswith("stm32")
+    assert "openocd_interface" in EXAMPLE.read_text()
 
 
 def test_duts_and_matching():
@@ -107,3 +109,32 @@ def test_load_from_file(tmp_path: pathlib.Path):
 def test_load_missing_file(tmp_path):
     with pytest.raises(RegistryError, match="rigs.toml"):
         load_registry(tmp_path / "rigs.toml")
+
+
+def _rig_a_with(line: str) -> str:
+    return GOOD.replace("selftest_spread_pct = 0.5", line)
+
+
+def test_new_keys_default():
+    a = parse_registry(GOOD).get("rig-a")
+    assert a.openocd_interface == "interface/cmsis-dap.cfg"
+    assert a.openocd_target is None
+
+
+def test_new_keys_override():
+    a = parse_registry(_rig_a_with('openocd_interface = "interface/stlink.cfg"\n'
+                                   'openocd_target = "target/stm32f4x.cfg"')).get("rig-a")
+    assert a.openocd_interface == "interface/stlink.cfg"
+    assert a.openocd_target == "target/stm32f4x.cfg"
+
+
+@pytest.mark.parametrize("key", ["openocd_interface", "openocd_target"])
+def test_empty_openocd_keys_raise(key):
+    with pytest.raises(RegistryError, match=rf"\[rig-a\] {key}"):
+        parse_registry(_rig_a_with(f'{key} = ""'))
+
+
+def test_unknown_dut_raises():
+    with pytest.raises(RegistryError) as e:
+        parse_registry(GOOD.replace('"rp2040"', '"nrf52"'))
+    assert "nrf52" in str(e.value) and "stm32f7x" in str(e.value)

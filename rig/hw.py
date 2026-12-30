@@ -41,8 +41,7 @@ class Ppk2Backend:
     def flasher(self, entry: RigEntry) -> OpenocdFlasher:
         # Child of the job logger "rig-run": the per-target detect trail
         # ('rp2350 does not answer', 'chip detected: ...') lands in run.log.
-        return OpenocdFlasher(entry.probe_serial, entry.dut,
-                              log=logging.getLogger("rig-run.flash"))
+        return OpenocdFlasher.from_entry(entry, log=logging.getLogger("rig-run.flash"))
 
     def uart(self, entry: RigEntry) -> SerialUart:
         return SerialUart(devices.find_probe_uart(entry.probe_serial))

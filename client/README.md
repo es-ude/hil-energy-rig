@@ -96,6 +96,10 @@ timeout_s      = 60                  # mandatory: power, flash, boot and waiting
 # start        = "uart"              # default; "boot" measures from power-on instead
 ```
 
+An rp2350 rig takes Arm and RISC-V ELFs alike: both run on the same die, and
+the ELF decides which. `submit` refuses an ELF whose architecture the dut
+cannot run, e.g. `elf is riscv, rp2040 runs arm only`.
+
 How a job runs, and what your firmware has to do:
 
 - **The firmware starts and ends the measurement.** Link `firmware/rig_marker/`,

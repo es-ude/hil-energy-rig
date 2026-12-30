@@ -1,6 +1,9 @@
+import dataclasses
+import pathlib
+
 import pytest
 
-from rig import hw
+from rig import flash, hw
 from rig.hw import Ppk2Backend
 from rig.registry import RigEntry
 
@@ -14,6 +17,13 @@ def test_ppk2_backend_shape():
 
 ENTRY = RigEntry(rig_id="rig-a", dut="rp2350", probe_serial="P", ppk2_serial="K",
                  wiring=1, logic_map={"D0": "window"})
+
+
+def test_flasher_uses_the_registry_interface(monkeypatch):
+    monkeypatch.setattr(flash, "openocd_bin", lambda: "openocd")
+    entry = dataclasses.replace(ENTRY, openocd_interface="interface/stlink.cfg")
+    cmd = Ppk2Backend().flasher(entry).program_cmd(pathlib.Path("/j/a.elf"))
+    assert cmd[1:3] == ["-f", "interface/stlink.cfg"]
 
 
 class FakeRig:

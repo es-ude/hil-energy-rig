@@ -8,32 +8,39 @@ import datetime as dt
 import os
 import pathlib
 import pwd
+import shlex
+import shutil
+import statistics
 import sys
+import tempfile
 import time
 import tomllib
 
-from . import version
+from . import flash, version
 from .channels import read_channels_csv
 from .check import NotCheckable, check_results, incomplete_message
 from .config import ConfigError, load_config
+from .elf import ElfError, elf_arch
 from .manifest import ManifestError, validate_bundle
-from .registry import RegistryError, load_registry
-from .selftest import (check_selftest_job, check_selftest_runs, frame_energy_uJ, spread_pct,
-                       sync_errors_ms, write_selftest_bundle)
+from .registry import Registry, RegistryError, RigEntry, load_registry
+from .selftest import (SELFTEST_ELF, check_selftest_job, check_selftest_runs, frame_energy_uJ,
+                       spread_pct, sync_errors_ms, write_selftest_bundle)
 from .spool import ERROR_FILE, Spool, SpoolError
+from .targets import TARGETS
 
-#: rigctl selftest without --elf looks here for rig_selftest-<dut>.elf (one
-#: job checks all eight signals). deploy/install.sh builds and copies
-#: it per DUT (firmware/build*/ is not in git). No dut-agnostic fallback: two
-#: DUT types share the bench.
+#: rigctl selftest without --elf looks here for rig_selftest-<dut>.elf (Arm)
+#: or rig_selftest-<dut>-riscv.elf (one job checks all eight signals).
+#: deploy/install.sh builds and copies it per DUT (firmware/build*/ is not in
+#: git). No dut-agnostic fallback: two DUT types share the bench.
 DEFAULT_SELFTEST_DIR = pathlib.Path(__file__).resolve().parent.parent / "firmware" / "build"
 SELFTEST_POLL_S = 2.0         # spool poll while rigctl selftest waits for its runs
 
 
-def default_selftest_elf(dut: str, build_dir: pathlib.Path | None = None
+def default_selftest_elf(dut: str, build_dir: pathlib.Path | None = None, arch: str = "arm"
                          ) -> tuple[pathlib.Path | None, list[pathlib.Path]]:
     build_dir = build_dir or DEFAULT_SELFTEST_DIR
-    candidates = [build_dir / f"rig_selftest-{dut}.elf"]
+    suffix = "-riscv" if arch == "riscv" else ""
+    candidates = [build_dir / f"rig_selftest-{dut}{suffix}.elf"]
     return next((c for c in candidates if c.is_file()), None), candidates
 
 
@@ -124,6 +131,55 @@ def _pending(infos: dict) -> list[str]:
     return [j for j, i in infos.items() if i is not None and i.state in ("queued", "running")]
 
 
+def _selftest_dry_run(entry: RigEntry, reg: Registry, elf: pathlib.Path) -> int:
+    """What a selftest on this rig would use, checked on this host, to find a
+    broken setup without queueing a job. Never touches the spool. A pass does
+    not cover the Tcl after openocd's `init`; only hardware runs that."""
+    failed = False
+
+    def report(check: str, reason: object = None) -> None:
+        nonlocal failed
+        failed |= reason is not None
+        print(f"{check}: " + ("ok" if reason is None else f"FAIL: {reason}"))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            validate_bundle(write_selftest_bundle(pathlib.Path(tmp) / "bundle", elf, entry), reg)
+            report("bundle")
+        except (ManifestError, RegistryError, OSError) as e:
+            report("bundle", e)
+    if entry.backend == "fake":
+        print("openocd: skipped, backend fake")
+        return 1 if failed else 0
+    flasher = flash.OpenocdFlasher.from_entry(entry)
+    job_elf = pathlib.Path("<job>") / SELFTEST_ELF      # the job dir does not exist yet
+    for check, build in (("detect argv", flasher.detect_cmds),
+                         ("program argv", lambda: [flasher.program_cmd(job_elf)])):
+        try:
+            cmds = build()
+        except flash.FlashError as e:
+            report(check, e)
+            continue
+        report(check)
+        for cmd in cmds:
+            print(f"  {shlex.join(cmd)}")
+    try:
+        passed = True
+        for target, cmd in zip(flasher.candidates, flasher.config_check_cmds()):
+            rc, out = flash.config_check(cmd)
+            if rc == 0:
+                continue
+            passed = False
+            report("openocd config", f"{target.dut}: openocd exit {rc}")
+            for line in out.strip().splitlines()[-5:]:
+                print(f"  {line}")
+        if passed:
+            report("openocd config")
+    except flash.FlashError as e:
+        report("openocd config", e)
+    return 1 if failed else 0
+
+
 def cmd_selftest(args, cfg, spool) -> int:
     if args.runs < 1:
         print(f"--runs must be >= 1, not {args.runs}", file=sys.stderr)
@@ -134,9 +190,14 @@ def cmd_selftest(args, cfg, spool) -> int:
     except RegistryError as e:
         print(str(e), file=sys.stderr)
         return 2
+    arches = TARGETS[entry.dut].arches
+    if args.arch not in arches:
+        print(f"--arch {args.arch}: {entry.dut} runs {' or '.join(arches)} only",
+              file=sys.stderr)
+        return 2
     elf = args.elf
     if elf is None:
-        elf, tried = default_selftest_elf(entry.dut, DEFAULT_SELFTEST_DIR)
+        elf, tried = default_selftest_elf(entry.dut, DEFAULT_SELFTEST_DIR, args.arch)
         if elf is None:
             print("selftest elf not found, tried: " + ", ".join(map(str, tried))
                   + " (rerun deploy/install.sh, or pass --elf)", file=sys.stderr)
@@ -144,8 +205,15 @@ def cmd_selftest(args, cfg, spool) -> int:
     elif not elf.is_file():
         print(f"selftest elf not found: {elf}", file=sys.stderr)
         return 2
+    try:
+        arch = elf_arch(elf)          # --elf may be built for another arch than --arch
+    except (ElfError, OSError) as e:
+        print(f"selftest elf: {e}", file=sys.stderr)
+        return 2
     stamp = elf.with_name(elf.name + ".stamp")     # which firmware a FAIL refers to
     print(f"selftest elf {elf}" + (f" ({stamp.read_text().strip()})" if stamp.is_file() else ""))
+    if args.dry_run:
+        return _selftest_dry_run(entry, reg, elf)
     user = current_user()
     now = dt.datetime.now()
     job_ids: list[str] = []
@@ -158,6 +226,10 @@ def cmd_selftest(args, cfg, spool) -> int:
             job_ids.append(spool.submit(dest, user))
         except (ManifestError, RegistryError, SpoolError, OSError) as e:
             print(f"selftest submit refused: {e}", file=sys.stderr)
+            # Nothing else cleans staging; a failed cleanup must not hide the refusal.
+            # FileExistsError: dest is another selftest's, started in the same second.
+            if not isinstance(e, FileExistsError):
+                shutil.rmtree(dest, ignore_errors=True)
             # All runs or none: a partial series has no spread to judge.
             for jid in job_ids:
                 with contextlib.suppress(SpoolError, OSError):
@@ -206,7 +278,10 @@ def cmd_selftest(args, cfg, spool) -> int:
         print(f"signal 7 e_high over {len(energies)} runs: spread {spread_pct(energies):.3f} %")
     elif len(energies) == 1:
         print("note: spread not checked, it needs two runs")
-    problems += check_selftest_runs(energies, entry)
+    if arch == "riscv" and energies:
+        print(f"signal 7 e_high median {statistics.median(energies):.2f} uJ "
+              "(RISC-V: registry band is for Arm runs, not checked)")
+    problems += check_selftest_runs(energies, entry, arch)
     if problems:
         print(f"selftest FAILED on {entry.rig_id} (wiring {entry.wiring}):")
         for p in problems:
@@ -269,9 +344,14 @@ def build_parser() -> argparse.ArgumentParser:
                                         "each and across runs")
     p.add_argument("rig_id")
     p.add_argument("--elf", type=pathlib.Path, default=None,
-                   help=f"default: rig_selftest-<dut>.elf in {DEFAULT_SELFTEST_DIR}")
+                   help="default: rig_selftest-<dut>.elf (arm) or rig_selftest-<dut>-riscv.elf "
+                        f"in {DEFAULT_SELFTEST_DIR}")
+    p.add_argument("--arch", choices=("arm", "riscv"), default="arm",
+                   help="which default elf to flash (default arm)")
     p.add_argument("--runs", type=int, default=5, help="jobs to submit (default 5)")
     p.add_argument("--wait", type=int, default=900, help="seconds to wait for all runs")
+    p.add_argument("--dry-run", action="store_true",
+                   help="check ELF, bundle, openocd argv and config on this host; submits nothing")
     p.set_defaults(fn=cmd_selftest)
     p = sub.add_parser("check", help="generic verdict on a finished job's results")
     p.add_argument("job_id"); p.set_defaults(fn=cmd_check)

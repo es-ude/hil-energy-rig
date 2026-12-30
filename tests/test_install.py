@@ -148,6 +148,55 @@ def test_shellcheck_clean():
     assert r.returncode == 0, r.stdout
 
 
+# --- RISC-V toolchain lookup --------------------------------------------------------
+
+def fake_tool(path: pathlib.Path, mode: int = 0o755) -> None:
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("#!/bin/sh\n")
+    path.chmod(mode)
+
+
+def riscv(search: str) -> str:
+    r = lib('riscv_toolchain "$1" || echo "rc=$?"', search)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def test_riscv_toolchain_prefers_the_sdk_order(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    fake_tool(a / "riscv-none-elf-gcc")
+    fake_tool(b / "riscv32-pico-elf-gcc")
+    assert riscv(f"::{a}:{b}") == f"riscv32-pico-elf {b}\n"
+
+
+def test_riscv_toolchain_skips_non_executables(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    fake_tool(a / "riscv32-pico-elf-gcc", 0o644)
+    fake_tool(b / "riscv32-unknown-elf-gcc")
+    assert riscv(f"{a}:{b}") == f"riscv32-unknown-elf {b}\n"
+
+
+def test_riscv_toolchain_none(tmp_path):
+    assert riscv(str(tmp_path)) == "rc=1\n"
+
+
+def test_riscv_build_cannot_abort_the_install():
+    # install.sh runs under set -euo pipefail and no test runs its main body: a bare
+    # assignment of a failing lookup would end the install on a host without the toolchain.
+    text = INSTALL.read_text()
+    assert 'if rv=$(riscv_toolchain "' in text
+    assert text.count("$(riscv_toolchain") == 1
+    (lookup,) = [line for line in text.splitlines() if line.lstrip().startswith("ADMIN_PATH=")]
+    assert lookup.endswith("|| true)")
+    # A bare cmake failure would stop the install after the new code is in place
+    # but before the rigd restart.
+    (build,) = [line for line in text.replace("\\\n", " ").splitlines()
+                if "-DPICO_PLATFORM=rp2350-riscv" in line]
+    assert build.lstrip().startswith("if as_admin cmake -S ")
+    assert re.search(r"\s&& as_admin cmake --build \S+ --target rig_selftest >/dev/null; then$",
+                     build)
+
+
 # --- migration ------------------------------------------------------------------
 
 @pytest.fixture

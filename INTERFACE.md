@@ -89,6 +89,7 @@ Comma-separated records with a key as the first field:
   application without a line ending, a line cut off by the SWD halt, a
   garbage byte at power-on --, so every record stands on its own line.
   The host ignores empty lines.
+* `chip=` is `rp2350` for both the Arm and the RISC-V build.
 * `signals=` lists the signals the firmware drives, e.g. `0|1|4`;
   `none` for a pure current measurement. Names are never transmitted.
 * `config=` is mandatory and must match the `config_id` of the manifest
@@ -234,6 +235,21 @@ timeout_s      = 60      # mandatory, integer in (0, 3600]; rig-run start until 
 # start        = "uart"  # optional: "uart" (default) | "boot"
 ```
 
+**The architecture follows the ELF.** An RP2350 rig takes Arm (Cortex-M33,
+`PICO_PLATFORM=rp2350-arm-s`) and RISC-V (Hazard3, `rp2350-riscv`) firmware,
+job by job in any order; the manifest says `dut = "rp2350"` for both. The ELF
+header decides which architecture it is, and `meta.toml` records it as `arch`
+(`arm` or `riscv`). The other targets run Arm only; `rigctl submit` refuses a
+wrong one, e.g. `elf is riscv, rp2040 runs arm only`. Build RISC-V firmware in
+a build directory of its own (`-DPICO_PLATFORM=rp2350-riscv
+-DPICO_BOARD=pico2`); CMake cannot switch the platform of an existing one.
+RISC-V has not been tested on a rig yet.
+
+Boot path: after a power-on reset the RP2350 bootrom always starts on Arm.
+With a RISC-V image in flash it then switches and reboots, which takes about
+1 ms. With `start = "uart"` this falls into the 1.0 s settle after power-on;
+with `start = "boot"` it is part of the measured startup.
+
 Keys of earlier versions (`repeats`, `seconds_per_repeat`, `profile`,
 `n_steps`) and any unknown key in `[measurement]` are rejected with a
 message. The span covers at most `floor(max_duration_s *
@@ -263,7 +279,7 @@ Results under `<job>/results/`:
 | `trace_current_uA.npy`, `trace_bits.npy` | the span: float32 uA and uint8 bits (bit n = `signal n`), 100 kS/s |
 | `channels.csv` | schema 2, one row each for `signal 0` .. `signal 7` and `total` |
 | `uart.csv` | `phase,t,line,event`; phases `preflash`, `pre`, `measure`, `post` |
-| `meta.toml` | provenance, `start_mode`, `end_reason`, `job_status`, `measurement_start/_end`, `duration_s`, `energy_uJ`, `i_mean_uA`, `stream_gap_ms`, events |
+| `meta.toml` | provenance, `arch`, `start_mode`, `end_reason`, `job_status`, `measurement_start/_end`, `duration_s`, `energy_uJ`, `i_mean_uA`, `stream_gap_ms`, events |
 | `run.log` | log of the run |
 
 `channels.csv`: `schema, signal, driven, edges, n_high, t_high_us,
@@ -359,10 +375,10 @@ end cut: a sample loss within roughly the last window before the end cut
 (and with the wall-clock emergency stop) is therefore underestimated, `stream_gap_ms` is
 only a lower bound there.
 
-## 7. DWT cycle counter
+## 7. Cycle counter
 
-The firmware reports in the boot banner whether the cycle counter is running
-(`dwt_cyccnt=`). On the **RP2350 available and reliable**, read directly from
+The firmware reports in the boot banner whether the DWT cycle counter is
+running (`dwt_cyccnt=`). On the **RP2350 (Arm) available and reliable**, read directly from
 the running chip:
 
     DWT_CTRL = 0x40000001   NOCYCCNT (Bit 25) = 0, CYCCNTENA (Bit 0) = 1
@@ -372,7 +388,7 @@ Cross-check against the PPK2 signals: 7502524 cycles over 50017 us give
 **0.0060 %** -- two independent time bases that
 confirm each other.
 
-Activation:
+Activation (Arm only, see below for RISC-V):
 
     DEMCR    |= (1 << 24);   /* TRCENA    */
     DWT_CTRL |= (1 << 0);    /* CYCCNTENA */
@@ -382,7 +398,16 @@ Use addresses instead of the CMSIS struct (0xE000EDFC, 0xE0001000, 0xE0001004):
 the DWT definitions differ between ARMv6-M and ARMv8-M, the
 addresses do not.
 
+**RP2350 RISC-V: `mcycle`.** Hazard3 has no DWT, and any load or store to the
+addresses above bus-faults there. The cycle source is the CSR `mcycle`. The
+bootrom leaves it inhibited; `rig_init` enables it by clearing
+`mcountinhibit.CY` (`csrci 0x320, 1`). The banner reports `dwt_cyccnt=no`.
+`mcountinhibit` and `mcycle` are per hart, and `rig_init` enables the counter
+only on the core that calls it: code timed on core 1 reads an inhibited
+counter unless core 1 clears its own `mcountinhibit.CY` with the same
+instruction. Not yet checked on hardware.
+
 **Open: the RP2040.** ARMv6-M architecturally does not provide a cycle counter,
-but this has not been measured here. If `dwt_cyccnt=no` is reported, a
+but this has not been measured here. If the RP2040 reports `dwt_cyccnt=no`, a
 cycle measurement on the RP2040 needs another source -- SysTick or the
 system timer.

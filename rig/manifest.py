@@ -6,7 +6,9 @@ import pathlib
 import re
 import tomllib
 
+from .elf import ElfError, require_arch
 from .registry import Registry
+from .targets import TARGETS
 
 MANIFEST_NAME = "manifest.toml"
 ELF_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")     # plain filename: it is interpolated into openocd's Tcl
@@ -139,6 +141,10 @@ def validate_bundle(bundle: pathlib.Path, registry: Registry) -> Manifest:
     if m.dut not in registry.duts():
         raise ManifestError(
             f"dut {m.dut!r} unknown; registry knows {sorted(registry.duts())}")
+    try:
+        require_arch(p, TARGETS[m.dut])
+    except ElfError as e:
+        raise ManifestError(str(e)) from None
     if m.rig_id is not None:
         entry = registry.get(m.rig_id) if m.rig_id in registry.rigs else None
         if entry is None:

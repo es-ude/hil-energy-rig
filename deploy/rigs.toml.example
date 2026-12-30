@@ -12,11 +12,15 @@
 # from the Pico 2 (dut rp2350, probe E664A836A367AF37, PPK2 E0BC5A859854);
 # meta.toml contains dut and serial numbers, go by those.
 #
-# dut knows only "rp2040" and "rp2350" (flash.py TARGETS, session.py
-# EXPECTED_SYS_CLK_KHZ, rig_selftest-<dut>.elf). The W boards have the same
-# dut as their base board; a job without rig_id in the manifest lands on the
-# first free rig with a matching dut, i.e. depending on load on the W or
-# the base board. Comparable measurement series pin rig_id.
+# dut is one of rp2040, rp2350, stm32f4x, stm32f7x (rig/targets.py). Optional
+# per rig:
+#   openocd_interface = "..."   openocd config of the debug probe
+#                               (default "interface/cmsis-dap.cfg")
+#   openocd_target    = "..."   openocd target config (default: the one of
+#                               the dut)
+# The W boards have the same dut as their base board; a job without rig_id in
+# the manifest lands on the first free rig with a matching dut, i.e. depending
+# on load on the W or the base board. Comparable measurement series pin rig_id.
 #
 # W boards do not blink at boot (LED on the CYW43, which stays unpowered) --
 # the sign of life is the UART boot line.
@@ -61,3 +65,13 @@ ppk2_serial  = "ED1AA90394DC"
 wiring       = 1
 logic_map    = { d0 = "GP2", d1 = "GP3", d2 = "GP4", d3 = "GP5", d4 = "GP6", d5 = "GP7", d6 = "GP8", d7 = "GP9" }
 notes        = "Pico 2 W (RP2350 + CYW43; no LED blink, LED sits on the CYW43 which stays unpowered). 3V3 pin 36 -> PPK2 VOUT + logic VCC; GP2..GP5 = pins 4-7 -> D0..D3, GP6..GP9 = pins 9-12 -> D4..D7 (pin 8 = GND). Connected 2026-09-15."
+
+# Nucleo-F446RE: not runnable through rigd yet: no ST-Link health check or UART
+# lookup (docs/DESIGN.md §3). Serial numbers are placeholders.
+#
+# [rig-e]
+# dut               = "stm32f4x"
+# openocd_interface = "interface/stlink.cfg"
+# probe_serial      = "<ST-Link serial>"
+# ppk2_serial       = "<PPK2 serial>"
+# wiring            = 1
