@@ -234,7 +234,7 @@ def program(elf: pathlib.Path, probe_serial: str, target: Target, retries: int =
     debugger to the freshly flashed, still halted chip. rig-run keeps both.
     All attempts and the pauses between them share budget_s. A returned text
     (possibly empty) says the rp2350 final reset reported an error; the image is
-    flashed and verified either way."""
+    flashed (and verified, when verify is on) either way."""
     log = log or _log
     cmd = program_cmd(elf, probe_serial, target, interface, khz, verify, reset)
     deadline = time.monotonic() + budget_s

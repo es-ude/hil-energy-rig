@@ -134,7 +134,7 @@ def main() -> int:
                               interface=args.interface, khz=args.khz,
                               verify=not args.no_verify, reset=not args.no_reset)
         if unconfirmed is not None:
-            log.warning("final reset not confirmed: %s. The image is flashed and verified; "
+            log.warning("final reset not confirmed: %s. Flashing succeeded; "
                         "if the UART shows no banner, power-cycle the DUT.",
                         unconfirmed or "openocd gave no reason")
     except FlashError as e:

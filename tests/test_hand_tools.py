@@ -208,15 +208,17 @@ def test_flash_tool_auto_checks_the_detected_chip(tmp_path, monkeypatch, caplog)
         "E664", RP_CANDIDATES, "interface/stlink.cfg", 1000, {})
 
 
-def test_flash_tool_warns_when_the_final_reset_was_not_confirmed(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("error,reason", [("boom", "boom"), ("", "openocd gave no reason")])
+def test_flash_tool_warns_when_the_final_reset_was_not_confirmed(tmp_path, monkeypatch, caplog,
+                                                                 error, reason):
     """Without a banner check, this warning is all that says the chip may still be halted."""
     elf = write_elf(tmp_path / "fw.elf")
     tool, _ = _flash_tool(monkeypatch, tmp_path,
                           [str(elf), "--target", "rp2350", "--probe-serial", "E664"],
-                          result="boom")
+                          result=error)
     assert tool.main() == 0
     assert ("flash", logging.WARNING,
-            "final reset not confirmed: boom. The image is flashed and verified; if the UART "
+            f"final reset not confirmed: {reason}. Flashing succeeded; if the UART "
             "shows no banner, power-cycle the DUT.") in caplog.record_tuples
 
 
