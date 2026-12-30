@@ -2,7 +2,9 @@
 
 Status: **approved** (design review Leo + Claude, 2026-09-02); §4–§6 and §8
 revised 2026-10-09 for UART-controlled measurement spans and the generic rig
-(spec `docs/superpowers/specs/2026-10-09-uart-control-generic-rig-design.md`).
+(spec `docs/superpowers/specs/2026-10-09-uart-control-generic-rig-design.md`);
+targets, ELF architecture and selftest dry-run follow
+`docs/superpowers/specs/2026-12-28-rp2350-riscv-stm32-targets-design.md`.
 Scope: host-side orchestration for the HIL energy/latency rig(s) on the lab
 workstation. The firmware under test is built by the submitters and out of
 scope here; its contract with the rig is `INTERFACE.md`. Empirical contracts
@@ -53,9 +55,32 @@ ppk2_serial  = "D1B1D4A83E57"
 wiring       = 1                   # bumped on every rewiring; stamped into results
 logic_map    = { d0 = "GP2", d1 = "GP3", d2 = "GP4", d3 = "GP5", d4 = "GP6", d5 = "GP7", d6 = "GP8", d7 = "GP9" }
 notes        = "Pico (RP2040), 3V3 pin 36 -> PPK2 VOUT + logic VCC, connected 2026-09-15"
-# selftest_e_frame_uJ = [lo, hi]   # optional band for rigctl selftest, set once measured
+# selftest_e_frame_uJ = [lo, hi]   # optional band for rigctl selftest (Arm runs only)
 # selftest_spread_pct = 0.5        # optional, default 0.5
+# openocd_interface = "interface/cmsis-dap.cfg"   # optional, this is the default
+# openocd_target    = "target/rp2040.cfg"         # optional, default: the cfg of the dut
 ```
+
+| Key | Default | Rule |
+|---|---|---|
+| `dut` | required | a key of the target table below, else the registry is refused with the list of known duts |
+| `probe_serial` | required | becomes openocd's `adapter serial` (for an ST-Link the 24-character uppercase hex iSerial) |
+| `openocd_interface` | `interface/cmsis-dap.cfg` | non-empty string; openocd config of the debug probe |
+| `openocd_target` | the dut's cfg | non-empty string; replaces only the cfg path. The recipe (core check, extra `-c`) still follows the `dut` |
+
+**Target table** (`rig/targets.py`, pure data used by registry, manifest and
+flashing):
+
+| `dut` | openocd target cfg | ELF arches | core in openocd's examine line | adapter speed (kHz) | extra `-c` before / after the cfg |
+|---|---|---|---|---|---|
+| `rp2040` | `target/rp2040.cfg` | arm | `Cortex-M0+` | 5000 | none |
+| `rp2350` | `target/rp2350.cfg` | arm, riscv | `Cortex-M33` (RISC-V: the active-core echo, §6) | 5000 | before: `set USE_CORE {cm0 cm1 rv0 rv1}` |
+| `stm32f4x` | `target/stm32f4x.cfg` | arm | `Cortex-M4` | none, the cfg manages it | after: examine-end override (§6) |
+| `stm32f7x` | `target/stm32f7x.cfg` | arm | `Cortex-M7` | none, the cfg manages it | after: examine-end override (§6) |
+
+STM32 is prepared only and not tested on hardware: there are flash recipes,
+registry keys and a wiring checklist (`WIRING.md` §8), but no STM32 rig, no
+ST-Link discovery or health check in `rigd` and no STM32 firmware backend.
 
 `logic_map` keeps the physical keys `d0`…`d7` (PPK2 inputs); the host names
 the signal on `Dn` `signal n` everywhere a human reads it, and results record
@@ -86,7 +111,8 @@ specific board pins `rig_id` in its manifest.
   serial, PPK2 responds (output stays off). An unhealthy rig goes
   `unavailable` (in-memory), fires a notification on the healthy→unhealthy
   transition, and is retried every few minutes; its jobs simply stay queued
-  while other rigs keep working.
+  while other rigs keep working. The probe check only finds Debug Probes, so
+  a rig with an ST-Link reports "probe ... not on the bus".
 
 ## 4. Job contract and spool layout
 
@@ -162,7 +188,9 @@ rigd_version = "0.5.0"
 `.elf` present and a plain filename, `dut` known in the registry, a pinned
 `rig_id` present in the registry with that same `dut`, no symlinks, none of
 the system-written names `results/ job.toml error.txt cancel.request`
-present), changes the bundle's group to the queue's group and enforces
+present) and that the ELF header names an architecture the `dut` runs (else
+for example `elf is riscv, rp2040 runs arm only`; rig-run does not check
+again), changes the bundle's group to the queue's group and enforces
 `g+rwX` on it (files made under the user's `0700` staging dir carry the
 user's primary group, which `rigd` is not in), assigns the job-id, and
 **renames atomically** from staging into `queue/` — a half-uploaded bundle
@@ -179,7 +207,7 @@ results/
   channels.csv          # schema 2: one row per signal 0 .. signal 7 plus total
   uart.csv              # phase,t,line,event; streamed (flushed per poll)
   meta.toml             # provenance (chip, serials, sys_clk, ppk2-api version,
-                        # wiring, timestamps) + start_mode, end_reason, job_status,
+                        # wiring, timestamps) + arch, start_mode, end_reason, job_status,
                         # measurement_start/_end, duration_s, energy_uJ, stream_gap_ms,
                         # setup_s, events; provisional at measurement start, final at cleanup
   run.log
@@ -271,7 +299,7 @@ killed when its time budget runs out.
    start the one UART reader of this job, start sampling.
 3. **Power & flash:** 3.3 V on → **1.0 s settle** → detect the chip with
    openocd (`adapter serial <probe_serial>`), verify it against the registry
-   `dut` → flash (`program … verify reset exit`). Order is mandatory: SWD
+   `dut` → flash and verify, with the recipe of the target (below). Order is mandatory: SWD
    without power, or too early after power-on, fails with misleading errors
    (the DUT has no other supply). Each openocd call gets the budget
    `min(60 s, remaining timeout_s)`; running out names the step ("timeout_s=60
@@ -281,7 +309,8 @@ killed when its time budget runs out.
    flash belong to the old image and are only logged; a banner counts only if
    its `boot` line arrived after the flash began. The banner is validated on
    each fresh `spec`: `chip` against the registry `dut`, `sys_clk` against the
-   nominal clock of that DUT (150 MHz RP2350, 125 MHz RP2040), `config`
+   nominal clock of that DUT (150 MHz RP2350, 125 MHz RP2040; STM32 clocks are
+   the firmware's choice and are not checked), `config`
    against the manifest `config_id`, every signal in `signals=` against the
    registry `logic_map`, an `err` record or an old-format spec line fails at
    once. The manifest is a *claim* by the submitter; the banner is the flashed
@@ -315,6 +344,45 @@ killed when its time budget runs out.
    `cleanup_errors`. SIGTERM/SIGINT only set a cancel flag that `pump()` turns
    into a clean stop at a safe point; during cleanup both are ignored, so a
    second signal cannot cut the power-off or the meta write.
+
+**Flash recipes (step 3).** Every call starts with `-f <openocd_interface>
+-c "adapter serial <probe_serial>"`; `rig/flash.py` builds the rest. RP rigs
+detect over `rp2350` first, then `rp2040`; an STM32 rig tries only its own
+target. The `rp2350` recipe (used by both architectures, and as the first
+detect attempt on RP2040 rigs) and the STM32 recipes have not run on hardware;
+for the RP2350 the checks are §9 item 7.
+
+| `dut` | detect | program |
+|---|---|---|
+| `rp2040` | `init; reset halt; shutdown` | `program {<elf>} verify reset exit` |
+| `rp2350` | `init`, select the active core, `reset halt`, halt guard, `echo "rig-active-core [target current]"`, `shutdown` | `init`, select, `program {<elf>} verify`, `poll off`, `catch {reset run}`, `shutdown` |
+| `stm32f4x`, `stm32f7x` | `init; reset halt; shutdown` | `program {<elf>} verify reset exit` |
+
+* **RP2350, one config for both architectures.** `USE_CORE` puts cm0/cm1 and
+  rv0/rv1 into both core slots and openocd examines whichever is active. The
+  ELF's architecture does not change the recipe. It needs Raspberry Pi's
+  openocd fork. That cfg leaves `rp2350.cm0` selected, so both steps first run
+  `if {[rp2350.rv0 was_examined]} {targets rp2350.rv0}`; without it, `program`
+  finds no flash bank while RISC-V is active.
+* **Halt guard.** `reset halt` silently skips cores that are not there, so
+  exit code 0 alone proves no halt. Detect therefore runs
+  `if {[[target current] curstate] ne {halted}} {echo "rig-not-halted [target current]"; shutdown error}`.
+  The marker becomes its own error (the RP2350 answered but a core did not
+  halt), and `rp2040` is not tried after it.
+* **Final reset.** It is wrapped in `catch`: after a flash of the other
+  architecture the bootrom switches and reboots within about 1 ms, while
+  openocd is still resetting, so the reset can report an error although the
+  new image boots. A reset that really failed shows up as the missing banner.
+* **STM32 examine-end override.**
+  `stm32f4x.cpu configure -event examine-end { mmw 0xE0042004 0 0x7; mmw 0xE0042008 0x1800 0 }`
+  (F7: `stm32f7x.cpu`) replaces the stock handler, whose DBGMCU bits keep the clocks running in Sleep, Stop and
+  Standby and would skew the measurement. It clears those bits and keeps the
+  watchdog freeze. No `adapter speed` and no `reset_config` are set.
+* **Chip identification.** The core name in openocd's `processor detected`
+  line names the chip. `stm32f4x.cfg` also connects to an F7 and the reverse,
+  so an STM32 rig requires that line, and another family fails the chip check.
+  RP targets need no line (a RISC-V core prints none); the SWD DP version
+  separates RP2040 from RP2350.
 
 **`start = "boot"`:** steps 1–3 as above, then a **pre-check**: the banner of
 the unmeasured post-flash run must arrive and validate within `timeout_s` (a
@@ -392,7 +460,13 @@ Three tiers; only one needs hardware:
    ±20 ms, `end_reason = "end"`, no clamp, stream gap in tolerance) and the
    spread of the signal 7 frame energy across the jobs (≤
    `selftest_spread_pct`, default 0.5 %), plus the registry band
-   `selftest_e_frame_uJ` once one is set. Acceptance test after every
+   `selftest_e_frame_uJ` once one is set. The band applies to Arm runs only: a
+   run with a RISC-V ELF prints its median frame energy and skips the band,
+   because the rig's band is an Arm number; the spread check applies to both.
+   `--arch riscv` picks `rig_selftest-<dut>-riscv.elf` instead of
+   `rig_selftest-<dut>.elf`. `--dry-run` submits nothing; it checks the ELF, a
+   selftest bundle against the registry, the detect and program argv, and runs
+   openocd on the configs only, up to but not including `init`. Acceptance test after every
    rewiring (`wiring` bump) and drift watchdog in one. The bands of the
    previous selftest firmware (per-step energies, measured 2026-09-06 and
    2026-09-15) do not carry over and are in the git history; each rig gets its
@@ -427,6 +501,25 @@ Three tiers; only one needs hardware:
    spread per rig; a long span (disk throughput, analysis time vs.
    `POST_FACTOR`); SIGTERM cancel leaves the PPK2 clean; installer upgrade on
    the workstation.
+7. Hardware checks for RP2350 RISC-V and the shared RP2350 recipe, none done
+   yet (STM32 is not part of them, no rig is wired):
+   - `rig-active-core` reads `rp2350.cm0` with an Arm image and `rp2350.rv0`
+     with a RISC-V image, and no `rig-not-halted` appears.
+   - On rig-b and rig-d, an Arm, then a RISC-V, then an Arm selftest job: the
+     right active core is logged, the old image is halted (no banner between
+     detect and program), program verifies, and the new image boots in both
+     directions. If this fails, the fallback is one cfg per architecture
+     (`rp2350.cfg`, then `rp2350-riscv.cfg`, each with its own halt guard).
+   - The architecture switch works, i.e. OTP
+     `BOOT_FLAGS0.DISABLE_AUTO_SWITCH_ARCH` and secure boot are unset.
+   - On the RP2040 rigs the `rp2350` attempt with four cores still fails
+     cleanly, `rp2040` is detected and `setup_s.detect` is comparable.
+   - `rigctl selftest <rig> --arch riscv --runs 5` passes on rig-b and rig-d;
+     record the median frame energy.
+   - openocd's examine lines match the parser (`Cortex-M33 r1p0 processor
+     detected`, `Examined RISC-V core`).
+   - `rigctl selftest <rig> --dry-run` passes on the workstation for all four
+     rigs.
 
 ## 10. Out of scope
 
