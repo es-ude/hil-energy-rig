@@ -480,3 +480,85 @@ def test_selftest_unreadable_architecture_is_refused(env, tmp_path, capsys):
     assert ctl.main(["selftest", "rig-f", "--elf", str(junk)]) == 2
     assert "selftest elf: junk.elf is not an ELF file" in capsys.readouterr().err
     assert env.queued() == []
+
+
+REG_DRY = """
+[rig-p]
+dut = "rp2350"
+probe_serial = "R"
+ppk2_serial = "M"
+wiring = 1
+
+[rig-q]
+dut = "rp2040"
+probe_serial = "S"
+ppk2_serial = "N"
+wiring = 1
+"""
+
+
+@pytest.fixture
+def openocd(env, tmp_path, monkeypatch):
+    """Real-backend rigs for --dry-run and a scripted openocd. config_check is
+    faked rather than Popen: the dry-run's job is what it does with (rc, output),
+    and the budget and kill around Popen are pinned in test_flash. openocd_bin
+    is faked so the host's openocd (or its absence) cannot decide the result."""
+    (tmp_path / "rigs.toml").write_text(REG + REG_DRY)
+    state = {"result": (0, ""), "cmds": []}
+
+    def check(cmd):
+        state["cmds"].append(cmd)
+        return state["result"]
+    monkeypatch.setattr(ctl.flash, "openocd_bin", lambda: "openocd")
+    monkeypatch.setattr(ctl.flash, "config_check", check)
+    return state
+
+
+def test_dry_run_submits_nothing_and_prints_both_argv(env, openocd, tmp_path, capsys):
+    assert ctl.main(["selftest", "rig-p", "--dry-run", "--elf", _elf(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert env.queued() == [] and list(env.staging.iterdir()) == []
+    assert "bundle: ok" in out
+    assert "set USE_CORE {cm0 cm1 rv0 rv1}" in out and "init" in out      # detect
+    assert "catch {reset run}" in out and "<job>/rig_selftest.elf" in out  # program
+    assert "openocd config: ok" in out
+    assert [c[-1] for c in openocd["cmds"]] == ["shutdown", "shutdown"]   # both RP chips
+
+
+def test_dry_run_config_failure_exits_1(env, openocd, tmp_path, capsys):
+    """Only the tail of openocd's output: its banner would bury the reason."""
+    openocd["result"] = (1, "\n".join(f"noise {i}" for i in range(9))
+                         + "\nCan't find target/rp2350.cfg")
+    assert ctl.main(["selftest", "rig-p", "--dry-run", "--elf", _elf(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert "openocd config: FAIL: rp2350" in out and "Can't find target/rp2350.cfg" in out
+    assert "noise 5" in out and "noise 4" not in out
+
+
+def test_dry_run_openocd_missing_is_a_failed_check(env, openocd, tmp_path, capsys, monkeypatch):
+    def missing():
+        raise ctl.flash.FlashError("openocd not in PATH")
+    monkeypatch.setattr(ctl.flash, "openocd_bin", missing)
+    assert ctl.main(["selftest", "rig-p", "--dry-run", "--elf", _elf(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    for check in ("detect argv", "program argv", "openocd config"):
+        assert f"{check}: FAIL: openocd not in PATH" in out
+
+
+def test_dry_run_fake_backend_runs_no_openocd(env, tmp_path, capsys, monkeypatch):
+    """A fake rig has no openocd behind it: no argv is built (openocd_bin) and
+    nothing runs (config_check)."""
+    used = []
+    monkeypatch.setattr(ctl.flash, "openocd_bin", lambda: used.append("bin") or "openocd")
+    monkeypatch.setattr(ctl.flash, "config_check", lambda cmd: used.append(cmd) or (0, ""))
+    assert ctl.main(["selftest", "rig-f", "--dry-run", "--elf", _elf(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert used == []
+    assert "bundle: ok" in out and "openocd: skipped, backend fake" in out
+
+
+def test_dry_run_reports_a_refused_bundle(env, openocd, tmp_path, capsys):
+    riscv = write_elf(tmp_path / "rv.elf", "riscv")
+    assert ctl.main(["selftest", "rig-q", "--dry-run", "--elf", str(riscv)]) == 1
+    assert "bundle: FAIL: elf is riscv, rp2040 runs arm only" in capsys.readouterr().out
+    assert env.queued() == []
