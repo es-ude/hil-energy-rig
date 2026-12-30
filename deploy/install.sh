@@ -121,6 +121,27 @@ migrate_registry() {
     "$2" -I "$HERE/migrate_registry.py" "$1"
 }
 
+# riscv_toolchain SEARCH_PATH: print "<triple> <dir>" of the RISC-V gcc for
+# the selftest firmware, or fail. Needed because install.sh runs under sudo and
+# as_admin is not a login shell: neither the admin's PATH nor their
+# PICO_TOOLCHAIN_PATH reaches cmake, so both values are passed to it. The
+# triples are tried in pico-sdk's order, each through all of SEARCH_PATH.
+riscv_toolchain() {
+    local triple dir rest
+    for triple in riscv32-pico-elf riscv32-unknown-elf riscv32-corev-elf riscv-none-elf; do
+        rest=$1:
+        while [ -n "$rest" ]; do
+            dir=${rest%%:*}
+            rest=${rest#*:}
+            if [ -n "$dir" ] && [ -x "$dir/$triple-gcc" ]; then
+                printf '%s %s\n' "$triple" "$dir"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
 # tests/test_install.py sources this file for the functions above.
 if [ "${RIG_INSTALL_LIB:-}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
 
@@ -239,11 +260,13 @@ fi
 echo "rigd.toml and registry load"
 
 step "selftest firmware"
-# Built from the fetched sources, one elf per DUT, as the admin (toolchain
-# and pico-sdk are theirs). One run checks all eight signals (the -hi elfs of
-# v0.2 are gone and removed here). rigctl selftest looks for
-# firmware/build/rig_selftest-<dut>.elf; the .stamp next to each is what
-# `rigctl version` prints. No toolchain: keep whatever elfs are there.
+# Built from the fetched sources, one elf per DUT and architecture, as the
+# admin (toolchain and pico-sdk are theirs). One run checks all eight signals
+# (the -hi elfs of v0.2 are gone and removed here). rigctl selftest looks for
+# firmware/build/rig_selftest-<dut>.elf (with --arch riscv:
+# rig_selftest-<dut>-riscv.elf); the .stamp next to each is what
+# `rigctl version` prints. No toolchain: keep whatever elfs are there. The
+# RISC-V toolchain is optional.
 PICO_SDK_PATH=${PICO_SDK_PATH:-$ADMIN_HOME/work/pico-sdk}
 mkdir -p "$DEST/firmware/build"
 rm -f "$DEST"/firmware/build/rig_selftest-*-hi.elf "$DEST"/firmware/build/rig_selftest-*-hi.elf.stamp
@@ -259,6 +282,23 @@ if [ -d "$PICO_SDK_PATH" ] && command -v arm-none-eabi-gcc >/dev/null && command
         echo "$stamp" > "$DEST/firmware/build/rig_selftest-$dut.elf.stamp"
         echo "rig_selftest-$dut.elf <- $board, $stamp"
     done
+    ADMIN_PATH=$(sudo -u "$ADMIN" -i bash -lc 'printf %s "$PATH"' 2>/dev/null || true)
+    if rv=$(riscv_toolchain "$ADMIN_PATH:$ADMIN_HOME/.local/opt/riscv-toolchain/bin"); then
+        # its own build dir: cmake cannot switch the platform of an existing one
+        bdir="$DEST/firmware/build-rp2350-riscv"
+        if as_admin cmake -S "$DEST/firmware" -B "$bdir" -G Ninja -DPICO_SDK_PATH="$PICO_SDK_PATH" \
+                -DPICO_PLATFORM=rp2350-riscv -DPICO_BOARD=pico2 \
+                -DPICO_TOOLCHAIN_PATH="${rv#* }" -DPICO_GCC_TRIPLE="${rv%% *}" >/dev/null \
+            && as_admin cmake --build "$bdir" --target rig_selftest >/dev/null; then
+            install -m 644 "$bdir/rig_selftest.elf" "$DEST/firmware/build/rig_selftest-rp2350-riscv.elf"
+            echo "$stamp" > "$DEST/firmware/build/rig_selftest-rp2350-riscv.elf.stamp"
+            echo "rig_selftest-rp2350-riscv.elf <- pico2, $stamp"
+        else
+            echo "WARNING: RISC-V selftest build failed: rig_selftest-rp2350-riscv.elf not rebuilt" >&2
+        fi
+    else
+        echo "WARNING: no RISC-V toolchain (riscv32-pico-elf-gcc, ... on the admin's PATH or in $ADMIN_HOME/.local/opt/riscv-toolchain/bin): rig_selftest-rp2350-riscv.elf not rebuilt" >&2
+    fi
 else
     echo "WARNING: no pico-sdk at $PICO_SDK_PATH or no arm-none-eabi-gcc/cmake: selftest elfs not rebuilt" >&2
     echo "         elfs from before v0.5.0 speak the old protocol: rigctl selftest fails until they are rebuilt" >&2

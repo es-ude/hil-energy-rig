@@ -490,6 +490,7 @@ if they start in the same second (`File exists` for the bundle name in
 | openocd  | 0.12.0+dev-gacff23f (fork raspberrypi/openocd, branch `rpi-common`), built into `~/.local/opt/openocd`, symlink in `~/.local/bin`; copied to `/opt/openocd` for `rigd` |
 | arm-none-eabi-gcc | 10.3.1 (Ubuntu package) -- sufficient for Cortex-M33 / FPv5-SP-D16 |
 | pico-sdk | 2.3.0 under `~/work/pico-sdk` |
+| riscv-toolchain | `riscv-toolchain-16` from `raspberrypi/pico-sdk-tools` release `v2.3.1-0`, unpacked to `~/.local/opt/riscv-toolchain`, triple `riscv32-pico-elf`; needed only for the RISC-V selftest ELF (pico-sdk >= 2.3.0 finds the triple itself) |
 | uv       | 0.5.20 |
 | nRF Connect for Desktop | 5.4.0 AppImage under `~/.local/opt`, start via `nrfconnect` |
 
