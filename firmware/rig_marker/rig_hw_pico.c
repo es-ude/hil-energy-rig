@@ -11,6 +11,17 @@
 #define UART_RX_PIN 1
 #define UART_BAUD   115200
 
+static int g_dwt;
+
+#if defined(__riscv)
+/* __riscv, not PICO_RP2350: that one is set for the Arm platform too.
+ * Hazard3 has no PPB, so any load or store to 0xE000xxxx bus-faults; mcycle
+ * is its cycle counter, and the bootrom leaves it inhibited. g_dwt stays 0:
+ * there is no DWT to report. */
+static void riscv_cycle_counter_init(void) {
+    __asm volatile ("csrci 0x320, 1");   /* mcountinhibit.CY */
+}
+#else
 /* Absolute addresses instead of the CMSIS structs: the DWT definitions differ
  * between ARMv6-M and ARMv8-M, the addresses do not (INTERFACE.md §4). */
 #define DEMCR       (*(volatile uint32_t *)0xE000EDFCu)
@@ -19,8 +30,6 @@
 #define DEMCR_TRCENA       (1u << 24)
 #define DWT_CTRL_NOCYCCNT  (1u << 25)   /* 1 = no cycle counter present */
 #define DWT_CTRL_CYCCNTENA (1u << 0)
-
-static int g_dwt;
 
 static void dwt_probe(void) {
     DEMCR |= DEMCR_TRCENA;
@@ -32,6 +41,7 @@ static void dwt_probe(void) {
     uint32_t b = DWT_CYCCNT;
     g_dwt = !(DWT_CTRL & DWT_CTRL_NOCYCCNT) && (b != a);
 }
+#endif
 
 void rig_hw_init(const rig_config_t *cfg) {
     if (cfg->sys_clk_khz) {
@@ -55,7 +65,11 @@ void rig_hw_init(const rig_config_t *cfg) {
     sleep_ms(200);
     gpio_put(PICO_DEFAULT_LED_PIN, 0);
 #endif
+#if defined(__riscv)
+    riscv_cycle_counter_init();
+#else
     dwt_probe();
+#endif
 }
 
 static uint8_t g_pin_d0;
