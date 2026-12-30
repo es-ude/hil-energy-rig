@@ -9,6 +9,7 @@ import os
 import pathlib
 import pwd
 import shlex
+import shutil
 import statistics
 import sys
 import tempfile
@@ -225,6 +226,8 @@ def cmd_selftest(args, cfg, spool) -> int:
             job_ids.append(spool.submit(dest, user))
         except (ManifestError, RegistryError, SpoolError, OSError) as e:
             print(f"selftest submit refused: {e}", file=sys.stderr)
+            # Nothing else cleans staging; a failed cleanup must not hide the refusal.
+            shutil.rmtree(dest, ignore_errors=True)
             # All runs or none: a partial series has no spread to judge.
             for jid in job_ids:
                 with contextlib.suppress(SpoolError, OSError):

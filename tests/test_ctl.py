@@ -563,3 +563,13 @@ def test_dry_run_reports_a_refused_bundle(env, openocd, tmp_path, capsys):
     assert ctl.main(["selftest", "rig-q", "--dry-run", "--elf", str(riscv)]) == 1
     assert "bundle: FAIL: elf is riscv, rp2040 runs arm only" in capsys.readouterr().out
     assert env.queued() == []
+
+
+def test_selftest_refused_submit_leaves_nothing_in_staging(env, tmp_path, capsys):
+    """Nothing else cleans staging up."""
+    (tmp_path / "rigs.toml").write_text(REG + REG_RP2040)
+    riscv = write_elf(tmp_path / "rv.elf", "riscv")
+    assert ctl.main(["selftest", "rig-z", "--elf", str(riscv)]) == 2
+    assert "refused" in capsys.readouterr().err
+    assert list(env.staging.rglob("selftest-*")) == []
+    assert list(env.queue.iterdir()) == []
