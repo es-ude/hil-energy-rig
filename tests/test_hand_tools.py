@@ -177,4 +177,4 @@ def test_flash_tool_unknown_target_skips_arch_check(tmp_path, monkeypatch, caplo
     assert args[:4] == (elf.resolve(), "E664", resolve_target("nrf52"), 2)
     assert kwargs == {"interface": "interface/stlink.cfg", "khz": None,
                       "verify": True, "reset": True}
-    assert "unknown target nrf52: today's recipe, ELF architecture not checked" in caplog.messages
+    assert "unknown target nrf52: plain recipe, ELF architecture not checked" in caplog.messages

@@ -8,8 +8,9 @@ The rig has several probes on the same bus, so openocd is always pinned to
 one serial number (--probe-serial); the actual work is done by `rig.flash`,
 this script is only the manual front end for it.
 
-An ST-Link needs `--interface interface/stlink.cfg --probe-serial <iSerial>`:
-the probe auto-pick finds only Debug Probes.
+An ST-Link needs `--target stm32f4x|stm32f7x --interface interface/stlink.cfg
+--probe-serial <iSerial>`: the default `--target auto` tries only the RP chips,
+and the probe auto-pick finds only Debug Probes.
 """
 from __future__ import annotations
 
@@ -127,7 +128,7 @@ def main() -> int:
                 log.error("%s", e)
                 return 2
         else:
-            log.info("unknown target %s: today's recipe, ELF architecture not checked",
+            log.info("unknown target %s: plain recipe, ELF architecture not checked",
                      target.dut)
         program(args.elf.resolve(), serial, target, args.retries, log,
                 interface=args.interface, khz=args.khz,
