@@ -1,6 +1,8 @@
+import datetime as dt
 import os
 import pathlib
 import pwd
+import types
 
 import numpy as np
 import pytest
@@ -573,3 +575,16 @@ def test_selftest_refused_submit_leaves_nothing_in_staging(env, tmp_path, capsys
     assert "refused" in capsys.readouterr().err
     assert list(env.staging.rglob("selftest-*")) == []
     assert list(env.queue.iterdir()) == []
+
+
+def test_selftest_name_collision_keeps_the_other_runs_bundle(env, tmp_path, capsys, monkeypatch):
+    """Two selftests started in the same second get the same bundle name."""
+    now = dt.datetime(2026, 1, 2, 3, 4, 5)
+    monkeypatch.setattr(ctl, "dt", types.SimpleNamespace(
+        datetime=types.SimpleNamespace(now=lambda: now)))
+    other = env.staging / "leo" / "selftest-20260102-030405-1"
+    other.mkdir(parents=True)
+    (other / "marker").write_text("other run")
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--runs", "1"]) == 2
+    assert "refused" in capsys.readouterr().err
+    assert (other / "marker").is_file()

@@ -227,7 +227,9 @@ def cmd_selftest(args, cfg, spool) -> int:
         except (ManifestError, RegistryError, SpoolError, OSError) as e:
             print(f"selftest submit refused: {e}", file=sys.stderr)
             # Nothing else cleans staging; a failed cleanup must not hide the refusal.
-            shutil.rmtree(dest, ignore_errors=True)
+            # FileExistsError: dest is another selftest's, started in the same second.
+            if not isinstance(e, FileExistsError):
+                shutil.rmtree(dest, ignore_errors=True)
             # All runs or none: a partial series has no spread to judge.
             for jid in job_ids:
                 with contextlib.suppress(SpoolError, OSError):
