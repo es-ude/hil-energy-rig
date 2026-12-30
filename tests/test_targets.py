@@ -19,7 +19,7 @@ def test_core_owner():
     assert core_owner("Cortex-M33") == "rp2350" and core_owner("Cortex-M3") is None
 
 
-def test_unknown_name_keeps_todays_recipe():
+def test_unknown_name_gets_plain_recipe():
     t = resolve_target("nrf52")
     assert (t.cfg, t.khz, t.before, t.after, t.recipe, t.arches) == (
         "target/nrf52.cfg", 5000, (), (), "plain", ())

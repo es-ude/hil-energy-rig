@@ -71,20 +71,11 @@ def elf(tmp_path):
     return p
 
 
-def test_openocd_cmd_pins_adapter_serial(monkeypatch):
-    monkeypatch.setattr(F, "openocd_bin", lambda: "/usr/bin/openocd")
-    cmd = F.openocd_cmd("E664", RP2350, ["init; shutdown"])
-    assert cmd[:5] == ["/usr/bin/openocd", "-f", "interface/cmsis-dap.cfg",
-                       "-c", "adapter serial E664"]
-    assert "target/rp2350.cfg" in cmd and "adapter speed 5000" in cmd
-    assert cmd[-1] == "init; shutdown"
-
-
-def test_rp2040_argv_is_todays(popen, elf):
+def test_rp2040_argv_pinned(popen, elf):
     popen.script = [(1, "Failed to connect multidrop", 0),
                     (0, "Info : [rp2040.core0] Cortex-M0+ r0p1 processor detected", 0),
                     (0, "ok", 0)]
-    F.detect_chip("E664", F.RP_CANDIDATES)
+    assert F.detect_chip("E664", F.RP_CANDIDATES) == "rp2040"
     F.program(elf, "E664", RP2040)
     prefix = ["openocd", "-f", "interface/cmsis-dap.cfg", "-c", "adapter serial E664",
               "-f", "target/rp2040.cfg", "-c", "adapter speed 5000"]
@@ -100,13 +91,6 @@ def test_rp2350_detect_argv(popen):
     assert F.detect_cmds("E664", (RP2350,)) == [RP2350_PREFIX + [
         "-c", "init", "-c", F.RP2350_SELECT, "-c", "reset halt",
         "-c", F.RP2350_HALT_GUARD, "-c", F.RP2350_ACTIVE_ECHO, "-c", "shutdown"]]
-
-
-def test_detect_chip_second_target(popen):
-    popen.script = [(1, "Failed to connect multidrop", 0),
-                    (0, "Info : [rp2040.core0] Cortex-M0+ r0p1 processor detected", 0)]
-    assert F.detect_chip("E664") == "rp2040"
-    assert "target/rp2350.cfg" in popen.procs[0].cmd and "target/rp2040.cfg" in popen.procs[1].cmd
 
 
 def test_detect_halts_the_old_image(popen):
@@ -129,7 +113,8 @@ def test_rp2350_detect_logs_the_architecture(popen, caplog):
 
 
 def test_not_halted_raises_without_trying_rp2040(popen):
-    popen.script = [(1, "rig-not-halted rp2350.rv0\n", 0)]
+    popen.script = [(1, "Info : [rp2350.rv0] Examined RISC-V core\n"
+                        "rig-not-halted rp2350.rv0\n", 0)]
     with pytest.raises(FlashError, match="rp2350 answered but rp2350.rv0 did not halt"):
         F.detect_chip("E664")
     assert len(popen.procs) == 1
@@ -219,7 +204,7 @@ def test_rp2350_program_without_verify_and_reset_stays_halted(popen, elf):
         "-c", "init", "-c", F.RP2350_SELECT, "-c", f"program {{{elf}}}", "-c", "shutdown"]
 
 
-def test_unknown_target_name_gets_todays_argv(popen, elf):
+def test_unknown_target_name_gets_plain_argv(popen, elf):
     popen.script = [(0, "ok", 0)]
     F.program(elf, "E664", resolve_target("nrf52"))
     assert popen.procs[0].cmd == [

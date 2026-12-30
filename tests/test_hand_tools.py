@@ -12,6 +12,7 @@ import subprocess
 import numpy as np
 import pytest
 
+from rig.flash import RP_CANDIDATES
 from rig.targets import resolve_target
 from tests._elf import write_elf
 
@@ -178,3 +179,26 @@ def test_flash_tool_unknown_target_skips_arch_check(tmp_path, monkeypatch, caplo
     assert kwargs == {"interface": "interface/stlink.cfg", "khz": None,
                       "verify": True, "reset": True}
     assert "unknown target nrf52: plain recipe, ELF architecture not checked" in caplog.messages
+
+
+def test_flash_tool_auto_checks_the_detected_chip(tmp_path, monkeypatch, caplog):
+    """The default --target auto detects over the RP chips with the given probe
+    settings, then checks the ELF against the chip it found."""
+    seen = []
+
+    def detect(*args, **kwargs):
+        seen.append((args, kwargs))
+        return "rp2040"
+
+    monkeypatch.setattr("rig.flash.detect_chip", detect)    # flash.py imports it by name
+    elf = write_elf(tmp_path / "fw.elf", "riscv")
+    tool, calls = _flash_tool(monkeypatch, tmp_path,
+                              [str(elf), "--probe-serial", "E664",
+                               "--interface", "interface/stlink.cfg", "--khz", "1000"])
+    assert tool.main() == 2
+    assert calls == []
+    assert ("flash", logging.ERROR, "elf is riscv, rp2040 runs arm only") in caplog.record_tuples
+    ((args, kwargs),) = seen
+    serial, candidates, _log, interface, khz = args
+    assert (serial, candidates, interface, khz, kwargs) == (
+        "E664", RP_CANDIDATES, "interface/stlink.cfg", 1000, {})

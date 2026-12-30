@@ -188,6 +188,13 @@ def test_riscv_build_cannot_abort_the_install():
     assert text.count("$(riscv_toolchain") == 1
     (lookup,) = [line for line in text.splitlines() if line.lstrip().startswith("ADMIN_PATH=")]
     assert lookup.endswith("|| true)")
+    # A bare cmake failure would stop the install after the new code is in place
+    # but before the rigd restart.
+    (build,) = [line for line in text.replace("\\\n", " ").splitlines()
+                if "-DPICO_PLATFORM=rp2350-riscv" in line]
+    assert build.lstrip().startswith("if as_admin cmake -S ")
+    assert re.search(r"\s&& as_admin cmake --build \S+ --target rig_selftest >/dev/null; then$",
+                     build)
 
 
 # --- migration ------------------------------------------------------------------

@@ -520,6 +520,7 @@ def test_dry_run_submits_nothing_and_prints_both_argv(env, openocd, tmp_path, ca
     assert env.queued() == [] and list(env.staging.iterdir()) == []
     assert "bundle: ok" in out
     assert "set USE_CORE {cm0 cm1 rv0 rv1}" in out and "init" in out      # detect
+    assert "rig-active-core" in out          # the only one of these program lacks
     assert "catch {reset run}" in out and "<job>/rig_selftest.elf" in out  # program
     assert "openocd config: ok" in out
     assert [c[-1] for c in openocd["cmds"]] == ["shutdown", "shutdown"]   # both RP chips
