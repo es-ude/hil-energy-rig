@@ -218,3 +218,13 @@ def test_flash_tool_warns_when_the_final_reset_was_not_confirmed(tmp_path, monke
     assert ("flash", logging.WARNING,
             "final reset not confirmed: boom. The image is flashed and verified; if the UART "
             "shows no banner, power-cycle the DUT.") in caplog.record_tuples
+
+
+def test_flash_tool_refuses_an_unreadable_elf(tmp_path, monkeypatch, caplog):
+    elf = write_elf(tmp_path / "fw.elf")
+    elf.chmod(0o000)
+    tool, calls = _flash_tool(monkeypatch, tmp_path,
+                              [str(elf), "--target", "rp2040", "--probe-serial", "E664"])
+    assert tool.main() == 2
+    assert calls == []
+    assert any(r.levelno == logging.ERROR for r in caplog.records)

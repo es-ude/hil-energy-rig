@@ -124,7 +124,7 @@ def main() -> int:
         if target.dut in TARGETS:
             try:
                 require_arch(args.elf, target)
-            except ElfError as e:
+            except (ElfError, OSError) as e:
                 log.error("%s", e)
                 return 2
         else:
