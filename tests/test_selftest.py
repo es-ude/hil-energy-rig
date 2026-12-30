@@ -173,6 +173,12 @@ def test_single_run_checks_band_but_not_spread():
     assert any("outside band" in p for p in check_selftest_runs([250.0], BAND))
 
 
+def test_band_is_for_arm_runs_only():
+    """A rig's band is an Arm number; the spread limit holds for both."""
+    assert check_selftest_runs([250.0] * 3, BAND, arch="riscv") == []
+    assert any("spread" in p for p in check_selftest_runs([100.0, 150.0], BAND, arch="riscv"))
+
+
 def test_no_energy_at_all_fails():
     assert check_selftest_runs([], ENTRY) == ["no run delivered a signal 7 energy"]
 

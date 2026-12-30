@@ -8,6 +8,7 @@ import datetime as dt
 import os
 import pathlib
 import pwd
+import statistics
 import sys
 import time
 import tomllib
@@ -16,24 +17,27 @@ from . import version
 from .channels import read_channels_csv
 from .check import NotCheckable, check_results, incomplete_message
 from .config import ConfigError, load_config
+from .elf import ElfError, elf_arch
 from .manifest import ManifestError, validate_bundle
 from .registry import RegistryError, load_registry
 from .selftest import (check_selftest_job, check_selftest_runs, frame_energy_uJ, spread_pct,
                        sync_errors_ms, write_selftest_bundle)
 from .spool import ERROR_FILE, Spool, SpoolError
+from .targets import TARGETS
 
-#: rigctl selftest without --elf looks here for rig_selftest-<dut>.elf (one
-#: job checks all eight signals). deploy/install.sh builds and copies
-#: it per DUT (firmware/build*/ is not in git). No dut-agnostic fallback: two
-#: DUT types share the bench.
+#: rigctl selftest without --elf looks here for rig_selftest-<dut>.elf (Arm)
+#: or rig_selftest-<dut>-riscv.elf (one job checks all eight signals).
+#: deploy/install.sh builds and copies it per DUT (firmware/build*/ is not in
+#: git). No dut-agnostic fallback: two DUT types share the bench.
 DEFAULT_SELFTEST_DIR = pathlib.Path(__file__).resolve().parent.parent / "firmware" / "build"
 SELFTEST_POLL_S = 2.0         # spool poll while rigctl selftest waits for its runs
 
 
-def default_selftest_elf(dut: str, build_dir: pathlib.Path | None = None
+def default_selftest_elf(dut: str, build_dir: pathlib.Path | None = None, arch: str = "arm"
                          ) -> tuple[pathlib.Path | None, list[pathlib.Path]]:
     build_dir = build_dir or DEFAULT_SELFTEST_DIR
-    candidates = [build_dir / f"rig_selftest-{dut}.elf"]
+    suffix = "-riscv" if arch == "riscv" else ""
+    candidates = [build_dir / f"rig_selftest-{dut}{suffix}.elf"]
     return next((c for c in candidates if c.is_file()), None), candidates
 
 
@@ -134,15 +138,25 @@ def cmd_selftest(args, cfg, spool) -> int:
     except RegistryError as e:
         print(str(e), file=sys.stderr)
         return 2
+    arches = TARGETS[entry.dut].arches
+    if args.arch not in arches:
+        print(f"--arch {args.arch}: {entry.dut} runs {' or '.join(arches)} only",
+              file=sys.stderr)
+        return 2
     elf = args.elf
     if elf is None:
-        elf, tried = default_selftest_elf(entry.dut, DEFAULT_SELFTEST_DIR)
+        elf, tried = default_selftest_elf(entry.dut, DEFAULT_SELFTEST_DIR, args.arch)
         if elf is None:
             print("selftest elf not found, tried: " + ", ".join(map(str, tried))
                   + " (rerun deploy/install.sh, or pass --elf)", file=sys.stderr)
             return 2
     elif not elf.is_file():
         print(f"selftest elf not found: {elf}", file=sys.stderr)
+        return 2
+    try:
+        arch = elf_arch(elf)          # --elf may be built for another arch than --arch
+    except (ElfError, OSError) as e:
+        print(f"selftest elf: {e}", file=sys.stderr)
         return 2
     stamp = elf.with_name(elf.name + ".stamp")     # which firmware a FAIL refers to
     print(f"selftest elf {elf}" + (f" ({stamp.read_text().strip()})" if stamp.is_file() else ""))
@@ -206,7 +220,10 @@ def cmd_selftest(args, cfg, spool) -> int:
         print(f"signal 7 e_high over {len(energies)} runs: spread {spread_pct(energies):.3f} %")
     elif len(energies) == 1:
         print("note: spread not checked, it needs two runs")
-    problems += check_selftest_runs(energies, entry)
+    if arch == "riscv" and energies:
+        print(f"signal 7 e_high median {statistics.median(energies):.2f} uJ "
+              "(RISC-V: registry band is for Arm runs, not checked)")
+    problems += check_selftest_runs(energies, entry, arch)
     if problems:
         print(f"selftest FAILED on {entry.rig_id} (wiring {entry.wiring}):")
         for p in problems:
@@ -269,7 +286,10 @@ def build_parser() -> argparse.ArgumentParser:
                                         "each and across runs")
     p.add_argument("rig_id")
     p.add_argument("--elf", type=pathlib.Path, default=None,
-                   help=f"default: rig_selftest-<dut>.elf in {DEFAULT_SELFTEST_DIR}")
+                   help="default: rig_selftest-<dut>.elf (arm) or rig_selftest-<dut>-riscv.elf "
+                        f"in {DEFAULT_SELFTEST_DIR}")
+    p.add_argument("--arch", choices=("arm", "riscv"), default="arm",
+                   help="which default elf to flash (default arm)")
     p.add_argument("--runs", type=int, default=5, help="jobs to submit (default 5)")
     p.add_argument("--wait", type=int, default=900, help="seconds to wait for all runs")
     p.set_defaults(fn=cmd_selftest)

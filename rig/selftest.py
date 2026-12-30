@@ -123,9 +123,11 @@ def check_selftest_job(rows: list[dict], meta: dict) -> list[str]:
     return problems
 
 
-def check_selftest_runs(per_job_e_uJ: list[float], entry: RigEntry) -> list[str]:
+def check_selftest_runs(per_job_e_uJ: list[float], entry: RigEntry,
+                        arch: str = "arm") -> list[str]:
     """Across jobs: median frame energy of signal 7 in the registry band (if
-    set) and its spread within the rig's limit. One value: band only."""
+    set) and its spread within the rig's limit. One value: band only.
+    `arch` is that of the flashed ELF: the band is an Arm number."""
     if not per_job_e_uJ:
         return ["no run delivered a signal 7 energy"]
     problems: list[str] = []
@@ -136,7 +138,7 @@ def check_selftest_runs(per_job_e_uJ: list[float], entry: RigEntry) -> list[str]
         if spread > tol:
             problems.append(f"signal 7 e_high spread {spread:.3f} % over {len(per_job_e_uJ)} runs "
                             f"(limit {tol} %)")
-    if entry.selftest_e_frame_uJ:
+    if arch == "arm" and entry.selftest_e_frame_uJ:
         lo, hi = entry.selftest_e_frame_uJ
         if not lo <= med <= hi:
             problems.append(f"signal 7 e_high {med:.2f} uJ outside band [{lo}, {hi}] uJ "

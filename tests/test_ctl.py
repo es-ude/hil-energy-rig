@@ -430,3 +430,53 @@ def test_check_on_corrupt_results_is_a_message_not_a_traceback(env, capsys):
     (d / "results" / "meta.toml").write_text("end_reason = \n")
     assert ctl.main(["check", jid]) == 1
     assert "cannot read results" in capsys.readouterr().err
+
+
+BAND_MISSED = "selftest_e_frame_uJ = [1e6, 2e6]\n"      # no fake run comes near it
+REG_RP2040 = """
+[rig-z]
+dut = "rp2040"
+probe_serial = "Q"
+ppk2_serial = "L"
+wiring = 1
+backend = "fake"
+"""
+
+
+def test_selftest_arch_riscv_picks_its_elf(env, tmp_path, monkeypatch):
+    build = tmp_path / "build"
+    build.mkdir()
+    monkeypatch.setattr(ctl, "DEFAULT_SELFTEST_DIR", build)
+    write_elf(build / "rig_selftest-rp2350.elf", tail=b"arm")
+    write_elf(build / "rig_selftest-rp2350-riscv.elf", "riscv", tail=b"rv")
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
+    assert ctl.main(["selftest", "rig-f", "--arch", "riscv", "--runs", "1"]) == 0
+    [job] = env.done.iterdir()
+    assert (job / "rig_selftest.elf").read_bytes() == elf_header("riscv") + b"rv"
+
+
+def test_selftest_arch_riscv_refused_on_rp2040(env, tmp_path, capsys, monkeypatch):
+    """Refused for the flag itself, before any ELF is looked for."""
+    (tmp_path / "rigs.toml").write_text(REG + REG_RP2040)
+    monkeypatch.setattr(ctl, "DEFAULT_SELFTEST_DIR", tmp_path / "empty")
+    assert ctl.main(["selftest", "rig-z", "--arch", "riscv"]) == 2
+    assert "rp2040 runs arm only" in capsys.readouterr().err
+
+
+def test_selftest_riscv_elf_skips_band(env, tmp_path, capsys, monkeypatch):
+    """The ELF's own architecture decides, not --arch."""
+    (tmp_path / "rigs.toml").write_text(REG + BAND_MISSED)
+    monkeypatch.setattr(ctl.time, "sleep", _fake_daemon(env))
+    assert ctl.main(["selftest", "rig-f", "--elf", _elf(tmp_path), "--runs", "1"]) == 1
+    assert "outside band" in capsys.readouterr().out
+    riscv = write_elf(tmp_path / "rv.elf", "riscv")
+    assert ctl.main(["selftest", "rig-f", "--elf", str(riscv), "--runs", "1"]) == 0
+    assert "registry band is for Arm runs" in capsys.readouterr().out
+
+
+def test_selftest_unreadable_architecture_is_refused(env, tmp_path, capsys):
+    junk = tmp_path / "junk.elf"
+    junk.write_bytes(b"\x7fELF")
+    assert ctl.main(["selftest", "rig-f", "--elf", str(junk)]) == 2
+    assert "selftest elf: junk.elf is not an ELF file" in capsys.readouterr().err
+    assert env.queued() == []
