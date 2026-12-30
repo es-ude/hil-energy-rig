@@ -183,7 +183,7 @@ def detect_chip(probe_serial: str, candidates: tuple[Target, ...] = RP_CANDIDATE
     looks fresh."""
     log = log or _log
     deadline = time.monotonic() + budget_s
-    out = ""
+    failed = []
     cmds = detect_cmds(probe_serial, candidates, interface, khz)
     for i, (target, cmd) in enumerate(zip(candidates, cmds), 1):
         rc, out = _run(cmd, deadline - time.monotonic(), pump, "detect", i, len(candidates))
@@ -193,8 +193,12 @@ def detect_chip(probe_serial: str, candidates: tuple[Target, ...] = RP_CANDIDATE
         if rc == 0:
             return _identify(target, out, log)
         log.info("  %s does not answer", target.dut)
+        failed.append((target.dut, out))
+    # Every attempt's output: openocd's own diagnosis of a failed rp2350 reset
+    # would otherwise hide behind rp2040's "Failed to connect multidrop".
     raise FlashError(f"no known chip behind probe {probe_serial}: is the DUT "
-                     f"powered and SWD connected?\n{out}")
+                     f"powered and SWD connected?"
+                     + "".join(f"\n--- {dut}:\n{out}" for dut, out in failed))
 
 
 def _identify(target: Target, out: str, log) -> str:

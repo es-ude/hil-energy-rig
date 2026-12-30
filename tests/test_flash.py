@@ -152,6 +152,17 @@ def test_detect_chip_none(popen):
     assert "unable to open CMSIS-DAP device E664" in str(exc.value)
 
 
+def test_no_chip_error_keeps_every_candidates_output(popen):
+    """An rp2350 reset failure that openocd reports itself must not hide
+    behind rp2040's 'Failed to connect multidrop' (spec §5.2)."""
+    popen.script = [(1, "Error: TARGET: rp2350.cm0 - Not halted", 0),
+                    (1, "Failed to connect multidrop", 0)]
+    with pytest.raises(FlashError, match="no known chip behind probe E664") as exc:
+        F.detect_chip("E664")
+    assert "rp2350:\nError: TARGET: rp2350.cm0 - Not halted" in str(exc.value)
+    assert "rp2040:\nFailed to connect multidrop" in str(exc.value)
+
+
 def test_core_name_identifies_the_family(popen):
     """stm32f4x.cfg connects to an F7 too; only the core name tells them apart."""
     popen.script = [(0, "Info : [stm32f4x.cpu] Cortex-M7 r1p0 processor detected", 0)]
